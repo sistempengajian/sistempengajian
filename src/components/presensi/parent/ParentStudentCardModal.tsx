@@ -7,6 +7,7 @@ import { useToast } from '@/components/ui/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { downloadStudentCardPng, escapeHtml } from '@/lib/student-card-canvas';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 import type { ChildAttendanceSummary } from '../ParentAttendanceMonitor';
 
 interface ParentStudentCardModalProps {
@@ -233,7 +234,7 @@ export default function ParentStudentCardModal({
                 {student.fullName.slice(0, 2).toUpperCase()}
               </div>
               <h5 className="font-extrabold text-sm text-slate-900 leading-tight">
-                {student.fullName}
+                <FormalNameWithNickname fullName={student.fullName} nickname={student.nickname} />
               </h5>
               <p className="text-xs font-semibold text-emerald-700 mt-0.5">
                 {student.generationName || 'Santri'}

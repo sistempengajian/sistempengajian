@@ -25,6 +25,7 @@ import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { enqueueOfflineAttendance } from '@/lib/offline/attendanceQueue';
 import { useOfflineAttendanceSync } from '@/lib/offline/useOfflineAttendanceSync';
+import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 
 export interface AbsenceConfirmationItem {
   id: string;
@@ -49,6 +50,8 @@ export interface StudentAbsenceRequestItem {
 export interface StudentAttendanceItem {
   id: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string;
   generationId?: string;
   generationName?: string;
   classId?: string;
@@ -494,7 +497,7 @@ export default function ManualAttendanceSheet({
 
   // Filter santri berdasarkan search, filter status, & filter kelas
   const filteredStudents = students.filter((s) => {
-    const matchesSearch = s.fullName.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesSearch = matchesNameQuery(s, searchQuery);
     const matchesStatus =
       filterStatus === 'ALL' ||
       (filterStatus === 'PENDING_LEAVE' && s.absenceConfirmation?.status === 'PENDING') ||
@@ -676,6 +679,7 @@ export default function ManualAttendanceSheet({
             const isPendingSave = savingStudentIds.has(student.id);
             const isAlpa = student.currentStatus === AttendanceStatus.ALPA;
             const mobileMeta = getMobileBadgeMeta(student.currentStatus);
+            const studentDisplayName = student.displayName || getBaseDisplayName(student);
 
             return (
               <div
@@ -686,7 +690,7 @@ export default function ManualAttendanceSheet({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-sm font-bold text-slate-900 leading-tight truncate">
-                      {student.fullName}
+                      {studentDisplayName}
                     </span>
                     {isPendingSave && (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded-md border border-teal-200">
@@ -738,7 +742,7 @@ export default function ManualAttendanceSheet({
                         type="button"
                         onClick={() =>
                           setSelectedAbsenceModal({
-                            studentName: student.fullName,
+                            studentName: studentDisplayName,
                             request: student.studentAbsenceRequest!,
                           })
                         }
@@ -768,7 +772,7 @@ export default function ManualAttendanceSheet({
                       <button
                         type="button"
                         disabled={isPendingSave}
-                        aria-label={`Pilih status lain untuk ${student.fullName}`}
+                        aria-label={`Pilih status lain untuk ${studentDisplayName}`}
                         onClick={() => setPickerStudent(student)}
                         className="min-h-[40px] min-w-[40px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold flex items-center justify-center cursor-pointer"
                       >
@@ -823,7 +827,7 @@ export default function ManualAttendanceSheet({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={`Pilih Status Kehadiran ${pickerStudent.fullName}`}
+          aria-label={`Pilih Status Kehadiran ${pickerStudent.displayName || getBaseDisplayName(pickerStudent)}`}
           className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-2 sm:p-4 animate-fade-in"
           onClick={() => setPickerStudent(null)}
         >
@@ -836,7 +840,7 @@ export default function ManualAttendanceSheet({
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-500">Pilih Status Kehadiran</p>
                 <h4 className="text-base font-extrabold text-slate-900 truncate">
-                  {pickerStudent.fullName}
+                  {pickerStudent.displayName || getBaseDisplayName(pickerStudent)}
                 </h4>
                 <p className="text-xs text-slate-500">
                   {pickerStudent.generationName || 'Santri'}
@@ -944,7 +948,9 @@ export default function ManualAttendanceSheet({
                     <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
                       Nama Santri Binaan
                     </span>
-                    <div className="text-sm font-bold text-slate-900">{selectedReviewStudent.fullName}</div>
+                    <div className="text-sm font-bold text-slate-900">
+                      {selectedReviewStudent.displayName || getBaseDisplayName(selectedReviewStudent)}
+                    </div>
                     <div className="text-xs text-slate-500">
                       {selectedReviewStudent.generationName || 'Santri'}
                       {selectedReviewStudent.className ? ` • ${selectedReviewStudent.className}` : ''}

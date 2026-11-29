@@ -28,6 +28,7 @@ import {
 } from '@/app/(protected)/presensi/actions';
 import { useToast } from '@/components/ui/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { getBaseDisplayName } from '@/lib/student-name';
 import { triggerMicroCsatPrompt } from '@/lib/telemetry-client';
 import type {
   ChildAttendanceSummary,
@@ -292,12 +293,16 @@ export default function ParentAbsenceRequestModal({
                 ? null
                 : attachmentPreview;
 
+          const selectedChildName = selectedChild
+            ? selectedChild.displayName || getBaseDisplayName(selectedChild)
+            : 'ananda';
+
           setFeedbackMessage({
             text:
               res.message ||
               (willBeUpdate
-                ? `Surat Izin untuk ${selectedChild?.fullName || 'ananda'} berhasil diperbarui.`
-                : `Surat Izin Digital untuk ${selectedChild?.fullName || 'ananda'} berhasil dikirimkan.`),
+                ? `Surat Izin untuk ${selectedChildName} berhasil diperbarui.`
+                : `Surat Izin Digital untuk ${selectedChildName} berhasil dikirimkan.`),
             type: 'success',
           });
 
@@ -439,15 +444,19 @@ export default function ParentAbsenceRequestModal({
                   <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-100/80 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-10 h-10 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-extrabold text-xs shrink-0 border border-indigo-200">
-                        {selectedChild?.fullName ? (
-                          selectedChild.fullName.slice(0, 2).toUpperCase()
+                        {selectedChild ? (
+                          (selectedChild.displayName || getBaseDisplayName(selectedChild))
+                            .slice(0, 2)
+                            .toUpperCase()
                         ) : (
                           <User className="w-5 h-5" />
                         )}
                       </div>
                       <div className="truncate">
                         <p className="text-sm font-bold text-slate-900 truncate">
-                          {selectedChild?.fullName ||
+                          {(selectedChild
+                            ? selectedChild.displayName || getBaseDisplayName(selectedChild)
+                            : null) ||
                             editingHistoryItem?.studentName ||
                             'Santri'}
                         </p>
@@ -474,15 +483,19 @@ export default function ParentAbsenceRequestModal({
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center font-extrabold text-xs shrink-0 border border-indigo-100">
-                        {selectedChild?.fullName ? (
-                          selectedChild.fullName.slice(0, 2).toUpperCase()
+                        {selectedChild ? (
+                          (selectedChild.displayName || getBaseDisplayName(selectedChild))
+                            .slice(0, 2)
+                            .toUpperCase()
                         ) : (
                           <User className="w-5 h-5" />
                         )}
                       </div>
                       <div className="truncate">
                         <p className="text-sm font-bold text-slate-900 truncate">
-                          {selectedChild?.fullName || 'Pilih Santri'}
+                          {(selectedChild
+                            ? selectedChild.displayName || getBaseDisplayName(selectedChild)
+                            : null) || 'Pilih Santri'}
                         </p>
                         <p className="text-xs text-slate-500 mt-0.5">
                           {selectedChild?.className ||
@@ -504,15 +517,19 @@ export default function ParentAbsenceRequestModal({
                   </span>
                   <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50 flex items-center gap-3">
                     <div className="w-10 h-10 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-extrabold text-xs shrink-0 border border-indigo-200">
-                      {selectedChild?.fullName ? (
-                        selectedChild.fullName.slice(0, 2).toUpperCase()
+                      {selectedChild ? (
+                        (selectedChild.displayName || getBaseDisplayName(selectedChild))
+                          .slice(0, 2)
+                          .toUpperCase()
                       ) : (
                         <User className="w-5 h-5" />
                       )}
                     </div>
                     <div className="truncate">
                       <p className="text-sm font-bold text-slate-900 truncate">
-                        {selectedChild?.fullName || 'Santri'}
+                        {(selectedChild
+                          ? selectedChild.displayName || getBaseDisplayName(selectedChild)
+                          : null) || 'Santri'}
                       </p>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {selectedChild?.className ||
@@ -1165,11 +1182,11 @@ export default function ParentAbsenceRequestModal({
                               : 'bg-indigo-50 text-indigo-700 border-indigo-100'
                           }`}
                         >
-                          {c.fullName.slice(0, 2).toUpperCase()}
+                          {(c.displayName || getBaseDisplayName(c)).slice(0, 2).toUpperCase()}
                         </div>
                         <div className="truncate">
                           <p className="text-sm font-bold text-slate-900 truncate">
-                            {c.fullName}
+                            {c.displayName || getBaseDisplayName(c)}
                           </p>
                           <p className="text-xs text-slate-500 mt-0.5">
                             {c.className || c.generationName || 'Santri'}

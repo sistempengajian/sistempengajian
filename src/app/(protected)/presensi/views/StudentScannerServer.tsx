@@ -34,6 +34,7 @@ export default async function StudentScannerServer({
         <StudentQrScanner
           studentId={userProfile.id}
           studentName={userProfile.fullName}
+          studentNickname={userProfile.nickname}
           generationName={userProfile.generation?.name || 'Santri'}
           organizationName={
             userProfile.organization?.name || 'Kelompok Pengajian'

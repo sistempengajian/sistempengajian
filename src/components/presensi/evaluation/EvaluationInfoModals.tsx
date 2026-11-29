@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { MessageSquare, Users, X } from 'lucide-react';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { getDisplayName } from '@/lib/student-name';
 import type {
   ChecklistItemData,
   MaterialWithChecklists,
@@ -147,7 +148,7 @@ export function EvaluationAudienceModal({
                   key={s.id}
                   className="text-xs font-semibold bg-white text-emerald-900 border border-emerald-200/80 px-2 py-0.5 rounded-md shadow-2xs"
                 >
-                  {s.fullName}
+                  {getDisplayName(s)}
                 </span>
               ))}
             </div>
@@ -165,7 +166,7 @@ export function EvaluationAudienceModal({
                     key={s.id}
                     className="text-xs font-semibold bg-white text-emerald-900 border border-emerald-200/80 px-2 py-0.5 rounded-md shadow-2xs"
                   >
-                    {s.fullName}
+                    {getDisplayName(s)}
                   </span>
                 ))}
                 {directTargetStudents.length === 0 && (
@@ -193,7 +194,7 @@ export function EvaluationAudienceModal({
                         key={s.id}
                         className="text-xs font-semibold bg-white text-teal-900 border border-teal-200/80 px-2 py-0.5 rounded-md shadow-2xs"
                       >
-                        {s.fullName}
+                        {getDisplayName(s)}
                         {s.generationName ? ` (${s.generationName})` : ''}
                       </span>
                     ))}
@@ -215,7 +216,7 @@ export function EvaluationAudienceModal({
                         key={s.id}
                         className="text-xs font-medium bg-white text-slate-600 border border-slate-200 px-1.5 py-0.5 rounded"
                       >
-                        {s.fullName}
+                        {getDisplayName(s)}
                       </span>
                     ))}
                   </div>
@@ -315,7 +316,7 @@ export function EvaluationItemStatusModal({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="font-bold text-xs truncate">{student.fullName}</span>
+                    <span className="font-bold text-xs truncate">{getDisplayName(student)}</span>
                     <div className="flex items-center gap-1 shrink-0">
                       {isJustModified ? (
                         <span className="text-xs font-extrabold bg-teal-600 text-white px-1.5 py-0.5 rounded-full">
@@ -364,7 +365,7 @@ export function EvaluationItemStatusModal({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="font-bold text-xs truncate">{student.fullName}</span>
+                    <span className="font-bold text-xs truncate">{getDisplayName(student)}</span>
                     {isJustModified && (
                       <span className="text-xs font-extrabold bg-amber-500 text-white px-1.5 py-0.5 rounded-full">
                         Baru Diperbarui
@@ -397,7 +398,7 @@ export function EvaluationItemStatusModal({
                   key={student.id}
                   className="text-xs font-medium bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded border border-slate-200"
                 >
-                  {student.fullName}
+                  {getDisplayName(student)}
                 </span>
               ))}
             </div>

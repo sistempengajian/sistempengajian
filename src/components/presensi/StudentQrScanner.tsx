@@ -36,10 +36,12 @@ import {
   trackQrScanClientOutcome,
   triggerMicroCsatPrompt,
 } from '@/lib/telemetry-client';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 
 interface StudentQrScannerProps {
   studentId: string;
   studentName: string;
+  studentNickname?: string | null;
   generationName?: string;
   organizationName?: string;
   activeSchedule?: StudentSessionDetailItem | null;
@@ -66,6 +68,7 @@ const SCHEDULE_TYPE_LABEL_MAP: Record<string, string> = {
 export default function StudentQrScanner({
   studentId,
   studentName,
+  studentNickname,
   generationName = 'Santri',
   organizationName = 'Kelompok Binaan',
   activeSchedule,
@@ -795,7 +798,7 @@ export default function StudentQrScanner({
 
             <div>
               <h4 className="text-lg font-black text-slate-900 tracking-tight">
-                {studentName}
+                <FormalNameWithNickname fullName={studentName} nickname={studentNickname} />
               </h4>
             </div>
 

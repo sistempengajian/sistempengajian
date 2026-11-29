@@ -14,6 +14,10 @@ import {
   getMaterialMonths,
   getMaterialStudentStatus,
 } from './types';
+import {
+  getMaterialCrossGenLockInfo,
+  hasMaterialPlannedItems,
+} from './priorityHelpers';
 
 // In-memory cache lintas navigasi dalam sesi browser (TTL 5 menit)
 const globalPresensiMaterialsCache: Record<string, PresensiMaterialsCacheEntry> = {};
@@ -23,9 +27,12 @@ interface UseEvaluationMaterialsParams {
   students: StudentItem[];
   currentStudent?: StudentItem;
   selectedStudentId: string;
+  initialStudentId?: string;
   isBulkMode: boolean;
   bulkSelectedStudentIds: string[];
+  applyToAllGenerations?: boolean;
   materials: MaterialWithChecklists[];
+  plannedChecklistItemIds?: string[];
   initialProgress: StudentProgressData[];
   initialTotalMaterials?: number;
   initialHasMore?: boolean;
@@ -43,9 +50,12 @@ export function useEvaluationMaterials({
   students,
   currentStudent,
   selectedStudentId,
+  initialStudentId,
   isBulkMode,
   bulkSelectedStudentIds,
+  applyToAllGenerations = false,
   materials,
+  plannedChecklistItemIds = [],
   initialProgress,
   initialTotalMaterials,
   initialHasMore,
@@ -54,7 +64,16 @@ export function useEvaluationMaterials({
   currentMonth,
   targetProgressMap,
 }: UseEvaluationMaterialsParams) {
-  const [materialFilterScope, setMaterialFilterScope] = useState<MaterialFilterScope>('SCHEDULED');
+  const hasPriorityPlan = useMemo(
+    () =>
+      plannedChecklistItemIds.length > 0 &&
+      materials.some((m) => hasMaterialPlannedItems(m, plannedChecklistItemIds)),
+    [plannedChecklistItemIds, materials]
+  );
+
+  const initialScope: MaterialFilterScope = hasPriorityPlan ? 'PRIORITY' : 'SCHEDULED';
+
+  const [materialFilterScope, setMaterialFilterScope] = useState<MaterialFilterScope>(initialScope);
   const [isFilterScopeDropdownOpen, setIsFilterScopeDropdownOpen] = useState<boolean>(false);
 
   // Filter Lanjutan (Modal Besar: Jenjang, Bulan, Status)
@@ -71,17 +90,24 @@ export function useEvaluationMaterials({
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [isSearching, setIsSearching] = useState<boolean>(false);
 
+  const resolvedInitialStudent = useMemo(
+    () =>
+      (initialStudentId ? students.find((s) => s.id === initialStudentId) : undefined) ||
+      students[0],
+    [initialStudentId, students]
+  );
+
   const initialCacheKey = useMemo(() => {
-    const targetGenId = students[0]?.generationId || null;
-    const initialStuId = students[0]?.id || null;
+    const targetGenId = resolvedInitialStudent?.generationId || null;
+    const initialStuId = resolvedInitialStudent?.id || null;
     return buildMaterialsCacheKey({
       scheduleId,
-      scope: 'SCHEDULED',
+      scope: initialScope,
       genId: targetGenId,
       studentId: initialStuId,
       isBulk: false,
     });
-  }, [scheduleId, students]);
+  }, [scheduleId, resolvedInitialStudent?.generationId, resolvedInitialStudent?.id, initialScope]);
 
   const cachedForInitial = globalPresensiMaterialsCache[initialCacheKey];
   const isInitialCachedValid = Boolean(
@@ -108,6 +134,7 @@ export function useEvaluationMaterials({
     isInitialCachedValid && cachedForInitial ? cachedForInitial.progress : initialProgress
   );
   const [scopeCounts, setScopeCounts] = useState<Record<MaterialFilterScope, number>>(() => ({
+    PRIORITY: initialScopeCounts?.PRIORITY ?? 0,
     ALL: initialScopeCounts?.ALL ?? 0,
     GENERATION: initialScopeCounts?.GENERATION ?? 0,
     MONTHLY: initialScopeCounts?.MONTHLY ?? 0,
@@ -134,7 +161,7 @@ export function useEvaluationMaterials({
   const prefetchBufferRef = useRef<Record<string, PresensiMaterialsCacheEntry>>({});
   const sentinelRef = useRef<HTMLDivElement>(null);
   const prevSearchRef = useRef<string>('');
-  const prevSelectedStudentIdRef = useRef<string>(students[0]?.id || '');
+  const prevSelectedStudentIdRef = useRef<string>(resolvedInitialStudent?.id || '');
   const wasBulkModeRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -645,7 +672,15 @@ export function useEvaluationMaterials({
   ]);
 
   useEffect(() => {
-    if (!hasMore || isLoadingMore || isLoadingMode || materialFilterScope === 'SCHEDULED') return;
+    if (
+      !hasMore ||
+      isLoadingMore ||
+      isLoadingMode ||
+      materialFilterScope === 'SCHEDULED' ||
+      materialFilterScope === 'PRIORITY'
+    ) {
+      return;
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -679,7 +714,7 @@ export function useEvaluationMaterials({
     let isCancelled = false;
 
     const performSearch = async () => {
-      if (materialFilterScope === 'SCHEDULED') return;
+      if (materialFilterScope === 'SCHEDULED' || materialFilterScope === 'PRIORITY') return;
 
       const targetGenId = !isBulkMode && materialFilterScope === 'GENERATION'
         ? currentStudent?.generationId
@@ -789,7 +824,11 @@ export function useEvaluationMaterials({
 
   useEffect(() => {
     const idleTimer = setTimeout(async () => {
-      if (!isBulkMode && materialFilterScope === 'SCHEDULED' && currentStudent?.generationId) {
+      if (
+        !isBulkMode &&
+        (materialFilterScope === 'SCHEDULED' || materialFilterScope === 'PRIORITY') &&
+        currentStudent?.generationId
+      ) {
         const genKey = buildMaterialsCacheKey({
           scheduleId,
           scope: 'GENERATION',
@@ -892,7 +931,9 @@ export function useEvaluationMaterials({
     const isCustomGenOrMonthActive = activeGenFilterIds.length > 0 || activeMonthFilters.length > 0;
 
     if (!isCustomGenOrMonthActive) {
-      if (isBulkMode) {
+      if (materialFilterScope === 'PRIORITY') {
+        list = list.filter((m) => hasMaterialPlannedItems(m, plannedChecklistItemIds));
+      } else if (isBulkMode) {
         const selectedGenIds = new Set<string>();
         students.forEach((s) => {
           if (bulkSelectedStudentIds.includes(s.id) && s.generationId) {
@@ -987,6 +1028,28 @@ export function useEvaluationMaterials({
     }
 
     return [...list].sort((a, b) => {
+      if (materialFilterScope === 'PRIORITY') {
+        const lockA = getMaterialCrossGenLockInfo({
+          mat: a,
+          scope: materialFilterScope,
+          isBulkMode,
+          currentStudent,
+          students,
+          bulkSelectedStudentIds,
+          applyToAllGenerations,
+        }).isLocked;
+        const lockB = getMaterialCrossGenLockInfo({
+          mat: b,
+          scope: materialFilterScope,
+          isBulkMode,
+          currentStudent,
+          students,
+          bulkSelectedStudentIds,
+          applyToAllGenerations,
+        }).isLocked;
+        if (lockA !== lockB) return lockA ? 1 : -1;
+      }
+
       const aIsGeneral = !a.targetGenerationId;
       const bIsGeneral = !b.targetGenerationId;
       if (aIsGeneral && !bIsGeneral) return -1;
@@ -1007,19 +1070,22 @@ export function useEvaluationMaterials({
   }, [
     loadedMaterials,
     materialFilterScope,
+    plannedChecklistItemIds,
     activeGenFilterIds,
     activeMonthFilters,
     activeStatusFilters,
     materialSearchQuery,
-    currentStudent?.generationId,
+    currentStudent,
     isBulkMode,
     bulkSelectedStudentIds,
     students,
+    applyToAllGenerations,
     currentMonth,
     targetProgressMap,
   ]);
 
   return {
+    hasPriorityPlan,
     materialFilterScope,
     isFilterScopeDropdownOpen,
     setIsFilterScopeDropdownOpen,

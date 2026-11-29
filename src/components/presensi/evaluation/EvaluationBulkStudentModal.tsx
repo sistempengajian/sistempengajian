@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { Check, Search, Users, UserX, X } from 'lucide-react';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { getDisplayName } from '@/lib/student-name';
 import type { StudentItem } from '../RealtimeEvaluationSheet';
 
 interface EvaluationBulkStudentModalProps {
@@ -221,12 +222,12 @@ export function EvaluationBulkStudentModal({
                     </div>
 
                     <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0 border border-slate-200/60">
-                      {s.fullName.charAt(0).toUpperCase()}
+                      {getDisplayName(s).charAt(0).toUpperCase()}
                     </div>
 
                     <div className="min-w-0">
                       <p className={`text-xs font-bold truncate ${isChecked ? 'text-teal-950' : 'text-slate-900'}`}>
-                        {s.fullName}
+                        {getDisplayName(s)}
                       </p>
                       <p className="text-xs text-slate-500 truncate flex items-center gap-1.5 mt-0.5">
                         <span>{s.generationName || 'Santri'}</span>

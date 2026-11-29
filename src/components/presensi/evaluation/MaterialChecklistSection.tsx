@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { getDisplayName } from '@/lib/student-name';
 import {
   AlertCircle,
   Book,
@@ -34,18 +35,27 @@ import {
   TargetProgressDraftEntry,
 } from './types';
 import type { ItemStudentStatusDetails } from './EvaluationInfoModals';
+import {
+  getDisplayedChecklistItemsForMaterial,
+  getMaterialCrossGenLockInfo,
+} from './priorityHelpers';
 import { AnchoredPopover } from '@/components/ui/AnchoredPopover';
 
 interface MaterialChecklistSectionProps {
+  students: StudentItem[];
   currentStudent?: StudentItem;
   isBulkMode: boolean;
   bulkSelectedStudentIds: string[];
+  applyToAllGenerations: boolean;
+  hasPriorityPlan: boolean;
   isInputFocused: boolean;
   footerDockHeightPx?: number;
 
   materialFilterScope: MaterialFilterScope;
   scopeCounts: Record<MaterialFilterScope, number>;
   onSelectScope: (scope: MaterialFilterScope) => void;
+  onEnableCrossGeneration: () => void;
+  onFocusMatchingStudents?: (studentIds: string[], generationName: string) => void;
 
   materialSearchQuery: string;
   onMaterialSearchQueryChange: (q: string) => void;
@@ -76,6 +86,8 @@ interface MaterialChecklistSectionProps {
   expandedMaterialIds: string[];
   onSetExpandedMaterialIds: (ids: string[]) => void;
   onToggleMaterialAccordion: (materialId: string) => void;
+  showAllChecklistByMatId: Record<string, boolean>;
+  onToggleShowAllChecklistForMat: (matId: string) => void;
 
   plannedChecklistItemIds: string[];
   targetProgressMap: Record<string, TargetProgressDraftEntry>;
@@ -105,14 +117,19 @@ interface MaterialChecklistSectionProps {
  * shortcut tutup cepat di pojok bawah, aksi batch per bab, dan progressive disclosure pada item Tuntas.
  */
 export function MaterialChecklistSection({
+  students,
   currentStudent,
   isBulkMode,
   bulkSelectedStudentIds,
+  applyToAllGenerations,
+  hasPriorityPlan,
   isInputFocused,
   footerDockHeightPx = 0,
   materialFilterScope,
   scopeCounts,
   onSelectScope,
+  onEnableCrossGeneration,
+  onFocusMatchingStudents,
   materialSearchQuery,
   onMaterialSearchQueryChange,
   onClearDebouncedSearch,
@@ -139,6 +156,8 @@ export function MaterialChecklistSection({
   expandedMaterialIds,
   onSetExpandedMaterialIds,
   onToggleMaterialAccordion,
+  showAllChecklistByMatId,
+  onToggleShowAllChecklistForMat,
   plannedChecklistItemIds,
   targetProgressMap,
   invalidInProgressItemIds,
@@ -178,10 +197,40 @@ export function MaterialChecklistSection({
     return () => window.removeEventListener('resize', updateVh);
   }, []);
 
+  const getLockInfo = useCallback(
+    (mat: MaterialWithChecklists) =>
+      getMaterialCrossGenLockInfo({
+        mat,
+        scope: materialFilterScope,
+        isBulkMode,
+        currentStudent,
+        students,
+        bulkSelectedStudentIds,
+        applyToAllGenerations,
+      }),
+    [
+      materialFilterScope,
+      isBulkMode,
+      currentStudent,
+      students,
+      bulkSelectedStudentIds,
+      applyToAllGenerations,
+    ]
+  );
+
   const expandedMatId = expandedMaterialIds[0] || null;
-  const expandedMat = useMemo(
-    () => (expandedMatId ? filteredMaterials.find((m) => m.id === expandedMatId) || null : null),
-    [expandedMatId, filteredMaterials]
+  const expandedMat = useMemo(() => {
+    if (!expandedMatId) return null;
+    const found = filteredMaterials.find((m) => m.id === expandedMatId) || null;
+    if (!found || getLockInfo(found).isLocked) return null;
+    return found;
+  }, [expandedMatId, filteredMaterials, getLockInfo]);
+
+  const firstUnlockedMat = useMemo(
+    () =>
+      filteredMaterials.find((m) => m.checklistItems.length > 0 && !getLockInfo(m).isLocked) ||
+      null,
+    [filteredMaterials, getLockInfo]
   );
 
   // Sinkronisasi kelas body `jurnal-sticky-material` (menggeser AppHeader tanpa mengubah layout flow)
@@ -237,11 +286,13 @@ export function MaterialChecklistSection({
 
   const computeMaterialMetrics = useCallback(
     (mat: MaterialWithChecklists) => {
-      const items: ChecklistItemData[] = [...mat.checklistItems].sort((a, b) => {
-        const aPlanned = plannedChecklistItemIds.includes(a.id) ? 1 : 0;
-        const bPlanned = plannedChecklistItemIds.includes(b.id) ? 1 : 0;
-        return aPlanned !== bPlanned ? bPlanned - aPlanned : a.orderIndex - b.orderIndex;
-      });
+      const { items, hiddenNonPriorityCount, totalCount: totalChecklistCount } =
+        getDisplayedChecklistItemsForMaterial({
+          mat,
+          scope: materialFilterScope,
+          plannedChecklistItemIds,
+          showAllItems: Boolean(showAllChecklistByMatId[mat.id]),
+        });
 
       let completedCount = 0;
       let totalScoreSum = 0;
@@ -283,10 +334,20 @@ export function MaterialChecklistSection({
 
       const pct = items.length > 0 ? Math.round((completedCount / items.length) * 100) : 0;
       const averageScore = items.length > 0 ? Math.round(totalScoreSum / items.length) : 0;
-      return { items, completedCount, averageScore, pct, batchableCount };
+      return {
+        items,
+        hiddenNonPriorityCount,
+        totalChecklistCount,
+        completedCount,
+        averageScore,
+        pct,
+        batchableCount,
+      };
     },
     [
+      materialFilterScope,
       plannedChecklistItemIds,
+      showAllChecklistByMatId,
       canCompleteDaerah,
       canCompleteDesa,
       getItemStatus,
@@ -320,6 +381,16 @@ export function MaterialChecklistSection({
     desc: string;
     isDefault?: boolean;
   }> = [
+    ...(hasPriorityPlan || scopeCounts.PRIORITY > 0
+      ? [
+          {
+            key: 'PRIORITY' as const,
+            label: 'Prioritas',
+            desc: 'Materi dengan capaian prioritas persiapan ajar sesi ini',
+            isDefault: hasPriorityPlan,
+          },
+        ]
+      : []),
     { key: 'ALL', label: 'Semua', desc: 'Semua materi semua jenjang' },
     {
       key: 'GENERATION',
@@ -335,7 +406,7 @@ export function MaterialChecklistSection({
       key: 'SCHEDULED',
       label: 'Jadwal',
       desc: 'Materi target bulan ini + materi tambahan/umum dalam sesi ini',
-      isDefault: true,
+      isDefault: !hasPriorityPlan,
     },
     { key: 'ADDITIONAL', label: 'Tambahan', desc: 'Materi tambahan/umum dalam sesi ini' },
   ];
@@ -361,7 +432,9 @@ export function MaterialChecklistSection({
               value={materialSearchQuery}
               onChange={(e) => onMaterialSearchQueryChange(e.target.value)}
               placeholder={
-                materialFilterScope === 'SCHEDULED'
+                materialFilterScope === 'PRIORITY'
+                  ? 'Cari materi prioritas...'
+                  : materialFilterScope === 'SCHEDULED'
                   ? 'Cari materi jadwal...'
                   : materialFilterScope === 'MONTHLY'
                   ? 'Cari materi bulanan...'
@@ -491,14 +564,14 @@ export function MaterialChecklistSection({
             </button>
 
             {/* Buka/Tutup Cepat */}
-            {filteredMaterials.length > 0 && (
+            {(expandedMaterialIds.length > 0 || firstUnlockedMat) && (
               <button
                 type="button"
                 onClick={() => {
                   if (expandedMaterialIds.length > 0) {
                     handleCloseExpandedAndScroll();
-                  } else {
-                    onSetExpandedMaterialIds([filteredMaterials[0].id]);
+                  } else if (firstUnlockedMat) {
+                    onSetExpandedMaterialIds([firstUnlockedMat.id]);
                   }
                 }}
                 className="p-1.5 rounded-xl text-teal-700 hover:text-teal-900 bg-teal-50/70 hover:bg-teal-100/70 border border-teal-200/70 transition-colors cursor-pointer"
@@ -593,7 +666,29 @@ export function MaterialChecklistSection({
           </div>
         ) : (
           <div className="p-5 sm:p-6 rounded-2xl bg-white border border-dashed border-slate-200 text-center space-y-2">
-            {materialFilterScope === 'SCHEDULED' && currentStudent?.generationName && !debouncedSearch ? (
+            {materialFilterScope === 'PRIORITY' && !debouncedSearch ? (
+              <div className="space-y-2 py-1">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto border border-indigo-200/60">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <p className="text-xs font-bold text-slate-800">
+                  Tidak ada materi capaian prioritas yang sesuai dengan kriteria saat ini
+                </p>
+                <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                  Ganti cakupan materi ke Jadwal untuk melihat target bulanan dan materi sesi, atau bersihkan filter aktif.
+                </p>
+                <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => onSelectScope('SCHEDULED')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    Buka Target Bulanan (Jadwal)
+                  </button>
+                </div>
+              </div>
+            ) : materialFilterScope === 'SCHEDULED' && currentStudent?.generationName && !debouncedSearch ? (
               <div className="space-y-2 py-1">
                 <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center mx-auto border border-teal-200/60">
                   <BookOpen className="w-5 h-5" />
@@ -655,10 +750,167 @@ export function MaterialChecklistSection({
         <div className="space-y-2.5">
           {filteredMaterials.map((mat) => {
             if (mat.checklistItems.length === 0) return null;
-            const { items, completedCount, averageScore, pct, batchableCount } = computeMaterialMetrics(mat);
-            const isExpanded = expandedMaterialIds.includes(mat.id);
+            const {
+              items,
+              hiddenNonPriorityCount,
+              totalChecklistCount,
+              completedCount,
+              averageScore,
+              pct,
+              batchableCount,
+            } = computeMaterialMetrics(mat);
+            const lockInfo = getLockInfo(mat);
+            const isExpanded = !lockInfo.isLocked && expandedMaterialIds.includes(mat.id);
             const hasPlannedItems = mat.checklistItems.some((item) => plannedChecklistItemIds.includes(item.id));
             const plannedItemsCount = mat.checklistItems.filter((item) => plannedChecklistItemIds.includes(item.id)).length;
+
+            if (lockInfo.isLocked) {
+              return (
+                <div
+                  key={mat.id}
+                  className="relative overflow-hidden rounded-2xl border border-amber-300/90 bg-white shadow-2xs"
+                >
+                  {/* Lapisan Pratinjau Kartu Materi Ter-blur */}
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 p-3 sm:p-3.5 pointer-events-none select-none blur-[3px] opacity-45 space-y-2 overflow-hidden"
+                  >
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {hasPlannedItems && (
+                        <span className="text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-1.5 py-0.5 rounded-md">
+                          Prioritas ({plannedItemsCount})
+                        </span>
+                      )}
+                      {mat.isMandatoryForTarget && (
+                        <span className="text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200/70 px-1.5 py-0.5 rounded-md">
+                          Wajib
+                        </span>
+                      )}
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
+                        {mat.title}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <span className="font-semibold text-blue-800">{lockInfo.materialGenName}</span>
+                      <span className="text-slate-300">•</span>
+                      <div className="flex-1 max-w-[110px] h-1.5 rounded-full bg-slate-200" />
+                      <span className="font-bold text-slate-700">
+                        {completedCount}/{items.length}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 pt-1">
+                      {items.slice(0, 2).map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 truncate"
+                        >
+                          {item.itemTitle}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Overlay Blok Terkunci dengan Pesan & Perintah Jelas */}
+                  <div className="relative z-10 p-3.5 sm:p-4 bg-white/85 backdrop-blur-xs space-y-2.5">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 border border-amber-300/80 flex items-center justify-center shrink-0 mt-0.5">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-amber-900 bg-amber-100/90 border border-amber-300/80 px-2 py-0.5 rounded-md">
+                            Terkunci Beda Jenjang
+                          </span>
+                          {hasPlannedItems && (
+                            <span className="text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-1.5 py-0.5 rounded-md">
+                              Prioritas ({plannedItemsCount})
+                            </span>
+                          )}
+                        </div>
+                        <h5 className="text-xs sm:text-sm font-bold text-slate-900 leading-snug break-words">
+                          {mat.title}{' '}
+                          <span className="font-semibold text-blue-800">({lockInfo.materialGenName})</span>
+                        </h5>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-slate-700 leading-relaxed bg-amber-50/90 border border-amber-200/80 rounded-xl px-3 py-2">
+                      {lockInfo.reason === 'SINGLE_MISMATCH' ? (
+                        <>
+                          Materi/capaian prioritas ini khusus jenjang{' '}
+                          <strong className="text-slate-900">{lockInfo.materialGenName}</strong>, tidak sesuai dengan
+                          jenjang santri saat ini (
+                          <strong className="text-slate-900">
+                            {lockInfo.currentStudentName || 'Santri'} — {lockInfo.currentStudentGenName}
+                          </strong>
+                          ). Aktifkan <strong className="text-teal-800">Terapkan lintas jenjang berbeda</strong> atau
+                          klik <strong className="text-slate-900">Target Bulanan</strong> untuk menyesuaikan filter
+                          jadwal/bulan santri.
+                        </>
+                      ) : lockInfo.reason === 'BULK_MIXED_GENERATIONS' ? (
+                        <>
+                          Materi/capaian prioritas ini terkhusus jenjang{' '}
+                          <strong className="text-slate-900">{lockInfo.materialGenName}</strong>, sedangkan daftar
+                          santri mode massal saat ini belum terkhusus jenjang {lockInfo.materialGenName} (
+                          {lockInfo.matchingBulkCount} {lockInfo.materialGenName} dari {lockInfo.totalBulkCount}{' '}
+                          santri terpilih). Pilih khusus jenjang {lockInfo.materialGenName}, aktifkan{' '}
+                          <strong className="text-teal-800">Terapkan lintas jenjang berbeda</strong>, atau klik{' '}
+                          <strong className="text-slate-900">Target Bulanan</strong>.
+                        </>
+                      ) : (
+                        <>
+                          Materi/capaian prioritas ini khusus jenjang{' '}
+                          <strong className="text-slate-900">{lockInfo.materialGenName}</strong>, namun tidak ada
+                          santri jenjang tersebut pada pilihan mode massal saat ini. Aktifkan{' '}
+                          <strong className="text-teal-800">Terapkan lintas jenjang berbeda</strong> atau klik{' '}
+                          <strong className="text-slate-900">Target Bulanan</strong> untuk filter jadwal/bulan santri.
+                        </>
+                      )}
+                    </p>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={onEnableCrossGeneration}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer active:scale-95"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Aktifkan Lintas Jenjang</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSelectScope('SCHEDULED')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-xs font-bold shadow-2xs transition-colors cursor-pointer active:scale-95"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 text-teal-600" />
+                        <span>Target Bulanan</span>
+                      </button>
+                      {isBulkMode &&
+                        lockInfo.presentMatchingStudentIds.length > 0 &&
+                        onFocusMatchingStudents && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onFocusMatchingStudents(
+                                lockInfo.presentMatchingStudentIds,
+                                lockInfo.materialGenName
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold transition-colors cursor-pointer active:scale-95"
+                          >
+                            <Users className="w-3.5 h-3.5 text-indigo-600" />
+                            <span>
+                              {lockInfo.presentMatchingStudentIds.length === 1
+                                ? `Pilih ${getDisplayName(students.find((s) => s.id === lockInfo.presentMatchingStudentIds[0])) || lockInfo.materialGenName}`
+                                : `Khusus ${lockInfo.materialGenName} (${lockInfo.presentMatchingStudentIds.length})`}
+                            </span>
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
 
             return (
               <div
@@ -768,7 +1020,11 @@ export function MaterialChecklistSection({
                     {/* Subheader Bab: Deskripsi Singkat + Pintasan Batch */}
                     <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
                       <p className="text-xs text-slate-500 flex-1 min-w-0 truncate">
-                        {mat.description ? mat.description : `${items.length} sub-capaian materi`}
+                        {hiddenNonPriorityCount > 0
+                          ? `Menampilkan ${items.length} capaian prioritas dari ${totalChecklistCount} butir`
+                          : mat.description
+                          ? mat.description
+                          : `${items.length} sub-capaian materi`}
                       </p>
                       {batchableCount > 0 && (
                         <button
@@ -1088,6 +1344,27 @@ export function MaterialChecklistSection({
                       })}
                     </div>
 
+                    {materialFilterScope === 'PRIORITY' &&
+                      (hiddenNonPriorityCount > 0 || Boolean(showAllChecklistByMatId[mat.id])) && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleShowAllChecklistForMat(mat.id)}
+                          className="w-full py-2 px-3 rounded-xl border border-dashed border-slate-300 bg-white/90 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          {showAllChecklistByMatId[mat.id] ? (
+                            <>
+                              <ChevronUp className="w-3.5 h-3.5 text-teal-600" />
+                              <span>Fokus capaian prioritas saja</span>
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="w-3.5 h-3.5 text-teal-600" />
+                              <span>Tampilkan {hiddenNonPriorityCount} butir lainnya di bab ini</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+
                     {/* Sentinel Bawah untuk Sticky Header */}
                     <div ref={footerSentinelRef} className="h-0 w-full pointer-events-none" />
                   </div>
@@ -1096,7 +1373,7 @@ export function MaterialChecklistSection({
             );
           })}
 
-          {hasMore && materialFilterScope !== 'SCHEDULED' && (
+          {hasMore && materialFilterScope !== 'SCHEDULED' && materialFilterScope !== 'PRIORITY' && (
             <div className="pt-2 pb-1 flex flex-col items-center justify-center gap-1.5">
               <button
                 type="button"
@@ -1124,7 +1401,10 @@ export function MaterialChecklistSection({
 
           <div ref={sentinelRef} className="h-1 w-full pointer-events-none" />
 
-          {!hasMore && loadedMaterialsCount > 0 && materialFilterScope !== 'SCHEDULED' && (
+          {!hasMore &&
+            loadedMaterialsCount > 0 &&
+            materialFilterScope !== 'SCHEDULED' &&
+            materialFilterScope !== 'PRIORITY' && (
             <div className="text-center text-xs text-slate-500 py-2">
               <span>• Seluruh materi telah dimuat ({loadedMaterialsCount}) •</span>
             </div>
@@ -1145,7 +1425,7 @@ export function MaterialChecklistSection({
                 <p className="text-xs text-slate-500 truncate">
                   {isBulkMode
                     ? `Massal (${bulkSelectedStudentIds.length})`
-                    : currentStudent?.fullName || 'Santri'}{' '}
+                    : getDisplayName(currentStudent) || 'Santri'}{' '}
                   •{' '}
                   <span className="font-bold text-teal-700">
                     {expandedMetrics.completedCount}/{expandedMetrics.items.length} Tuntas

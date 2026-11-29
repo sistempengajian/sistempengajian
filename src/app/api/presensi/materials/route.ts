@@ -48,6 +48,7 @@ export async function GET(request: NextRequest) {
         tierLevel: true,
         organizationId: true,
         classId: true,
+        plannedChecklistItemIds: true,
         organization: {
           select: {
             id: true,
@@ -142,6 +143,21 @@ export async function GET(request: NextRequest) {
     if (schedule.organization?.parentId) relevantOrgIds.push(schedule.organization.parentId);
 
     const scheduledMaterialIds = schedule.scheduleMaterials.map((sm) => sm.materialId);
+    const plannedChecklistIds = schedule.plannedChecklistItemIds || [];
+    const plannedChecklistMeta =
+      plannedChecklistIds.length > 0
+        ? await prisma.materialChecklistItem.findMany({
+            where: { id: { in: plannedChecklistIds } },
+            select: { materialId: true, material: { select: { isActive: true } } },
+          })
+        : [];
+    const plannedMaterialIds = Array.from(
+      new Set(
+        plannedChecklistMeta
+          .filter((ci) => ci.material?.isActive !== false)
+          .map((ci) => ci.materialId)
+      )
+    );
 
     // Identifikasi jenjang yang relevan untuk jadwal/kelas ini
     const relevantGenerationIds = new Set<string>();
@@ -357,6 +373,12 @@ export async function GET(request: NextRequest) {
           },
         };
       }
+    } else if (scope === 'PRIORITY') {
+      // PRIORITAS: seluruh materi yang memuat capaian prioritas sesi (tetap tampil lintas jenjang agar blok terkunci bisa dirender)
+      whereClause = {
+        ...baseOrgFilter,
+        id: { in: plannedMaterialIds.length > 0 ? plannedMaterialIds : ['__NONE__'] },
+      };
     } else if (scope === 'SCHEDULED') {
       // 4. JADWAL: materi bulanan sesuai jenjang santri (atau seluruh jenjang jadwal pada mode massal) + materi tambahan/umum aktif dalam sesi
       const multiGenSet =
@@ -570,8 +592,17 @@ export async function GET(request: NextRequest) {
           })
         : [];
 
-    // 7. Agregasi hitungan akurat langsung dari database untuk 5 cakupan materi
-    const [countAll, countGeneration, countMonthly, countScheduled, countAdditional] = await Promise.all([
+    // 7. Agregasi hitungan akurat langsung dari database untuk 6 cakupan materi
+    const [countPriority, countAll, countGeneration, countMonthly, countScheduled, countAdditional] = await Promise.all([
+      // 0. PRIORITAS: Materi yang memuat capaian prioritas sesi
+      plannedMaterialIds.length > 0
+        ? prisma.material.count({
+            where: {
+              ...baseOrgFilter,
+              id: { in: plannedMaterialIds },
+            },
+          })
+        : Promise.resolve(0),
       // 1. SEMUA: Seluruh materi kurikulum aktif lembaga
       prisma.material.count({
         where: baseOrgFilter,
@@ -632,6 +663,7 @@ export async function GET(request: NextRequest) {
     ]);
 
     const counts = {
+      PRIORITY: countPriority,
       ALL: countAll,
       GENERATION: countGeneration,
       MONTHLY: countMonthly,

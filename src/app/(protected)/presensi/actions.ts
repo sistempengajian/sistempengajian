@@ -26,6 +26,7 @@ import crypto from 'crypto';
 import { uploadTaskImage } from '@/lib/storage/mediaUploader';
 import { formatWibTime, getWibTodayRange } from '@/lib/utils';
 import { recordUiTelemetryServer } from '@/lib/telemetry';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 const sessionIdSchema = z.string().uuid('ID sesi presensi tidak valid.');
 const scheduleIdSchema = z.string().uuid('ID jadwal tidak valid.');
@@ -107,6 +108,7 @@ export async function checkStudentScheduleEligibility(
     select: {
       id: true,
       fullName: true,
+      nickname: true,
       status: true,
       organizationId: true,
       generationId: true,
@@ -118,16 +120,18 @@ export async function checkStudentScheduleEligibility(
     return { isEligible: false, reason: 'Santri tidak ditemukan dalam sistem.' };
   }
 
+  const studentDisplayName = getBaseDisplayName(student);
+
   if (student.status !== 'ACTIVE') {
     return {
       isEligible: false,
-      studentName: student.fullName,
+      studentName: studentDisplayName,
       reason: 'Akun santri sedang dinonaktifkan atau ditangguhkan.',
     };
   }
 
   if (!student.roles.some((r) => r.role === 'SANTRI')) {
-    return { isEligible: false, studentName: student.fullName, reason: 'Pengguna bukan berstatus santri.' };
+    return { isEligible: false, studentName: studentDisplayName, reason: 'Pengguna bukan berstatus santri.' };
   }
 
   // 2. Jika sudah ada attendanceRecord di sesi ini dan santri aktif, langsung lolos
@@ -139,10 +143,10 @@ export async function checkStudentScheduleEligibility(
           studentId,
         },
       },
-      select: { id: true, student: { select: { fullName: true } } },
+      select: { id: true, student: { select: { fullName: true, nickname: true } } },
     });
     if (existingRecord) {
-      return { isEligible: true, studentName: existingRecord.student.fullName };
+      return { isEligible: true, studentName: getBaseDisplayName(existingRecord.student) };
     }
   }
 
@@ -207,11 +211,11 @@ export async function checkStudentScheduleEligibility(
     if (!matchesClass) {
       return {
         isEligible: false,
-        studentName: student.fullName,
+        studentName: studentDisplayName,
         reason: `Santri tidak terdaftar di kelas yang dijadwalkan pada sesi ini (${schedule.title}).`,
       };
     }
-    return { isEligible: true, studentName: student.fullName };
+    return { isEligible: true, studentName: studentDisplayName };
   }
 
   // 5. Periksa kecocokan teritorial (Jadwal tingkat Kelompok, Desa, atau Daerah tanpa kelas khusus)
@@ -222,7 +226,7 @@ export async function checkStudentScheduleEligibility(
     if (!matchesGen) {
       return {
         isEligible: false,
-        studentName: student.fullName,
+        studentName: studentDisplayName,
         reason: `Jenjang generasi santri tidak sesuai dengan target jadwal ini (${schedule.title}).`,
       };
     }
@@ -256,12 +260,12 @@ export async function checkStudentScheduleEligibility(
   if (!matchesOrg) {
     return {
       isEligible: false,
-      studentName: student.fullName,
+      studentName: studentDisplayName,
       reason: `Kelompok santri berada di luar cakupan wilayah jadwal ini (${schedule.title}).`,
     };
   }
 
-  return { isEligible: true, studentName: student.fullName };
+  return { isEligible: true, studentName: studentDisplayName };
 }
 
 /**
@@ -1023,17 +1027,19 @@ export async function submitParentQrScan(rawContent: string, scheduleId: string,
   // 2. Ambil data santri untuk pesan notifikasi & validasi status aktif
   const student = await prisma.user.findUnique({
     where: { id: studentId },
-    select: { fullName: true, status: true },
+    select: { fullName: true, nickname: true, status: true },
   });
 
   if (!student) {
     return { success: false, message: 'Data santri tidak ditemukan.' };
   }
 
+  const studentDisplayName = getBaseDisplayName(student);
+
   if (student.status !== 'ACTIVE') {
     return {
       success: false,
-      message: `Akun santri ${student.fullName} sedang dinonaktifkan atau ditangguhkan.`,
+      message: `Akun santri ${studentDisplayName} sedang dinonaktifkan atau ditangguhkan.`,
     };
   }
 
@@ -1083,7 +1089,7 @@ export async function submitParentQrScan(rawContent: string, scheduleId: string,
       success: false,
       message:
         eligibility.reason ||
-        `Ananda ${student?.fullName || ''} tidak terdaftar sebagai santri pada sesi jadwal pengajian ini.`,
+        `Ananda ${studentDisplayName} tidak terdaftar sebagai santri pada sesi jadwal pengajian ini.`,
     };
   }
 
@@ -1109,7 +1115,7 @@ export async function submitParentQrScan(rawContent: string, scheduleId: string,
       status: prevRecord.status,
       checkInTime: formatWibTime(prevRecord.checkInTime),
       pointsEarned: 0,
-      message: `Presensi untuk ${student.fullName} pada sesi ini sudah tercatat (${
+      message: `Presensi untuk ${studentDisplayName} pada sesi ini sudah tercatat (${
         prevRecord.status === AttendanceStatus.TERLAMBAT ? 'Terlambat' : 'Hadir'
       }) pukul ${formatWibTime(prevRecord.checkInTime)} WIB.`,
     };
@@ -1180,8 +1186,8 @@ export async function submitParentQrScan(rawContent: string, scheduleId: string,
     status: arrivalStatus,
     message:
       arrivalStatus === AttendanceStatus.TERLAMBAT
-        ? `Presensi untuk ${student.fullName} tercatat Terlambat (+${pointsEarned} poin).`
-        : `Alhamdulillah! Presensi untuk ${student.fullName} berhasil tercatat tepat waktu (+${pointsEarned} poin).`,
+        ? `Presensi untuk ${studentDisplayName} tercatat Terlambat (+${pointsEarned} poin).`
+        : `Alhamdulillah! Presensi untuk ${studentDisplayName} berhasil tercatat tepat waktu (+${pointsEarned} poin).`,
     checkInTime: formatWibTime(now),
     pointsEarned,
   };
@@ -1444,6 +1450,7 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
     select: {
       id: true,
       fullName: true,
+      nickname: true,
       status: true,
       generation: { select: { name: true } },
     },
@@ -1453,10 +1460,12 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
     return { success: false, message: 'Data santri tidak ditemukan dalam sistem.' };
   }
 
+  const studentDisplayName = getBaseDisplayName(student);
+
   if (student.status !== 'ACTIVE') {
     return {
       success: false,
-      message: `Santri ${student.fullName} berstatus tidak aktif (${student.status}).`,
+      message: `Santri ${studentDisplayName} berstatus tidak aktif (${student.status}).`,
     };
   }
 
@@ -1481,10 +1490,10 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
       alreadyCheckedIn: true,
       status: prevRecord.status,
       pointsEarned: 0,
-      message: `${student.fullName} sudah tercatat ${
+      message: `${studentDisplayName} sudah tercatat ${
         prevRecord.status === AttendanceStatus.TERLAMBAT ? 'TERLAMBAT' : 'HADIR'
       } sebelumnya (${formatWibTime(prevRecord.checkInTime)} WIB).`,
-      studentName: student.fullName,
+      studentName: studentDisplayName,
     };
   }
 
@@ -1545,10 +1554,10 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
     alreadyCheckedIn: false,
     status: arrivalStatus,
     pointsEarned,
-    message: `${student.fullName} (${student.generation?.name || 'Santri'}) tercatat ${
+    message: `${studentDisplayName} (${student.generation?.name || 'Santri'}) tercatat ${
       arrivalStatus === AttendanceStatus.TERLAMBAT ? 'TERLAMBAT (+5 poin)' : 'HADIR (+10 poin)'
     }.`,
-    studentName: student.fullName,
+    studentName: studentDisplayName,
   };
 }
 
@@ -2884,7 +2893,7 @@ export async function getChildUpcomingSchedules(studentId: string) {
     include: {
       teachers: {
         where: { isPrimary: true },
-        include: { teacher: { select: { fullName: true } } },
+        include: { teacher: { select: { fullName: true, nickname: true } } },
       },
       class: { select: { name: true } },
       attendanceSessions: {
@@ -2910,7 +2919,9 @@ export async function getChildUpcomingSchedules(studentId: string) {
       startTime: s.startTime.toISOString(),
       endTime: s.endTime.toISOString(),
       venuePlaceName: s.venuePlaceName,
-      primaryTeacherName: s.teachers?.[0]?.teacher?.fullName || 'Pengajar',
+      primaryTeacherName: s.teachers?.[0]?.teacher
+        ? getBaseDisplayName(s.teachers[0].teacher)
+        : 'Pengajar',
       className: s.class?.name || null,
       existingRecord: record
         ? {
@@ -2950,7 +2961,7 @@ export async function getParentAbsenceHistory(studentId?: string, overrideParent
     include: {
       attendanceRecord: {
         include: {
-          student: { select: { id: true, fullName: true } },
+          student: { select: { id: true, fullName: true, nickname: true } },
           session: {
             include: {
               schedule: {
@@ -2964,7 +2975,7 @@ export async function getParentAbsenceHistory(studentId?: string, overrideParent
               },
             },
           },
-          markedBy: { select: { fullName: true } },
+          markedBy: { select: { fullName: true, nickname: true } },
         },
       },
     },
@@ -2975,7 +2986,9 @@ export async function getParentAbsenceHistory(studentId?: string, overrideParent
   return confirmations.map((c) => ({
     id: c.id,
     studentId: c.studentId,
-    studentName: c.attendanceRecord?.student?.fullName || 'Santri',
+    studentName: c.attendanceRecord?.student
+      ? getBaseDisplayName(c.attendanceRecord.student)
+      : 'Santri',
     scheduleId: c.attendanceRecord?.session?.schedule?.id || '',
     scheduleTitle: c.attendanceRecord?.session?.schedule?.title || 'Sesi Pengajian',
     scheduleStartTime: c.attendanceRecord?.session?.schedule?.startTime?.toISOString() || '',
@@ -2984,7 +2997,9 @@ export async function getParentAbsenceHistory(studentId?: string, overrideParent
     parentNotes: c.parentNotes,
     attachmentUrl: c.attachmentUrl,
     confirmedAt: c.confirmedAt?.toISOString() || null,
-    verifiedByTeacherName: c.attendanceRecord?.markedBy?.fullName || null,
+    verifiedByTeacherName: c.attendanceRecord?.markedBy
+      ? getBaseDisplayName(c.attendanceRecord.markedBy)
+      : null,
     createdAt: c.createdAt.toISOString(),
   }));
 }

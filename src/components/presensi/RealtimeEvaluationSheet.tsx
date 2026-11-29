@@ -8,6 +8,7 @@ import {
   TargetCapaianInput,
 } from '@/app/(protected)/presensi/actions';
 import { useToast } from '@/components/ui/Toast';
+import { getDisplayName, matchesNameQuery } from '@/lib/student-name';
 import { EvaluationBulkStudentModal } from './evaluation/EvaluationBulkStudentModal';
 import { EvaluationAdvancedFilterModal } from './evaluation/EvaluationAdvancedFilterModal';
 import { EvaluationAudienceModal, EvaluationItemStatusModal } from './evaluation/EvaluationInfoModals';
@@ -25,6 +26,11 @@ import {
   parseTagsAndNote,
 } from './evaluation/types';
 import { useEvaluationMaterials } from './evaluation/useEvaluationMaterials';
+import {
+  getDisplayedChecklistItemsForMaterial,
+  getMaterialCrossGenLockInfo,
+  resolveDefaultStudentForPriority,
+} from './evaluation/priorityHelpers';
 import {
   EmptyPresentStudentsCard,
   PreviousSessionHandoverBanner,
@@ -85,7 +91,23 @@ export default function RealtimeEvaluationSheet({
 }: RealtimeEvaluationSheetProps) {
   const toast = useToast();
 
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(students[0]?.id || '');
+  const initialDefaultStudentId = useMemo(
+    () =>
+      resolveDefaultStudentForPriority({
+        students,
+        materials,
+        plannedChecklistItemIds,
+      }),
+    [students, materials, plannedChecklistItemIds]
+  );
+
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(() =>
+    resolveDefaultStudentForPriority({
+      students,
+      materials,
+      plannedChecklistItemIds,
+    })
+  );
   const [sessionEvaluationsMap, setSessionEvaluationsMap] = useState<
     Record<string, SessionStudentEvaluationData>
   >(() => {
@@ -107,7 +129,9 @@ export default function RealtimeEvaluationSheet({
     });
   }, [initialSessionEvaluations]);
 
-  const initialEval = students[0]?.id ? sessionEvaluationsMap[students[0].id] : undefined;
+  const initialEval = initialDefaultStudentId
+    ? sessionEvaluationsMap[initialDefaultStudentId]
+    : undefined;
   const initialParsedNote = parseTagsAndNote(initialEval?.teacherPrivateNote);
 
   const [adabScore, setAdabScore] = useState<number>(initialEval?.adabScore ?? 85);
@@ -142,6 +166,7 @@ export default function RealtimeEvaluationSheet({
   const [openAudienceTooltipMatId, setOpenAudienceTooltipMatId] = useState<string | null>(null);
   const [openItemDetailTooltipId, setOpenItemDetailTooltipId] = useState<string | null>(null);
   const [expandedMaterialIds, setExpandedMaterialIds] = useState<string[]>([]);
+  const [showAllChecklistByMatId, setShowAllChecklistByMatId] = useState<Record<string, boolean>>({});
   const [targetProgressMap, setTargetProgressMap] = useState<Record<string, TargetProgressDraftEntry>>({});
   const [invalidInProgressItemIds, setInvalidInProgressItemIds] = useState<string[]>([]);
   const [isInputFocused, setIsInputFocused] = useState<boolean>(false);
@@ -164,12 +189,18 @@ export default function RealtimeEvaluationSheet({
   useEffect(() => {
     if (students.length > 0) {
       if (!students.some((s) => s.id === selectedStudentId)) {
-        setSelectedStudentId(students[0].id);
+        setSelectedStudentId(
+          resolveDefaultStudentForPriority({
+            students,
+            materials,
+            plannedChecklistItemIds,
+          })
+        );
       }
     } else {
       setSelectedStudentId('');
     }
-  }, [students, selectedStudentId]);
+  }, [students, selectedStudentId, materials, plannedChecklistItemIds]);
 
   const currentStudent = useMemo(
     () => students.find((s) => s.id === selectedStudentId),
@@ -183,9 +214,12 @@ export default function RealtimeEvaluationSheet({
     students,
     currentStudent,
     selectedStudentId,
+    initialStudentId: initialDefaultStudentId,
     isBulkMode,
     bulkSelectedStudentIds,
+    applyToAllGenerations,
     materials,
+    plannedChecklistItemIds,
     initialProgress,
     initialTotalMaterials,
     initialHasMore,
@@ -196,6 +230,7 @@ export default function RealtimeEvaluationSheet({
   });
 
   const {
+    hasPriorityPlan,
     materialFilterScope,
     loadedMaterials,
     filteredMaterials,
@@ -352,9 +387,32 @@ export default function RealtimeEvaluationSheet({
 
   useEffect(() => {
     if (materialsHook.materialSearchQuery.trim() && filteredMaterials.length > 0) {
-      setExpandedMaterialIds([filteredMaterials[0].id]);
+      const firstUnlocked = filteredMaterials.find(
+        (m) =>
+          !getMaterialCrossGenLockInfo({
+            mat: m,
+            scope: materialFilterScope,
+            isBulkMode,
+            currentStudent,
+            students,
+            bulkSelectedStudentIds,
+            applyToAllGenerations,
+          }).isLocked
+      );
+      if (firstUnlocked) {
+        setExpandedMaterialIds([firstUnlocked.id]);
+      }
     }
-  }, [materialsHook.materialSearchQuery, filteredMaterials]);
+  }, [
+    materialsHook.materialSearchQuery,
+    filteredMaterials,
+    materialFilterScope,
+    isBulkMode,
+    currentStudent,
+    students,
+    bulkSelectedStudentIds,
+    applyToAllGenerations,
+  ]);
 
   const modalAvailableGenerations = useMemo(() => {
     const map = new Map<string, string>();
@@ -373,7 +431,7 @@ export default function RealtimeEvaluationSheet({
     if (!query) return list;
     return list.filter(
       (s) =>
-        s.fullName.toLowerCase().includes(query) ||
+        matchesNameQuery(s, query) ||
         (s.generationName && s.generationName.toLowerCase().includes(query)) ||
         (s.className && s.className.toLowerCase().includes(query))
     );
@@ -445,11 +503,84 @@ export default function RealtimeEvaluationSheet({
     [targetProgressMap, isBulkMode, loadedMaterials, students, bulkSelectedStudentIds, allStudentProgress, applyToAllGenerations]
   );
 
+  const lockedChecklistItemIdSet = useMemo(() => {
+    const set = new Set<string>();
+    loadedMaterials.forEach((mat) => {
+      const lockInfo = getMaterialCrossGenLockInfo({
+        mat,
+        scope: materialFilterScope,
+        isBulkMode,
+        currentStudent,
+        students,
+        bulkSelectedStudentIds,
+        applyToAllGenerations,
+      });
+      if (lockInfo.isLocked) {
+        mat.checklistItems.forEach((item) => set.add(item.id));
+      }
+    });
+    return set;
+  }, [
+    loadedMaterials,
+    materialFilterScope,
+    isBulkMode,
+    currentStudent,
+    students,
+    bulkSelectedStudentIds,
+    applyToAllGenerations,
+  ]);
+
+  // Tutup accordion otomatis jika materi yang sedang dibuka menjadi terkunci setelah ganti santri/mode
+  useEffect(() => {
+    if (expandedMaterialIds.length === 0) return;
+    const unlockedIds = expandedMaterialIds.filter((matId) => {
+      const mat = loadedMaterials.find((m) => m.id === matId);
+      if (!mat) return false;
+      return !getMaterialCrossGenLockInfo({
+        mat,
+        scope: materialFilterScope,
+        isBulkMode,
+        currentStudent,
+        students,
+        bulkSelectedStudentIds,
+        applyToAllGenerations,
+      }).isLocked;
+    });
+    if (unlockedIds.length !== expandedMaterialIds.length) {
+      setExpandedMaterialIds(unlockedIds);
+    }
+  }, [
+    expandedMaterialIds,
+    loadedMaterials,
+    materialFilterScope,
+    isBulkMode,
+    currentStudent,
+    students,
+    bulkSelectedStudentIds,
+    applyToAllGenerations,
+  ]);
+
   const progressStats = useMemo(() => {
     let totalItems = 0;
     let completedItems = 0;
     filteredMaterials.forEach((m) => {
-      m.checklistItems.forEach((item) => {
+      const lockInfo = getMaterialCrossGenLockInfo({
+        mat: m,
+        scope: materialFilterScope,
+        isBulkMode,
+        currentStudent,
+        students,
+        bulkSelectedStudentIds,
+        applyToAllGenerations,
+      });
+      if (lockInfo.isLocked) return;
+      const { items } = getDisplayedChecklistItemsForMaterial({
+        mat: m,
+        scope: materialFilterScope,
+        plannedChecklistItemIds,
+        showAllItems: Boolean(showAllChecklistByMatId[m.id]),
+      });
+      items.forEach((item) => {
         totalItems++;
         if (isBulkMode ? getItemStatus(item.id) === 'COMPLETED' : targetProgressMap[item.id]?.isCompleted) {
           completedItems++;
@@ -458,11 +589,26 @@ export default function RealtimeEvaluationSheet({
     });
     const percentage = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
     return { totalItems, completedItems, percentage };
-  }, [filteredMaterials, targetProgressMap, isBulkMode, getItemStatus]);
+  }, [
+    filteredMaterials,
+    materialFilterScope,
+    isBulkMode,
+    currentStudent,
+    students,
+    bulkSelectedStudentIds,
+    applyToAllGenerations,
+    plannedChecklistItemIds,
+    showAllChecklistByMatId,
+    targetProgressMap,
+    getItemStatus,
+  ]);
 
   const modifiedItemsCount = useMemo(
-    () => Object.values(targetProgressMap).filter((v) => v.isModifiedSession).length,
-    [targetProgressMap]
+    () =>
+      Object.entries(targetProgressMap).filter(
+        ([itemId, v]) => !lockedChecklistItemIdSet.has(itemId) && v.isModifiedSession
+      ).length,
+    [targetProgressMap, lockedChecklistItemIdSet]
   );
 
   const getItemStudentStatusDetails = useCallback(
@@ -573,17 +719,30 @@ export default function RealtimeEvaluationSheet({
     async (targetStudentId?: string) => {
       setIsBulkMode(false);
       setBulkSelectedStudentIds([]);
-      setApplyToAllGenerations(false);
       resetPrevSelectedStudent();
       if (targetStudentId) {
         const targetStudent = students.find((s) => s.id === targetStudentId);
         setSelectedStudentId(targetStudentId);
-        toast.info(`Beralih ke mode Per Santri: ${targetStudent?.fullName || 'Santri'}`, 3000);
+        toast.info(`Beralih ke mode Per Santri: ${getDisplayName(targetStudent) || 'Santri'}`, 3000);
         return;
       }
       await handleSelectScope(materialFilterScope, { forceBulk: false });
     },
     [students, materialFilterScope, handleSelectScope, resetPrevSelectedStudent, toast]
+  );
+
+  const handleFocusMatchingStudents = useCallback(
+    async (studentIds: string[], generationName: string) => {
+      if (studentIds.length === 0) return;
+      if (studentIds.length === 1) {
+        await handleDeactivateBulkMode(studentIds[0]);
+        return;
+      }
+      setBulkSelectedStudentIds(studentIds);
+      setIsBulkMode(true);
+      toast.info(`Menampilkan ${studentIds.length} santri jenjang ${generationName}`, 3000);
+    },
+    [handleDeactivateBulkMode, toast]
   );
 
   const handleRemoveStudentFromBulk = useCallback(
@@ -695,7 +854,25 @@ export default function RealtimeEvaluationSheet({
 
   const handleBatchCompleteMaterial = useCallback(
     (mat: MaterialWithChecklists) => {
-      const targetItems = mat.checklistItems.filter((item) => {
+      const lockInfo = getMaterialCrossGenLockInfo({
+        mat,
+        scope: materialFilterScope,
+        isBulkMode,
+        currentStudent,
+        students,
+        bulkSelectedStudentIds,
+        applyToAllGenerations,
+      });
+      if (lockInfo.isLocked) return;
+
+      const { items: visibleItems } = getDisplayedChecklistItemsForMaterial({
+        mat,
+        scope: materialFilterScope,
+        plannedChecklistItemIds,
+        showAllItems: Boolean(showAllChecklistByMatId[mat.id]),
+      });
+
+      const targetItems = visibleItems.filter((item) => {
         const isLockedDaerah = item.completionTierLevel === 'DAERAH_ONLY' && !canCompleteDaerah;
         const isLockedDesa =
           item.completionTierLevel === 'DESA_AND_ABOVE' && !canCompleteDesa && !canCompleteDaerah;
@@ -731,7 +908,20 @@ export default function RealtimeEvaluationSheet({
 
       toast.success(`${targetItems.length} capaian pada "${mat.title}" ditandai Tuntas.`, 3000);
     },
-    [canCompleteDaerah, canCompleteDesa, getItemStatus, toast]
+    [
+      materialFilterScope,
+      isBulkMode,
+      currentStudent,
+      students,
+      bulkSelectedStudentIds,
+      applyToAllGenerations,
+      plannedChecklistItemIds,
+      showAllChecklistByMatId,
+      canCompleteDaerah,
+      canCompleteDesa,
+      getItemStatus,
+      toast,
+    ]
   );
 
   const handleScoreChange = (itemId: string, newScore: number) => {
@@ -759,6 +949,29 @@ export default function RealtimeEvaluationSheet({
     const missingEntries: Array<{ mat: MaterialWithChecklists; item: ChecklistItemData }> = [];
 
     orderedMats.forEach((mat) => {
+      if (
+        getMaterialCrossGenLockInfo({
+          mat,
+          scope: materialFilterScope,
+          isBulkMode,
+          currentStudent,
+          students,
+          bulkSelectedStudentIds,
+          applyToAllGenerations,
+        }).isLocked
+      ) {
+        return;
+      }
+
+      const displayedIds = new Set(
+        getDisplayedChecklistItemsForMaterial({
+          mat,
+          scope: materialFilterScope,
+          plannedChecklistItemIds,
+          showAllItems: Boolean(showAllChecklistByMatId[mat.id]),
+        }).items.map((it) => it.id)
+      );
+
       const sortedItems = [...mat.checklistItems].sort((a, b) => {
         const aPlanned = plannedChecklistItemIds.includes(a.id) ? 1 : 0;
         const bPlanned = plannedChecklistItemIds.includes(b.id) ? 1 : 0;
@@ -766,6 +979,7 @@ export default function RealtimeEvaluationSheet({
       });
       sortedItems.forEach((item) => {
         const localState = targetProgressMap[item.id];
+        if (!displayedIds.has(item.id) && !localState?.isModifiedSession) return;
         const status = getItemStatus(item.id);
         const isInProgress =
           status === 'IN_PROGRESS' || (!localState?.isCompleted && localState?.status === 'IN_PROGRESS');
@@ -788,6 +1002,7 @@ export default function RealtimeEvaluationSheet({
       materialsHook.setActiveStatusFilters([]);
     }
 
+    setShowAllChecklistByMatId((prev) => ({ ...prev, [first.mat.id]: true }));
     setExpandedMaterialIds([first.mat.id]);
     toast.warning(
       `Catatan wajib diisi untuk ${missingEntries.length} ceklist berstatus Dalam Proses sebelum menyimpan (mis. "${first.item.itemTitle}").`,
@@ -805,7 +1020,22 @@ export default function RealtimeEvaluationSheet({
     });
 
     return false;
-  }, [filteredMaterials, loadedMaterials, plannedChecklistItemIds, targetProgressMap, getItemStatus, materialsHook, toast]);
+  }, [
+    filteredMaterials,
+    loadedMaterials,
+    materialFilterScope,
+    isBulkMode,
+    currentStudent,
+    students,
+    bulkSelectedStudentIds,
+    applyToAllGenerations,
+    showAllChecklistByMatId,
+    plannedChecklistItemIds,
+    targetProgressMap,
+    getItemStatus,
+    materialsHook,
+    toast,
+  ]);
 
   const handleSaveEvaluation = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -822,11 +1052,12 @@ export default function RealtimeEvaluationSheet({
         const fullNote = formatTagsAndNote(selectedTags, teacherNote);
         const targetCapaianUpdates: TargetCapaianInput[] = Object.entries(targetProgressMap)
           .filter(
-            ([, data]) =>
-              data.isCompleted ||
-              data.status === 'COMPLETED' ||
-              data.status === 'IN_PROGRESS' ||
-              (data.teacherFeedback && data.teacherFeedback.trim() !== '')
+            ([checklistItemId, data]) =>
+              !lockedChecklistItemIdSet.has(checklistItemId) &&
+              (data.isCompleted ||
+                data.status === 'COMPLETED' ||
+                data.status === 'IN_PROGRESS' ||
+                (data.teacherFeedback && data.teacherFeedback.trim() !== ''))
           )
           .map(([checklistItemId, data]) => {
             const isComp = data.isCompleted || data.status === 'COMPLETED';
@@ -918,6 +1149,7 @@ export default function RealtimeEvaluationSheet({
 
       const targetCapaianUpdates: TargetCapaianInput[] = Object.entries(targetProgressMap)
         .filter(([checklistItemId, data]) => {
+          if (lockedChecklistItemIdSet.has(checklistItemId)) return false;
           const existedInDb = existingProg.some((p) => p.checklistItemId === checklistItemId);
           return (
             data.isCompleted ||
@@ -986,7 +1218,7 @@ export default function RealtimeEvaluationSheet({
           : '';
 
       setEvaluatedStudentIds((prev) => Array.from(new Set([...prev, selectedStudentId])));
-      setSuccessMessage(`Nilai ${currentStudent?.fullName || 'Santri'} tersimpan${pointsText}`);
+      setSuccessMessage(`Nilai ${getDisplayName(currentStudent) || 'Santri'} tersimpan${pointsText}`);
       setTimeout(() => setSuccessMessage(null), 5000);
     } catch (err) {
       console.error('Failed to save evaluation:', err);
@@ -1048,6 +1280,7 @@ export default function RealtimeEvaluationSheet({
             }}
             onDeactivateBulkMode={handleDeactivateBulkMode}
             applyToAllGenerations={applyToAllGenerations}
+            showCrossGenSwitch={hasPriorityPlan}
             onToggleApplyToAllGenerations={() => setApplyToAllGenerations((prev) => !prev)}
             selectedStudentId={selectedStudentId}
             currentStudent={currentStudent}
@@ -1057,14 +1290,22 @@ export default function RealtimeEvaluationSheet({
           />
 
           <MaterialChecklistSection
+            students={students}
             currentStudent={currentStudent}
             isBulkMode={isBulkMode}
             bulkSelectedStudentIds={bulkSelectedStudentIds}
+            applyToAllGenerations={applyToAllGenerations}
+            hasPriorityPlan={hasPriorityPlan}
             isInputFocused={isInputFocused}
             footerDockHeightPx={footerDockHeightPx}
             materialFilterScope={materialFilterScope}
             scopeCounts={materialsHook.scopeCounts}
             onSelectScope={(scope) => handleSelectScope(scope)}
+            onEnableCrossGeneration={() => {
+              setApplyToAllGenerations(true);
+              toast.info('Mode Terapkan Lintas Jenjang diaktifkan', 3000);
+            }}
+            onFocusMatchingStudents={handleFocusMatchingStudents}
             materialSearchQuery={materialsHook.materialSearchQuery}
             onMaterialSearchQueryChange={materialsHook.setMaterialSearchQuery}
             onClearDebouncedSearch={() => {
@@ -1103,8 +1344,27 @@ export default function RealtimeEvaluationSheet({
             sentinelRef={materialsHook.sentinelRef}
             expandedMaterialIds={expandedMaterialIds}
             onSetExpandedMaterialIds={setExpandedMaterialIds}
-            onToggleMaterialAccordion={(matId) =>
-              setExpandedMaterialIds((prev) => (prev.includes(matId) ? [] : [matId]))
+            onToggleMaterialAccordion={(matId) => {
+              const mat = loadedMaterials.find((m) => m.id === matId);
+              if (
+                mat &&
+                getMaterialCrossGenLockInfo({
+                  mat,
+                  scope: materialFilterScope,
+                  isBulkMode,
+                  currentStudent,
+                  students,
+                  bulkSelectedStudentIds,
+                  applyToAllGenerations,
+                }).isLocked
+              ) {
+                return;
+              }
+              setExpandedMaterialIds((prev) => (prev.includes(matId) ? [] : [matId]));
+            }}
+            showAllChecklistByMatId={showAllChecklistByMatId}
+            onToggleShowAllChecklistForMat={(matId) =>
+              setShowAllChecklistByMatId((prev) => ({ ...prev, [matId]: !prev[matId] }))
             }
             plannedChecklistItemIds={plannedChecklistItemIds}
             targetProgressMap={targetProgressMap}

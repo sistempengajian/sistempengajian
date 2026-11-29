@@ -1,6 +1,8 @@
 export interface StudentItem {
   id: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string;
   generationId?: string;
   generationName?: string;
   classId?: string;
@@ -62,7 +64,7 @@ export interface SessionStudentEvaluationData {
   teacherPrivateNote: string | null;
 }
 
-export type MaterialFilterScope = 'SCHEDULED' | 'MONTHLY' | 'ADDITIONAL' | 'GENERATION' | 'ALL';
+export type MaterialFilterScope = 'PRIORITY' | 'SCHEDULED' | 'MONTHLY' | 'ADDITIONAL' | 'GENERATION' | 'ALL';
 export type MaterialFilterMode = MaterialFilterScope;
 export type StudentEvaluationStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED';
 

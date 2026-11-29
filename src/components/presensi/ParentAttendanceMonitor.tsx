@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useTransition, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import dynamic from 'next/dynamic';
+import { getBaseDisplayName } from '@/lib/student-name';
 import {
   Users,
   Clock,
@@ -75,6 +76,8 @@ export interface ChildDailySessionItem {
 export interface ChildAttendanceSummary {
   id: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string;
   generationName: string;
   className?: string | null;
   organizationName?: string | null;
@@ -295,7 +298,9 @@ export default function ParentAttendanceMonitor({
       const newHistoryItem: AbsenceHistoryItem = {
         id: payload.confirmationId,
         studentId: payload.studentId,
-        studentName: selectedChild?.fullName || 'Santri',
+        studentName: selectedChild
+          ? selectedChild.displayName || getBaseDisplayName(selectedChild)
+          : 'Santri',
         scheduleId: payload.scheduleId,
         scheduleTitle: payload.scheduleTitle,
         scheduleStartTime: payload.scheduleStartTime,
@@ -532,7 +537,8 @@ export default function ParentAttendanceMonitor({
       {activeTab === 'monitor' && (
         <div className="space-y-4">
           {childrenList.map((child) => {
-            const initials = child.fullName
+            const childDisplayName = child.displayName || getBaseDisplayName(child);
+            const initials = childDisplayName
               .split(' ')
               .map((n) => n[0])
               .slice(0, 2)
@@ -558,7 +564,7 @@ export default function ParentAttendanceMonitor({
                     </div>
                     <div>
                       <h3 className="text-base font-bold text-slate-900 tracking-tight">
-                        {child.fullName}
+                        {childDisplayName}
                       </h3>
                       <div className="flex items-center gap-2 text-xs text-slate-600 mt-0.5 flex-wrap">
                         <span className="font-semibold text-indigo-600">

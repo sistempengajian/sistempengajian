@@ -12,6 +12,7 @@ import {
   triggerMicroCsatPrompt,
 } from '@/lib/telemetry-client';
 import type { ChildAttendanceSummary, ChildScheduleInfo } from '../ParentAttendanceMonitor';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 export interface ParentQrScanSuccessPayload {
   studentId: string;
@@ -80,12 +81,15 @@ export default function ParentQrScannerModal({
             minute: '2-digit',
           });
 
+          const scanningDisplayName =
+            scanningChild.displayName || getBaseDisplayName(scanningChild);
+
           await stopScannerRef.current();
           const finalStatus =
             'status' in res && res.status === 'TERLAMBAT' ? 'TERLAMBAT' : 'HADIR';
           onScanSuccess({
             studentId: scanningChild.id,
-            studentName: scanningChild.fullName,
+            studentName: scanningDisplayName,
             scheduleId: activeSchedule.scheduleId,
             scheduleTitle: activeSchedule.scheduleTitle,
             status: finalStatus,
@@ -109,7 +113,15 @@ export default function ParentQrScannerModal({
         setIsProcessingScan(false);
       }
     },
-    [activeSchedule, isProcessingScan, onScanSuccess, scanningChild.fullName, scanningChild.id]
+    [
+      activeSchedule,
+      isProcessingScan,
+      onScanSuccess,
+      scanningChild.displayName,
+      scanningChild.fullName,
+      scanningChild.id,
+      scanningChild.nickname,
+    ]
   );
 
   const {
@@ -180,7 +192,10 @@ export default function ParentQrScannerModal({
                 Scan QR Presensi Sesi
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Untuk ananda: <span className="font-bold text-emerald-700">{scanningChild.fullName}</span>
+                Untuk ananda:{' '}
+                <span className="font-bold text-emerald-700">
+                  {scanningChild.displayName || getBaseDisplayName(scanningChild)}
+                </span>
               </p>
             </div>
           </div>

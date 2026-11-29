@@ -779,6 +779,8 @@ export default function ClassroomCockpit({
             students={presentStudents.map((s) => ({
               id: s.id,
               fullName: s.fullName,
+              nickname: s.nickname,
+              displayName: s.displayName,
               generationId: s.generationId,
               generationName: s.generationName,
               classId: s.classId,

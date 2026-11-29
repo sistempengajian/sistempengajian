@@ -8,6 +8,7 @@ import { generateStudentAbsenceRequestToken } from '@/lib/studentAbsenceToken';
 import { resolveMaterialsForSchedule } from '@/lib/curriculumVersionResolver';
 import { getParentAbsenceHistory } from '@/app/(protected)/presensi/actions';
 import { AttendanceStatus, ApprovalStatus, UserRole } from '@prisma/client';
+import { buildDisambiguatedDisplayNameMap, getBaseDisplayName } from '@/lib/student-name';
 import type { RoleTabItem } from '@/components/navigation/RoleNavTabs';
 import type {
   ChildAttendanceSummary,
@@ -368,6 +369,7 @@ export async function loadTeacherCockpitData(params: {
     select: {
       id: true,
       fullName: true,
+      nickname: true,
       organizationId: true,
       generationId: true,
       generation: { select: { id: true, name: true, code: true } },
@@ -427,9 +429,28 @@ export async function loadTeacherCockpitData(params: {
   const monthlyTargetOrderMap = new Map<string, number>();
   monthlyTargets.forEach((t) => monthlyTargetOrderMap.set(t.materialId, t.orderIndex));
 
+  const plannedChecklistIds = activeSchedule.plannedChecklistItemIds || [];
+  const plannedChecklistItemsMeta =
+    plannedChecklistIds.length > 0
+      ? await prisma.materialChecklistItem.findMany({
+          where: { id: { in: plannedChecklistIds } },
+          select: {
+            id: true,
+            materialId: true,
+            material: { select: { targetGenerationId: true, isActive: true } },
+          },
+        })
+      : [];
+  const activePlannedItems = plannedChecklistItemsMeta.filter(
+    (ci) => ci.material?.isActive !== false
+  );
+  const plannedMaterialIds = Array.from(
+    new Set(activePlannedItems.map((ci) => ci.materialId))
+  );
+
   const scheduledMaterialIds = activeSchedule.scheduleMaterials.map((sm) => sm.materialId);
   const activeMaterialIds = Array.from(
-    new Set([...monthlyTargetMaterialIds, ...scheduledMaterialIds])
+    new Set([...monthlyTargetMaterialIds, ...scheduledMaterialIds, ...plannedMaterialIds])
   );
   const hasActiveCurriculum = activeMaterialIds.length > 0;
 
@@ -467,7 +488,18 @@ export async function loadTeacherCockpitData(params: {
       .filter((r: any) => r.status === AttendanceStatus.HADIR || r.status === AttendanceStatus.TERLAMBAT)
       .map((r: any) => r.studentId)
   );
-  const firstPresentStudent = classStudents.find((s) => presentStudentIdsSet.has(s.id));
+  const presentStudentsOnly = classStudents.filter((s) => presentStudentIdsSet.has(s.id));
+  const hasGeneralPriority = activePlannedItems.some((ci) => !ci.material?.targetGenerationId);
+  const priorityGenIdSet = new Set(
+    activePlannedItems
+      .map((ci) => ci.material?.targetGenerationId)
+      .filter((id): id is string => Boolean(id))
+  );
+  const firstPresentStudent =
+    activePlannedItems.length > 0 && !hasGeneralPriority && priorityGenIdSet.size > 0
+      ? presentStudentsOnly.find((s) => s.generationId && priorityGenIdSet.has(s.generationId)) ||
+        presentStudentsOnly[0]
+      : presentStudentsOnly[0];
 
   const initialStudentGenId =
     firstPresentStudent?.generationId ||
@@ -596,6 +628,7 @@ export async function loadTeacherCockpitData(params: {
   ]);
 
   const initialScopeCounts = {
+    PRIORITY: plannedMaterialIds.length,
     ALL: totalMaterialsCount,
     GENERATION: generationMaterialsCount,
     MONTHLY: initialTargetMonthlyIds.length,
@@ -764,7 +797,7 @@ export async function loadTeacherCockpitData(params: {
 
   const teachersList = activeSchedule.teachers.map((t) => ({
     id: t.teacherId,
-    name: t.teacher.fullName,
+    name: getBaseDisplayName(t.teacher),
     isPrimary: t.isPrimary,
     isSubstitute: t.isSubstitute,
   }));
@@ -772,7 +805,7 @@ export async function loadTeacherCockpitData(params: {
   if (teachersList.length === 0 && userProfile) {
     teachersList.push({
       id: userProfile.id,
-      name: userProfile.fullName,
+      name: getBaseDisplayName(userProfile),
       isPrimary: true,
       isSubstitute: false,
     });
@@ -785,17 +818,17 @@ export async function loadTeacherCockpitData(params: {
     activeSchedule.teachers.find((t) => t.isPrimary) || activeSchedule.teachers[0];
   const teacherInfo = currentScheduleTeacher
     ? {
-        name: currentScheduleTeacher.teacher.fullName,
+        name: getBaseDisplayName(currentScheduleTeacher.teacher),
         isSubstitute: currentScheduleTeacher.isSubstitute,
       }
     : primaryScheduleTeacher
     ? {
-        name: primaryScheduleTeacher.teacher.fullName,
+        name: getBaseDisplayName(primaryScheduleTeacher.teacher),
         isSubstitute: primaryScheduleTeacher.isSubstitute,
       }
     : userProfile
     ? {
-        name: userProfile.fullName,
+        name: getBaseDisplayName(userProfile),
         isSubstitute: false,
       }
     : undefined;
@@ -807,11 +840,16 @@ export async function loadTeacherCockpitData(params: {
     include: {
       approvals: {
         include: {
-          approverUser: { select: { fullName: true } },
+          approverUser: { select: { fullName: true, nickname: true } },
         },
       },
     },
   });
+
+  const studentDisplayNameMap = buildDisambiguatedDisplayNameMap(
+    classStudents,
+    (s) => s.id
+  );
 
   const studentItems = classStudents.map((s) => {
     const record = session?.records.find((r: any) => r.studentId === s.id);
@@ -823,6 +861,8 @@ export async function loadTeacherCockpitData(params: {
     return {
       id: s.id,
       fullName: s.fullName,
+      nickname: s.nickname,
+      displayName: studentDisplayNameMap.get(s.id) || getBaseDisplayName(s),
       generationId: s.generationId || undefined,
       generationName: s.generation?.name || 'Santri',
       classId: matchedClass?.id,
@@ -1017,7 +1057,7 @@ export async function loadStudentScannerData(params: {
     teachers: {
       include: {
         teacher: {
-          select: { id: true, fullName: true },
+          select: { id: true, fullName: true, nickname: true },
         },
       },
     },
@@ -1083,7 +1123,7 @@ export async function loadStudentScannerData(params: {
       })
       .map((t: any) => ({
         id: t.teacher?.id || t.teacherId,
-        name: t.teacher?.fullName || 'Pengajar',
+        name: t.teacher ? getBaseDisplayName(t.teacher) : 'Pengajar',
         isPrimary: Boolean(t.isPrimary),
         isSubstitute: Boolean(t.isSubstitute),
       }));
@@ -1360,6 +1400,11 @@ export async function loadParentMonitorData(userProfile: PresensiUserProfile) {
     pastRecordsByStudent.set(rec.studentId, list);
   }
 
+  const childDisplayNameMap = buildDisambiguatedDisplayNameMap(
+    children.map((c) => c.student),
+    (s) => s.id
+  );
+
   const childrenData: ChildAttendanceSummary[] = await Promise.all(
     children.map(async (c) => {
       const student = c.student;
@@ -1412,7 +1457,7 @@ export async function loadParentMonitorData(userProfile: PresensiUserProfile) {
         include: {
           teachers: {
             include: {
-              teacher: { select: { fullName: true } },
+              teacher: { select: { fullName: true, nickname: true } },
             },
           },
           scheduleMaterials: {
@@ -1452,7 +1497,9 @@ export async function loadParentMonitorData(userProfile: PresensiUserProfile) {
             startTime: formatWibTime(sched.startTime),
             endTime: formatWibTime(sched.endTime),
             venueName: sched.venuePlaceName,
-            teacherName: primaryTeacher?.teacher?.fullName,
+            teacherName: primaryTeacher?.teacher
+              ? getBaseDisplayName(primaryTeacher.teacher)
+              : undefined,
             isSubstitute: primaryTeacher?.isSubstitute,
             status: sched.status as 'ACTIVE' | 'SCHEDULED' | 'COMPLETED',
             materialTitles: sched.scheduleMaterials.map((sm) => sm.material.title),
@@ -1496,6 +1543,8 @@ export async function loadParentMonitorData(userProfile: PresensiUserProfile) {
       return {
         id: student.id,
         fullName: student.fullName,
+        nickname: student.nickname,
+        displayName: childDisplayNameMap.get(student.id) || getBaseDisplayName(student),
         generationName: student.generation?.name || 'Santri',
         className: studentClass?.name,
         organizationName: student.organization?.name,
@@ -1595,7 +1644,7 @@ export async function loadPjTerritorySessions(
       include: {
         organization: { select: { id: true, name: true, type: true } },
         teachers: {
-          include: { teacher: { select: { fullName: true } } },
+          include: { teacher: { select: { fullName: true, nickname: true } } },
           orderBy: { isPrimary: 'desc' },
         },
         attendanceSessions: {
@@ -1668,7 +1717,7 @@ export async function loadPjTerritorySessions(
       organizationId: s.organization.id,
       organizationName: s.organization.name,
       organizationType: s.organization.type,
-      teacherNames: s.teachers.map((t) => t.teacher.fullName),
+      teacherNames: s.teachers.map((t) => getBaseDisplayName(t.teacher)),
       hadirCount,
       terlambatCount,
       izinCount,
