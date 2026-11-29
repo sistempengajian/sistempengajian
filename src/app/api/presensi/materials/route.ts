@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getEffectiveAuthUser } from '@/lib/auth';
+import { getScopedOrganizationIds } from '@/lib/scoped-access';
+import { parseCalendarDateInTz, WIB_TIMEZONE } from '@/lib/schedule-wib';
 import prisma from '@/lib/prisma';
-import { TierLevel, Prisma } from '@prisma/client';
+import { TierLevel, Prisma, UserRole, AttendanceStatus } from '@prisma/client';
 import { resolveMaterialsForSchedule } from '@/lib/curriculumVersionResolver';
 
 export const dynamic = 'force-dynamic';
@@ -16,6 +18,8 @@ export async function GET(request: NextRequest) {
     const monthsParam = searchParams.get('months') || undefined;
     const search = searchParams.get('search') || undefined;
     const studentId = searchParams.get('studentId') || undefined;
+    const studentIdsParam = searchParams.get('studentIds') || undefined;
+    const includePresentProgress = searchParams.get('includePresentProgress') === 'true';
     const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
     const limit = Math.max(1, Math.min(100, parseInt(searchParams.get('limit') || '50', 10)));
 
@@ -57,6 +61,7 @@ export async function GET(request: NextRequest) {
             id: true,
             generationId: true,
             organizationId: true,
+            homeroomTeacherId: true,
           },
         },
         targetClasses: {
@@ -66,9 +71,13 @@ export async function GET(request: NextRequest) {
                 id: true,
                 generationId: true,
                 organizationId: true,
+                homeroomTeacherId: true,
               },
             },
           },
+        },
+        teachers: {
+          select: { teacherId: true },
         },
         targetGenerations: {
           select: { generationId: true },
@@ -81,10 +90,16 @@ export async function GET(request: NextRequest) {
               select: {
                 id: true,
                 targetGenerationId: true,
+                isActive: true,
               },
             },
           },
           orderBy: { slotIndex: 'asc' },
+        },
+        attendanceSessions: {
+          take: 1,
+          orderBy: { createdAt: 'desc' },
+          select: { id: true },
         },
       },
     });
@@ -96,11 +111,31 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const sessionWibDate = new Date(
-      schedule.startTime.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' })
+    const roleCodes = dbUser.roles.map((r) => r.role as UserRole);
+    const isPjOrAdmin = roleCodes.some((rc) =>
+      ['PJ_KELOMPOK', 'PJ_DESA', 'PJ_DAERAH', 'ADMIN_MASTER'].includes(rc)
     );
-    const sessionYear = sessionWibDate.getFullYear();
-    const sessionMonth = sessionWibDate.getMonth() + 1; // 1 - 12
+    let isAuthorized = false;
+    if (isPjOrAdmin) {
+      const scopedOrgIds = await getScopedOrganizationIds(roleCodes, dbUser.organizationId);
+      isAuthorized = scopedOrgIds === null || scopedOrgIds.includes(schedule.organizationId);
+    }
+    if (!isAuthorized) {
+      isAuthorized =
+        schedule.teachers.some((t) => t.teacherId === dbUser.id) ||
+        schedule.class?.homeroomTeacherId === dbUser.id ||
+        schedule.targetClasses.some((tc) => tc.class?.homeroomTeacherId === dbUser.id);
+    }
+    if (!isAuthorized) {
+      return NextResponse.json(
+        { success: false, message: 'Anda tidak memiliki akses ke materi jadwal ini.' },
+        { status: 403 }
+      );
+    }
+
+    const sessionWibCal = parseCalendarDateInTz(schedule.startTime, WIB_TIMEZONE);
+    const sessionYear = sessionWibCal.year;
+    const sessionMonth = sessionWibCal.month; // 1 - 12
 
     const relevantOrgIds: string[] = [];
     if (schedule.organizationId) relevantOrgIds.push(schedule.organizationId);
@@ -122,16 +157,124 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Resolusi generationId spesifik jika diberikan studentId
+    // Resolusi daftar santri & validasi otorisasi cakupan jadwal (anti-IDOR)
+    const explicitStudentIds = Array.from(
+      new Set([
+        ...(studentId ? [studentId] : []),
+        ...(studentIdsParam
+          ? studentIdsParam
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : []),
+      ])
+    );
+
+    const latestSessionId = schedule.attendanceSessions?.[0]?.id;
+    let authorizedProgressStudentIds: string[] = [];
     let studentGenId: string | undefined = undefined;
-    if (studentId) {
-      const studentObj = await prisma.user.findUnique({
-        where: { id: studentId },
-        select: { generationId: true },
-      });
-      if (studentObj?.generationId) {
-        studentGenId = studentObj.generationId;
+
+    if (explicitStudentIds.length > 0) {
+      const targetClassesList: Array<{ organizationId: string; generationId: string }> = [];
+      if (schedule.class) {
+        targetClassesList.push({
+          organizationId: schedule.class.organizationId,
+          generationId: schedule.class.generationId,
+        });
       }
+      schedule.targetClasses?.forEach((tc: any) => {
+        if (tc.class) {
+          targetClassesList.push({
+            organizationId: tc.class.organizationId,
+            generationId: tc.class.generationId,
+          });
+        }
+      });
+
+      const validOrgIds = new Set<string>([schedule.organizationId]);
+      if (schedule.tierLevel === 'DESA') {
+        const subOrgs = await prisma.organization.findMany({
+          where: { parentId: schedule.organizationId },
+          select: { id: true },
+        });
+        subOrgs.forEach((o) => validOrgIds.add(o.id));
+      } else if (schedule.tierLevel === 'DAERAH') {
+        const desaOrgs = await prisma.organization.findMany({
+          where: { parentId: schedule.organizationId },
+          select: { id: true },
+        });
+        const desaIds = desaOrgs.map((o) => o.id);
+        desaIds.forEach((id) => validOrgIds.add(id));
+        if (desaIds.length > 0) {
+          const kelompokOrgs = await prisma.organization.findMany({
+            where: { parentId: { in: desaIds } },
+            select: { id: true },
+          });
+          kelompokOrgs.forEach((o) => validOrgIds.add(o.id));
+        }
+      }
+
+      const [studentUsers, sessionAttendedRecords] = await Promise.all([
+        prisma.user.findMany({
+          where: {
+            id: { in: explicitStudentIds },
+            status: 'ACTIVE',
+            roles: { some: { role: UserRole.SANTRI } },
+          },
+          select: { id: true, organizationId: true, generationId: true },
+        }),
+        latestSessionId
+          ? prisma.attendanceRecord.findMany({
+              where: { sessionId: latestSessionId, studentId: { in: explicitStudentIds } },
+              select: { studentId: true },
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const attendedSet = new Set(sessionAttendedRecords.map((r) => r.studentId));
+      const studentUserMap = new Map(studentUsers.map((s) => [s.id, s]));
+
+      for (const reqId of explicitStudentIds) {
+        const sObj = studentUserMap.get(reqId);
+        if (!sObj) {
+          return NextResponse.json(
+            { success: false, message: 'Santri tidak valid atau tidak terdaftar dalam jadwal ini.' },
+            { status: 403 }
+          );
+        }
+        if (!attendedSet.has(reqId)) {
+          if (targetClassesList.length > 0) {
+            const matchesClass = targetClassesList.some(
+              (c) => c.organizationId === sObj.organizationId && c.generationId === sObj.generationId
+            );
+            if (!matchesClass) {
+              return NextResponse.json(
+                { success: false, message: 'Santri berada di luar cakupan kelas jadwal ini.' },
+                { status: 403 }
+              );
+            }
+          } else if (!sObj.organizationId || !validOrgIds.has(sObj.organizationId)) {
+            return NextResponse.json(
+              { success: false, message: 'Santri berada di luar cakupan wilayah jadwal ini.' },
+              { status: 403 }
+            );
+          }
+        }
+      }
+
+      authorizedProgressStudentIds = explicitStudentIds;
+      if (studentId) {
+        studentGenId = studentUserMap.get(studentId)?.generationId || undefined;
+      }
+    } else if (includePresentProgress && latestSessionId) {
+      const presentRecords = await prisma.attendanceRecord.findMany({
+        where: {
+          sessionId: latestSessionId,
+          status: { in: [AttendanceStatus.HADIR, AttendanceStatus.TERLAMBAT] },
+        },
+        select: { studentId: true },
+      });
+      authorizedProgressStudentIds = Array.from(new Set(presentRecords.map((r) => r.studentId)));
     }
 
     const targetGenId =
@@ -141,17 +284,19 @@ export async function GET(request: NextRequest) {
           schedule.class?.generationId ||
           Array.from(relevantGenerationIds)[0];
 
+    const monthlyOrgFilter = [
+      { organizationId: null },
+      { tierLevel: TierLevel.DAERAH },
+      ...(relevantOrgIds.length > 0 ? [{ organizationId: { in: relevantOrgIds } }] : []),
+    ];
+
     // Ambil target materi bulanan kalender sesuai bulan/tahun sesi ini
     const monthlyTargetsThisMonth = await prisma.materialMonthlyTarget.findMany({
       where: {
         year: sessionYear,
         month: sessionMonth,
         isActive: true,
-        OR: [
-          { organizationId: null },
-          { tierLevel: 'DAERAH' },
-          ...(relevantOrgIds.length > 0 ? [{ organizationId: { in: relevantOrgIds } }] : []),
-        ],
+        OR: monthlyOrgFilter,
       },
       select: {
         materialId: true,
@@ -206,18 +351,31 @@ export async function GET(request: NextRequest) {
         whereClause.monthlyTargets = {
           some: {
             month: { in: filterMonths },
+            year: sessionYear,
             isActive: true,
+            OR: monthlyOrgFilter,
           },
         };
       }
     } else if (scope === 'SCHEDULED') {
-      // 4. JADWAL: materi bulanan sesuai jenjang santri + materi tambahan/umum dalam sesi
+      // 4. JADWAL: materi bulanan sesuai jenjang santri (atau seluruh jenjang jadwal pada mode massal) + materi tambahan/umum aktif dalam sesi
+      const multiGenSet =
+        includePresentProgress && !generationId && !studentId && relevantGenerationIds.size > 0
+          ? relevantGenerationIds
+          : targetGenId
+          ? new Set([targetGenId])
+          : null;
+
       const genMatchingScheduledIds = schedule.scheduleMaterials
-        .filter((sm) => !sm.material?.targetGenerationId || (targetGenId && sm.material.targetGenerationId === targetGenId))
+        .filter(
+          (sm) =>
+            sm.material?.isActive !== false &&
+            (!sm.material?.targetGenerationId || !multiGenSet || multiGenSet.has(sm.material.targetGenerationId))
+        )
         .map((sm) => sm.materialId);
 
-      const genMatchingMonthlyTargetIds = targetGenId
-        ? monthlyTargetsThisMonth.filter((t) => t.generationId === targetGenId).map((t) => t.materialId)
+      const genMatchingMonthlyTargetIds = multiGenSet
+        ? monthlyTargetsThisMonth.filter((t) => multiGenSet.has(t.generationId)).map((t) => t.materialId)
         : monthlyTargetMaterialIds;
 
       const activeScheduleIds = Array.from(
@@ -225,23 +383,31 @@ export async function GET(request: NextRequest) {
       );
 
       whereClause = {
-        isActive: true,
+        ...baseOrgFilter,
         id: { in: activeScheduleIds.length > 0 ? activeScheduleIds : ['__NONE__'] },
       };
     } else if (scope === 'MONTHLY') {
-      // 3. BULANAN: semua materi yang terdaftar dalam bulan ini sesuai jenjang santri
-      const genMatchingMonthlyTargetIds = targetGenId
-        ? monthlyTargetsThisMonth.filter((t) => t.generationId === targetGenId).map((t) => t.materialId)
+      // 3. BULANAN: semua materi yang terdaftar dalam bulan ini sesuai jenjang santri (atau seluruh jenjang jadwal pada mode massal)
+      const multiGenSet =
+        includePresentProgress && !generationId && !studentId && relevantGenerationIds.size > 0
+          ? relevantGenerationIds
+          : targetGenId
+          ? new Set([targetGenId])
+          : null;
+
+      const genMatchingMonthlyTargetIds = multiGenSet
+        ? monthlyTargetsThisMonth.filter((t) => multiGenSet.has(t.generationId)).map((t) => t.materialId)
         : monthlyTargetMaterialIds;
 
       whereClause = {
-        isActive: true,
+        ...baseOrgFilter,
         id: { in: genMatchingMonthlyTargetIds.length > 0 ? genMatchingMonthlyTargetIds : ['__NONE__'] },
       };
     } else if (scope === 'ADDITIONAL') {
       // 5. TAMBAHAN: materi umum sesi (!targetGenerationId) ATAU materi terjadwal yang bukan target bulanan
       const additionalIds = schedule.scheduleMaterials
         .filter((sm) => {
+          if (sm.material?.isActive === false) return false;
           const isGeneral = !sm.material?.targetGenerationId;
           const isNotMonthly = !monthlyTargetIdSet.has(sm.materialId);
           return isGeneral || isNotMonthly;
@@ -249,7 +415,7 @@ export async function GET(request: NextRequest) {
         .map((sm) => sm.materialId);
 
       whereClause = {
-        isActive: true,
+        ...baseOrgFilter,
         id: { in: additionalIds.length > 0 ? additionalIds : ['__NONE__'] },
       };
     } else if (scope === 'GENERATION') {
@@ -325,6 +491,11 @@ export async function GET(request: NextRequest) {
               : undefined,
         },
         monthlyTargets: {
+          where: {
+            isActive: true,
+            year: sessionYear,
+            OR: monthlyOrgFilter,
+          },
           select: { month: true, year: true, generationId: true },
         },
       },
@@ -377,8 +548,8 @@ export async function GET(request: NextRequest) {
       m.checklistItems.forEach((ci) => relevantChecklistItemIds.push(ci.id));
     });
 
-    // Kumpulkan studentIds untuk query progress
-    const studentIds = studentId ? [studentId] : [];
+    // Kumpulkan studentIds terotorisasi untuk query progres
+    const studentIds = authorizedProgressStudentIds;
 
     const progress =
       relevantChecklistItemIds.length > 0 && studentIds.length > 0
@@ -392,6 +563,7 @@ export async function GET(request: NextRequest) {
               studentId: true,
               score: true,
               isCompleted: true,
+              status: true,
               teacherFeedback: true,
               evaluatedAt: true,
             },
@@ -417,7 +589,7 @@ export async function GET(request: NextRequest) {
       targetGenId
         ? prisma.material.count({
             where: {
-              isActive: true,
+              ...baseOrgFilter,
               targetGenerationId: targetGenId,
               monthlyTargets: {
                 some: {
@@ -425,6 +597,7 @@ export async function GET(request: NextRequest) {
                   year: sessionYear,
                   generationId: targetGenId,
                   isActive: true,
+                  OR: monthlyOrgFilter,
                 },
               },
             },
@@ -433,18 +606,26 @@ export async function GET(request: NextRequest) {
       // 4. JADWAL: Materi terjadwal + materi bulanan santri aktif
       (() => {
         const schedIds = schedule.scheduleMaterials
-          .filter((sm) => !sm.material?.targetGenerationId || (targetGenId && sm.material.targetGenerationId === targetGenId))
+          .filter(
+            (sm) =>
+              sm.material?.isActive !== false &&
+              (!sm.material?.targetGenerationId || (targetGenId && sm.material.targetGenerationId === targetGenId))
+          )
           .map((sm) => sm.materialId);
         const monthIds = targetGenId
           ? monthlyTargetsThisMonth.filter((t) => t.generationId === targetGenId).map((t) => t.materialId)
-          : [];
+          : monthlyTargetMaterialIds;
         const combined = Array.from(new Set([...schedIds, ...monthIds]));
         return Promise.resolve(combined.length);
       })(),
       // 5. TAMBAHAN: Materi umum atau materi terjadwal yang bukan target bulanan
       (() => {
         const addIds = schedule.scheduleMaterials
-          .filter((sm) => !sm.material?.targetGenerationId || !monthlyTargetIdSet.has(sm.materialId))
+          .filter(
+            (sm) =>
+              sm.material?.isActive !== false &&
+              (!sm.material?.targetGenerationId || !monthlyTargetIdSet.has(sm.materialId))
+          )
           .map((sm) => sm.materialId);
         return Promise.resolve(addIds.length);
       })(),

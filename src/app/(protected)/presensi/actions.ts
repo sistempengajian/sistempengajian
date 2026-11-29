@@ -2,9 +2,9 @@
 
 import { z } from 'zod';
 import { revalidatePath, revalidateTag } from 'next/cache';
-import { createClient } from '@/lib/supabase/server';
 import prisma from '@/lib/prisma';
 import { getEffectiveAuthUser } from '@/lib/auth';
+import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import { CACHE_TAGS, invalidateUserProfileCache } from '@/lib/cache';
 import { formatZodError } from '@/lib/security-utils';
 import {
@@ -13,10 +13,18 @@ import {
   verifyQrPayload,
   TOTP_STEP_SECONDS,
 } from '@/lib/totp';
-import { AttendanceStatus, AttendanceMethod, AbsenceReasonType, AbsenceConfirmationStatus } from '@prisma/client';
+import {
+  AttendanceStatus,
+  AttendanceMethod,
+  AbsenceReasonType,
+  AbsenceConfirmationStatus,
+  ChecklistProgressStatus,
+  UserRole,
+} from '@prisma/client';
+import { calculateLevelInfo } from '@/app/(protected)/gamifikasi/types';
 import crypto from 'crypto';
 import { uploadTaskImage } from '@/lib/storage/mediaUploader';
-import { formatWibTime } from '@/lib/utils';
+import { formatWibTime, getWibTodayRange } from '@/lib/utils';
 import { recordUiTelemetryServer } from '@/lib/telemetry';
 
 const sessionIdSchema = z.string().uuid('ID sesi presensi tidak valid.');
@@ -26,11 +34,11 @@ const confirmationIdSchema = z.string().uuid('ID surat izin tidak valid.');
 
 const targetCapaianInputSchema = z.object({
   checklistItemId: z.string().uuid('ID capaian tidak valid.'),
-  score: z.number().nullable().optional(),
+  score: z.number().min(0).max(100).nullable().optional(),
   isCompleted: z.boolean(),
   status: z.enum(['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED']).optional(),
   teacherFeedback: z.string().max(1000).optional(),
-  pointsWeight: z.number().optional(),
+  pointsWeight: z.number().min(0).max(500).optional(),
 });
 
 const saveComprehensiveEvaluationSchema = z.object({
@@ -264,27 +272,46 @@ export async function checkTeacherScheduleAuthorization(
   userId: string,
   scheduleId: string
 ): Promise<{ isAuthorized: boolean; roleDescription?: string }> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    include: { roles: true },
-  });
+  const [user, schedule] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        organizationId: true,
+        roles: { select: { role: true } },
+      },
+    }),
+    prisma.schedule.findUnique({
+      where: { id: scheduleId },
+      include: {
+        teachers: { where: { teacherId: userId } },
+        class: { select: { homeroomTeacherId: true } },
+        targetClasses: { include: { class: { select: { homeroomTeacherId: true } } } },
+      },
+    }),
+  ]);
 
-  if (!user) return { isAuthorized: false };
+  if (!user || !schedule) return { isAuthorized: false };
 
-  const roleCodes = user.roles.map((r) => r.role);
+  const roleCodes = user.roles.map((r) => r.role as UserRole);
   const isManager = roleCodes.some((rc) =>
     ['PJ_KELOMPOK', 'PJ_DESA', 'PJ_DAERAH', 'ADMIN_MASTER'].includes(rc)
   );
 
   if (isManager) {
-    return { isAuthorized: true, roleDescription: 'Pengurus / Admin' };
+    const scopedOrgIds = await getScopedOrganizationIds(roleCodes, user.organizationId);
+    if (scopedOrgIds === null || scopedOrgIds.includes(schedule.organizationId)) {
+      return {
+        isAuthorized: true,
+        roleDescription: roleCodes.includes('ADMIN_MASTER')
+          ? 'Admin Master'
+          : 'Pengurus Wilayah',
+      };
+    }
   }
 
   // Periksa apakah terdaftar di schedule_teachers (Utama, Pendamping, atau Badal)
-  const scheduleTeacher = await prisma.scheduleTeacher.findFirst({
-    where: { scheduleId, teacherId: userId },
-  });
-
+  const scheduleTeacher = schedule.teachers[0];
   if (scheduleTeacher) {
     const desc = scheduleTeacher.isSubstitute
       ? 'Pengajar Badal'
@@ -295,23 +322,85 @@ export async function checkTeacherScheduleAuthorization(
   }
 
   // Periksa apakah merupakan Wali Kelas dari kelas yang dijadwalkan
-  const schedule = await prisma.schedule.findUnique({
-    where: { id: scheduleId },
-    include: {
-      class: { select: { homeroomTeacherId: true } },
-      targetClasses: { include: { class: { select: { homeroomTeacherId: true } } } },
-    },
-  });
-
   const isHomeroom =
-    schedule?.class?.homeroomTeacherId === userId ||
-    schedule?.targetClasses.some((tc) => tc.class?.homeroomTeacherId === userId);
+    schedule.class?.homeroomTeacherId === userId ||
+    schedule.targetClasses.some((tc) => tc.class?.homeroomTeacherId === userId);
 
   if (isHomeroom) {
     return { isAuthorized: true, roleDescription: 'Wali Kelas' };
   }
 
   return { isAuthorized: false };
+}
+
+/**
+ * Menentukan status hadir tepat waktu (HADIR) atau terlambat (TERLAMBAT) berdasar startTime + cutoffMinutes.
+ */
+function computeArrivalStatus(
+  scheduleStartTime: Date,
+  cutoffMinutes: number | null | undefined,
+  now: Date
+): AttendanceStatus {
+  const safeCutoff = Math.max(0, cutoffMinutes ?? 15);
+  const deadlineMs = scheduleStartTime.getTime() + safeCutoff * 60_000;
+  return now.getTime() > deadlineMs ? AttendanceStatus.TERLAMBAT : AttendanceStatus.HADIR;
+}
+
+/**
+ * Memberikan poin gamifikasi dan pembaruan streak harian (berbasis batas hari WIB) maksimal 1x per sesi scan.
+ */
+async function awardScanGamificationOnce(params: {
+  studentId: string;
+  attendanceId: string;
+  sessionId: string;
+  status: AttendanceStatus;
+  now: Date;
+}): Promise<number> {
+  const { studentId, attendanceId, sessionId, status, now } = params;
+  const pointsToAward = status === AttendanceStatus.TERLAMBAT ? 5 : 10;
+
+  try {
+    const { startOfToday } = getWibTodayRange(now);
+    const earlierAttendanceToday = await prisma.attendanceRecord.findFirst({
+      where: {
+        studentId,
+        status: { in: [AttendanceStatus.HADIR, AttendanceStatus.TERLAMBAT] },
+        id: { not: attendanceId },
+        sessionId: { not: sessionId },
+        createdAt: { gte: startOfToday },
+      },
+      select: { id: true },
+    });
+
+    const currentGamification = await prisma.userGamification.findUnique({
+      where: { userId: studentId },
+    });
+
+    const currentStreak = currentGamification?.currentStreakDays || 0;
+    const newStreak = earlierAttendanceToday ? currentStreak : currentStreak + 1;
+    const newHighest = Math.max(currentGamification?.highestStreakDays || 0, newStreak);
+
+    await prisma.userGamification.upsert({
+      where: { userId: studentId },
+      update: {
+        totalPoints: { increment: pointsToAward },
+        currentStreakDays: newStreak,
+        highestStreakDays: newHighest,
+        updatedAt: now,
+      },
+      create: {
+        userId: studentId,
+        totalPoints: pointsToAward,
+        currentStreakDays: 1,
+        highestStreakDays: 1,
+        level: 1,
+      },
+    });
+    return pointsToAward;
+  } catch (error) {
+    console.error('Gamification update warning:', error);
+    return 0;
+  }
 }
 
 /**
@@ -448,28 +537,40 @@ export async function populateDefaultAbsenceForSession(sessionId: string) {
  * Mendapatkan atau membuka sesi presensi aktif untuk jadwal tertentu
  * Mengisi status awal ALPA untuk seluruh santri terdaftar (Opsi B)
  */
-export async function getOrOpenSession(scheduleId: string) {
+export async function getOrOpenSession(scheduleId: string, cutoffMinutes?: number) {
   const parsedScheduleId = scheduleIdSchema.safeParse(scheduleId);
   if (!parsedScheduleId.success) {
     throw new Error('ID jadwal tidak valid.');
   }
 
-  const { authUser, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
-  if (!authUser || !userProfile) {
+  if (!authUser || !userProfile || !effectiveUserId) {
     throw new Error('Tidak terautentikasi');
   }
 
+  const targetSchedule = await prisma.schedule.findUnique({
+    where: { id: parsedScheduleId.data },
+    select: { id: true, status: true },
+  });
+
+  if (!targetSchedule) {
+    throw new Error('Jadwal pengajian tidak ditemukan.');
+  }
+  if (targetSchedule.status === 'CANCELLED') {
+    throw new Error('Jadwal yang telah dibatalkan tidak dapat dibuka untuk presensi.');
+  }
+
   // Teacher authorization check (Utama, Pendamping, Badal, Wali Kelas, atau Pengurus/Admin):
-  const authCheck = await checkTeacherScheduleAuthorization(userProfile.id, parsedScheduleId.data);
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, parsedScheduleId.data);
   if (!authCheck.isAuthorized) {
     throw new Error('Anda tidak memiliki otorisasi pengajar pada sesi jadwal ini.');
   }
 
-  // Cek apakah sudah ada sesi aktif untuk jadwal ini
+  // Cek apakah sudah ada sesi untuk jadwal ini (utamakan yang aktif, atau buka kembali jika sebelumnya ditutup? Hanya buat baru jika belum ada sesi aktif)
   let session = await prisma.attendanceSession.findFirst({
     where: {
-      scheduleId,
+      scheduleId: parsedScheduleId.data,
       isActive: true,
     },
     include: {
@@ -488,14 +589,18 @@ export async function getOrOpenSession(scheduleId: string) {
   });
 
   if (!session) {
-    // Buat sesi baru dengan secret TOTP dinamis
+    const safeCutoff =
+      typeof cutoffMinutes === 'number' && Number.isFinite(cutoffMinutes)
+        ? Math.max(0, Math.min(180, Math.round(cutoffMinutes)))
+        : 15;
     const dynamicQrSecret = generateSessionSecret();
     session = await prisma.attendanceSession.create({
       data: {
-        scheduleId,
+        scheduleId: parsedScheduleId.data,
         dynamicQrSecret,
         isActive: true,
         qrRefreshSeconds: TOTP_STEP_SECONDS,
+        cutoffMinutes: safeCutoff,
         openedAt: new Date(),
       },
       include: {
@@ -513,9 +618,8 @@ export async function getOrOpenSession(scheduleId: string) {
       },
     });
 
-    // Update status jadwal menjadi ACTIVE
     await prisma.schedule.update({
-      where: { id: scheduleId },
+      where: { id: parsedScheduleId.data },
       data: { status: 'ACTIVE' },
     });
   }
@@ -537,12 +641,15 @@ export async function getOrOpenSession(scheduleId: string) {
     },
   });
 
+  revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
   revalidatePath('/presensi');
+  revalidatePath(`/jadwal/${parsedScheduleId.data}`);
   return {
     success: true,
     sessionId: session.id,
     scheduleId: session.scheduleId,
     isActive: session.isActive,
+    cutoffMinutes: session.cutoffMinutes,
     qrRefreshSeconds: session.qrRefreshSeconds,
     records: updatedRecords,
   };
@@ -552,10 +659,21 @@ export async function getOrOpenSession(scheduleId: string) {
  * Menghasilkan token TOTP live terkini untuk sesi presensi (dipanggil secara periodik oleh layar ustadz)
  */
 export async function getLiveSessionToken(sessionId: string) {
+  const parsedSession = sessionIdSchema.safeParse(sessionId);
+  if (!parsedSession.success) {
+    return { success: false as const, message: 'ID sesi presensi tidak valid.' };
+  }
+
+  const { authUser, effectiveUserId } = await getEffectiveAuthUser();
+  if (!authUser || !effectiveUserId) {
+    return { success: false as const, message: 'Tidak terautentikasi.' };
+  }
+
   const session = await prisma.attendanceSession.findUnique({
-    where: { id: sessionId },
+    where: { id: parsedSession.data },
     select: {
       id: true,
+      scheduleId: true,
       dynamicQrSecret: true,
       qrRefreshSeconds: true,
       isActive: true,
@@ -566,6 +684,14 @@ export async function getLiveSessionToken(sessionId: string) {
     return {
       success: false as const,
       message: 'Sesi presensi telah ditutup atau tidak ditemukan.',
+    };
+  }
+
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, session.scheduleId);
+  if (!authCheck.isAuthorized) {
+    return {
+      success: false as const,
+      message: 'Anda tidak memiliki akses ke token QR sesi ini.',
     };
   }
 
@@ -710,11 +836,14 @@ export async function submitStudentQrScan(rawContent: string, scheduleId: string
     return { success: false, message: 'Sesi login Anda telah berakhir. Silakan login kembali.' };
   }
 
-  // Cari sesi aktif untuk schedule ini
+  // Cari sesi aktif untuk schedule ini beserta startTime jadwal
   const session = await prisma.attendanceSession.findFirst({
     where: {
       scheduleId,
       isActive: true,
+    },
+    include: {
+      schedule: { select: { startTime: true } },
     },
   });
 
@@ -757,8 +886,46 @@ export async function submitStudentQrScan(rawContent: string, scheduleId: string
     };
   }
 
-  // Catat atau perbarui absensi santri menjadi HADIR
+  // Idempotensi & anti-eksploitasi poin: cek apakah santri sudah pernah hadir / terlambat di sesi ini
+  const prevRecord = await prisma.attendanceRecord.findUnique({
+    where: {
+      sessionId_studentId: {
+        sessionId: session.id,
+        studentId: effectiveUserId,
+      },
+    },
+    select: { id: true, status: true, checkInTime: true },
+  });
+
+  if (
+    prevRecord &&
+    (prevRecord.status === AttendanceStatus.HADIR ||
+      prevRecord.status === AttendanceStatus.TERLAMBAT)
+  ) {
+    return {
+      success: true,
+      alreadyCheckedIn: true,
+      status: prevRecord.status,
+      checkInTime: formatWibTime(prevRecord.checkInTime),
+      pointsEarned: 0,
+      message: `Kehadiran Anda pada sesi ini sudah tercatat (${
+        prevRecord.status === AttendanceStatus.TERLAMBAT ? 'Terlambat' : 'Hadir'
+      }) pukul ${formatWibTime(prevRecord.checkInTime)} WIB.`,
+    };
+  }
+
+  // Hitung status tepat waktu (HADIR) vs TERLAMBAT berdasarkan cutoffMinutes
   const now = new Date();
+  const arrivalStatus = computeArrivalStatus(
+    session.schedule.startTime,
+    session.cutoffMinutes,
+    now
+  );
+  const noteText =
+    arrivalStatus === AttendanceStatus.TERLAMBAT
+      ? 'Presensi mandiri via scan Dynamic QR TOTP (Melewati batas toleransi)'
+      : 'Presensi mandiri via scan Dynamic QR TOTP';
+
   const attendance = await prisma.attendanceRecord.upsert({
     where: {
       sessionId_studentId: {
@@ -768,59 +935,28 @@ export async function submitStudentQrScan(rawContent: string, scheduleId: string
     },
     update: {
       method: AttendanceMethod.QR_SCAN_STUDENT,
-      status: AttendanceStatus.HADIR,
+      status: arrivalStatus,
       checkInTime: now,
-      notes: 'Presensi mandiri via scan Dynamic QR TOTP',
+      notes: noteText,
     },
     create: {
       sessionId: session.id,
       studentId: effectiveUserId,
       method: AttendanceMethod.QR_SCAN_STUDENT,
-      status: AttendanceStatus.HADIR,
+      status: arrivalStatus,
       checkInTime: now,
-      notes: 'Presensi mandiri via scan Dynamic QR TOTP',
+      notes: noteText,
     },
   });
 
-  // Tambah Poin Gamifikasi Santri (+10 Poin) & Update Streak
-  try {
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const earlierAttendanceToday = await prisma.attendanceRecord.findFirst({
-      where: {
-        studentId: effectiveUserId,
-        status: AttendanceStatus.HADIR,
-        id: { not: attendance.id },
-        createdAt: { gte: startOfToday },
-      },
-    });
-
-    const currentGamification = await prisma.userGamification.findUnique({
-      where: { userId: effectiveUserId },
-    });
-
-    const currentStreak = currentGamification?.currentStreakDays || 0;
-    const newStreak = earlierAttendanceToday ? currentStreak : currentStreak + 1;
-    const newHighest = Math.max(currentGamification?.highestStreakDays || 0, newStreak);
-
-    await prisma.userGamification.upsert({
-      where: { userId: effectiveUserId },
-      update: {
-        totalPoints: { increment: 10 },
-        currentStreakDays: newStreak,
-        highestStreakDays: newHighest,
-        updatedAt: now,
-      },
-      create: {
-        userId: effectiveUserId,
-        totalPoints: 10,
-        currentStreakDays: 1,
-        highestStreakDays: 1,
-        level: 1,
-      },
-    });
-  } catch (error) {
-    console.error('Gamification update warning:', error);
-  }
+  // Tambah Poin Gamifikasi Santri (+10 Hadir Tepat Waktu / +5 Terlambat) & Update Streak (WIB)
+  const pointsEarned = await awardScanGamificationOnce({
+    studentId: effectiveUserId,
+    attendanceId: attendance.id,
+    sessionId: session.id,
+    status: arrivalStatus,
+    now,
+  });
 
   await invalidateUserProfileCache(effectiveUserId, authUser.id);
   revalidatePath('/presensi');
@@ -837,9 +973,14 @@ export async function submitStudentQrScan(rawContent: string, scheduleId: string
 
   return {
     success: true,
-    message: 'Alhamdulillah! Presensi Anda berhasil tercatat tepat waktu.',
+    alreadyCheckedIn: false,
+    status: arrivalStatus,
+    message:
+      arrivalStatus === AttendanceStatus.TERLAMBAT
+        ? `Presensi Anda tercatat Terlambat (+${pointsEarned} poin).`
+        : `Alhamdulillah! Presensi Anda berhasil tercatat tepat waktu (+${pointsEarned} poin).`,
     checkInTime: formatWibTime(now),
-    pointsEarned: 10,
+    pointsEarned,
   };
 }
 
@@ -896,11 +1037,14 @@ export async function submitParentQrScan(rawContent: string, scheduleId: string,
     };
   }
 
-  // 3. Cari sesi aktif untuk schedule ini
+  // 3. Cari sesi aktif untuk schedule ini beserta startTime jadwal
   const session = await prisma.attendanceSession.findFirst({
     where: {
       scheduleId,
       isActive: true,
+    },
+    include: {
+      schedule: { select: { startTime: true } },
     },
   });
 
@@ -943,8 +1087,46 @@ export async function submitParentQrScan(rawContent: string, scheduleId: string,
     };
   }
 
-  // 6. Catat kehadiran santri menjadi HADIR
+  // 6. Cek idempotensi presensi agar tidak memberi poin ganda
+  const prevRecord = await prisma.attendanceRecord.findUnique({
+    where: {
+      sessionId_studentId: {
+        sessionId: session.id,
+        studentId,
+      },
+    },
+    select: { id: true, status: true, checkInTime: true },
+  });
+
+  if (
+    prevRecord &&
+    (prevRecord.status === AttendanceStatus.HADIR ||
+      prevRecord.status === AttendanceStatus.TERLAMBAT)
+  ) {
+    return {
+      success: true,
+      alreadyCheckedIn: true,
+      status: prevRecord.status,
+      checkInTime: formatWibTime(prevRecord.checkInTime),
+      pointsEarned: 0,
+      message: `Presensi untuk ${student.fullName} pada sesi ini sudah tercatat (${
+        prevRecord.status === AttendanceStatus.TERLAMBAT ? 'Terlambat' : 'Hadir'
+      }) pukul ${formatWibTime(prevRecord.checkInTime)} WIB.`,
+    };
+  }
+
+  // 7. Catat kehadiran santri (HADIR atau TERLAMBAT berdasarkan cutoffMinutes)
   const now = new Date();
+  const arrivalStatus = computeArrivalStatus(
+    session.schedule.startTime,
+    session.cutoffMinutes,
+    now
+  );
+  const noteText =
+    arrivalStatus === AttendanceStatus.TERLAMBAT
+      ? 'Presensi dicatat via scan Dynamic QR oleh orang tua (Terlambat)'
+      : 'Presensi dicatat via scan Dynamic QR oleh orang tua';
+
   const attendance = await prisma.attendanceRecord.upsert({
     where: {
       sessionId_studentId: {
@@ -954,61 +1136,30 @@ export async function submitParentQrScan(rawContent: string, scheduleId: string,
     },
     update: {
       method: AttendanceMethod.QR_SCAN_STUDENT,
-      status: AttendanceStatus.HADIR,
+      status: arrivalStatus,
       checkInTime: now,
-      markedByUserId: authUser.id,
-      notes: 'Presensi dicatat via scan Dynamic QR oleh orang tua',
+      markedByUserId: effectiveUserId,
+      notes: noteText,
     },
     create: {
       sessionId: session.id,
       studentId,
       method: AttendanceMethod.QR_SCAN_STUDENT,
-      status: AttendanceStatus.HADIR,
+      status: arrivalStatus,
       checkInTime: now,
-      markedByUserId: authUser.id,
-      notes: 'Presensi dicatat via scan Dynamic QR oleh orang tua',
+      markedByUserId: effectiveUserId,
+      notes: noteText,
     },
   });
 
-  // 7. Tambah Poin Gamifikasi Santri (+10 Poin) & Update Streak
-  try {
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const earlierAttendanceToday = await prisma.attendanceRecord.findFirst({
-      where: {
-        studentId,
-        status: AttendanceStatus.HADIR,
-        id: { not: attendance.id },
-        createdAt: { gte: startOfToday },
-      },
-    });
-
-    const currentGamification = await prisma.userGamification.findUnique({
-      where: { userId: studentId },
-    });
-
-    const currentStreak = currentGamification?.currentStreakDays || 0;
-    const newStreak = earlierAttendanceToday ? currentStreak : currentStreak + 1;
-    const newHighest = Math.max(currentGamification?.highestStreakDays || 0, newStreak);
-
-    await prisma.userGamification.upsert({
-      where: { userId: studentId },
-      update: {
-        totalPoints: { increment: 10 },
-        currentStreakDays: newStreak,
-        highestStreakDays: newHighest,
-        updatedAt: now,
-      },
-      create: {
-        userId: studentId,
-        totalPoints: 10,
-        currentStreakDays: 1,
-        highestStreakDays: 1,
-        level: 1,
-      },
-    });
-  } catch (error) {
-    console.error('Gamification update warning:', error);
-  }
+  // 8. Tambah Poin Gamifikasi Santri (+10 Tepat Waktu / +5 Terlambat) & Update Streak (WIB)
+  const pointsEarned = await awardScanGamificationOnce({
+    studentId,
+    attendanceId: attendance.id,
+    sessionId: session.id,
+    status: arrivalStatus,
+    now,
+  });
 
   await invalidateUserProfileCache(studentId, effectiveUserId, authUser.id);
   revalidatePath('/presensi');
@@ -1025,9 +1176,14 @@ export async function submitParentQrScan(rawContent: string, scheduleId: string,
 
   return {
     success: true,
-    message: `Alhamdulillah! Presensi untuk ${student?.fullName || 'ananda'} berhasil dicatat tepat waktu.`,
+    alreadyCheckedIn: false,
+    status: arrivalStatus,
+    message:
+      arrivalStatus === AttendanceStatus.TERLAMBAT
+        ? `Presensi untuk ${student.fullName} tercatat Terlambat (+${pointsEarned} poin).`
+        : `Alhamdulillah! Presensi untuk ${student.fullName} berhasil tercatat tepat waktu (+${pointsEarned} poin).`,
     checkInTime: formatWibTime(now),
-    pointsEarned: 10,
+    pointsEarned,
   };
 }
 
@@ -1050,9 +1206,9 @@ export async function recordManualAttendance(
     throw new Error(formatZodError(validation.error));
   }
 
-  const { authUser, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
-  if (!authUser || !userProfile) {
+  if (!authUser || !userProfile || !effectiveUserId) {
     throw new Error('Tidak terautentikasi');
   }
 
@@ -1065,8 +1221,8 @@ export async function recordManualAttendance(
     throw new Error('Sesi presensi tidak ditemukan');
   }
 
-  // Verifikasi otorisasi pengajar (Utama, Pendamping, Badal, Wali Kelas, atau Pengurus/Admin)
-  const authCheck = await checkTeacherScheduleAuthorization(userProfile.id, session.scheduleId);
+  // Verifikasi otorisasi pengajar (Utama, Pendamping, Badal, Wali Kelas, atau Pengurus/Admin terscope)
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, session.scheduleId);
   if (!authCheck.isAuthorized) {
     throw new Error('Anda tidak memiliki otorisasi pengajar untuk mengubah presensi pada sesi ini.');
   }
@@ -1078,6 +1234,8 @@ export async function recordManualAttendance(
   }
 
   const now = new Date();
+  const isPresentStatus =
+    status === AttendanceStatus.HADIR || status === AttendanceStatus.TERLAMBAT;
   const record = await prisma.attendanceRecord.upsert({
     where: {
       sessionId_studentId: {
@@ -1088,8 +1246,8 @@ export async function recordManualAttendance(
     update: {
       method: AttendanceMethod.MANUAL_TEACHER,
       status,
-      checkInTime: status === 'HADIR' ? now : null,
-      markedByUserId: authUser.id,
+      checkInTime: isPresentStatus ? now : null,
+      markedByUserId: effectiveUserId,
       notes: notes || `Diperbarui manual oleh ${authCheck.roleDescription || 'pengajar'} menjadi ${status}`,
     },
     create: {
@@ -1097,8 +1255,8 @@ export async function recordManualAttendance(
       studentId,
       method: AttendanceMethod.MANUAL_TEACHER,
       status,
-      checkInTime: status === 'HADIR' ? now : null,
-      markedByUserId: authUser.id,
+      checkInTime: isPresentStatus ? now : null,
+      markedByUserId: effectiveUserId,
       notes: notes || `Dicatat manual oleh ${authCheck.roleDescription || 'pengajar'}`,
     },
   });
@@ -1124,9 +1282,9 @@ export async function markAllPresent(sessionId: string, studentIds: string[]) {
     throw new Error(formatZodError(validation.error));
   }
 
-  const { authUser, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
-  if (!authUser || !userProfile) {
+  if (!authUser || !userProfile || !effectiveUserId) {
     throw new Error('Tidak terautentikasi');
   }
 
@@ -1139,50 +1297,54 @@ export async function markAllPresent(sessionId: string, studentIds: string[]) {
     throw new Error('Sesi presensi tidak ditemukan');
   }
 
-  // Verifikasi otorisasi pengajar (Utama, Pendamping, Badal, Wali Kelas, atau Pengurus/Admin)
-  const authCheck = await checkTeacherScheduleAuthorization(userProfile.id, session.scheduleId);
+  // Verifikasi otorisasi pengajar (Utama, Pendamping, Badal, Wali Kelas, atau Pengurus/Admin terscope)
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, session.scheduleId);
   if (!authCheck.isAuthorized) {
     throw new Error('Anda tidak memiliki otorisasi pengajar untuk menandai kehadiran pada sesi ini.');
   }
 
-  // Filter hanya santri yang sah / berhak pada sesi jadwal ini
-  const validStudentIds: string[] = [];
-  for (const sId of studentIds) {
-    const el = await checkStudentScheduleEligibility(sId, session.scheduleId, sessionId);
-    if (el.isEligible) {
-      validStudentIds.push(sId);
-    }
-  }
+  // Filter hanya santri yang sah / berhak pada sesi jadwal ini secara paralel
+  const eligibilityResults = await Promise.all(
+    studentIds.map(async (sId) => ({
+      sId,
+      el: await checkStudentScheduleEligibility(sId, session.scheduleId, sessionId),
+    }))
+  );
+  const validStudentIds = eligibilityResults
+    .filter((item) => item.el.isEligible)
+    .map((item) => item.sId);
 
   const now = new Date();
-  await Promise.all(
-    validStudentIds.map((studentId) =>
-      prisma.attendanceRecord.upsert({
-        where: {
-          sessionId_studentId: {
+  if (validStudentIds.length > 0) {
+    await prisma.$transaction(
+      validStudentIds.map((studentId) =>
+        prisma.attendanceRecord.upsert({
+          where: {
+            sessionId_studentId: {
+              sessionId,
+              studentId,
+            },
+          },
+          update: {
+            method: AttendanceMethod.MANUAL_TEACHER,
+            status: AttendanceStatus.HADIR,
+            checkInTime: now,
+            markedByUserId: effectiveUserId,
+            notes: `Diset Hadir massal oleh ${authCheck.roleDescription || 'pengajar'}`,
+          },
+          create: {
             sessionId,
             studentId,
+            method: AttendanceMethod.MANUAL_TEACHER,
+            status: AttendanceStatus.HADIR,
+            checkInTime: now,
+            markedByUserId: effectiveUserId,
+            notes: `Diset Hadir massal oleh ${authCheck.roleDescription || 'pengajar'}`,
           },
-        },
-        update: {
-          method: AttendanceMethod.MANUAL_TEACHER,
-          status: AttendanceStatus.HADIR,
-          checkInTime: now,
-          markedByUserId: authUser.id,
-          notes: `Diset Hadir massal oleh ${authCheck.roleDescription || 'pengajar'}`,
-        },
-        create: {
-          sessionId,
-          studentId,
-          method: AttendanceMethod.MANUAL_TEACHER,
-          status: AttendanceStatus.HADIR,
-          checkInTime: now,
-          markedByUserId: authUser.id,
-          notes: `Diset Hadir massal oleh ${authCheck.roleDescription || 'pengajar'}`,
-        },
-      })
-    )
-  );
+        })
+      )
+    );
+  }
 
   revalidatePath('/presensi');
   revalidatePath('/laporan');
@@ -1205,9 +1367,9 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
     return { success: false, message: 'Kode QR kartu tidak valid.' };
   }
 
-  const { authUser, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
-  if (!authUser || !userProfile) {
+  if (!authUser || !userProfile || !effectiveUserId) {
     return { success: false, message: 'Tidak terautentikasi' };
   }
 
@@ -1251,8 +1413,8 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
     return { success: false, message: 'Sesi presensi pengajian telah ditutup.' };
   }
 
-  // 2. Validasi otorisasi pengajar (Utama, Pendamping, Badal, Wali Kelas, atau Pengurus/Admin)
-  const authCheck = await checkTeacherScheduleAuthorization(userProfile.id, session.scheduleId);
+  // 2. Validasi otorisasi pengajar (Utama, Pendamping, Badal, Wali Kelas, atau Pengurus/Admin terscope)
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, session.scheduleId);
   if (!authCheck.isAuthorized) {
     return {
       success: false,
@@ -1298,8 +1460,46 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
     };
   }
 
+  // 5. Idempotensi: cegah pemberian poin ganda jika kartu santri dipindai ulang di sesi sama
+  const prevRecord = await prisma.attendanceRecord.findUnique({
+    where: {
+      sessionId_studentId: {
+        sessionId: session.id,
+        studentId: student.id,
+      },
+    },
+    select: { id: true, status: true, checkInTime: true },
+  });
+
+  if (
+    prevRecord &&
+    (prevRecord.status === AttendanceStatus.HADIR ||
+      prevRecord.status === AttendanceStatus.TERLAMBAT)
+  ) {
+    return {
+      success: true,
+      alreadyCheckedIn: true,
+      status: prevRecord.status,
+      pointsEarned: 0,
+      message: `${student.fullName} sudah tercatat ${
+        prevRecord.status === AttendanceStatus.TERLAMBAT ? 'TERLAMBAT' : 'HADIR'
+      } sebelumnya (${formatWibTime(prevRecord.checkInTime)} WIB).`,
+      studentName: student.fullName,
+    };
+  }
+
   const now = new Date();
-  await prisma.attendanceRecord.upsert({
+  const arrivalStatus = computeArrivalStatus(
+    session.schedule.startTime,
+    session.cutoffMinutes,
+    now
+  );
+  const noteText =
+    arrivalStatus === AttendanceStatus.TERLAMBAT
+      ? `Scan kartu fisik ber-QR oleh ${authCheck.roleDescription || 'pengajar'} (Terlambat)`
+      : `Scan cepat kartu fisik ber-QR oleh ${authCheck.roleDescription || 'pengajar'}`;
+
+  const attendance = await prisma.attendanceRecord.upsert({
     where: {
       sessionId_studentId: {
         sessionId: session.id,
@@ -1308,61 +1508,30 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
     },
     update: {
       method: AttendanceMethod.CARD_SCAN_TEACHER,
-      status: AttendanceStatus.HADIR,
+      status: arrivalStatus,
       checkInTime: now,
-      markedByUserId: authUser.id,
-      notes: `Scan cepat kartu fisik ber-QR oleh ${authCheck.roleDescription || 'pengajar'}`,
+      markedByUserId: effectiveUserId,
+      notes: noteText,
     },
     create: {
       sessionId: session.id,
       studentId: student.id,
       method: AttendanceMethod.CARD_SCAN_TEACHER,
-      status: AttendanceStatus.HADIR,
+      status: arrivalStatus,
       checkInTime: now,
-      markedByUserId: authUser.id,
-      notes: `Scan cepat kartu fisik ber-QR oleh ${authCheck.roleDescription || 'pengajar'}`,
+      markedByUserId: effectiveUserId,
+      notes: noteText,
     },
   });
 
-  // 5. Tambah Poin Gamifikasi Santri (+10 Poin) & Update Streak (agar konsisten dengan scan santri mandiri)
-  try {
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const earlierAttendanceToday = await prisma.attendanceRecord.findFirst({
-      where: {
-        studentId: student.id,
-        status: AttendanceStatus.HADIR,
-        sessionId: { not: session.id },
-        createdAt: { gte: startOfToday },
-      },
-    });
-
-    const currentGamification = await prisma.userGamification.findUnique({
-      where: { userId: student.id },
-    });
-
-    const currentStreak = currentGamification?.currentStreakDays || 0;
-    const newStreak = earlierAttendanceToday ? currentStreak : currentStreak + 1;
-    const newHighest = Math.max(currentGamification?.highestStreakDays || 0, newStreak);
-
-    await prisma.userGamification.upsert({
-      where: { userId: student.id },
-      update: {
-        totalPoints: { increment: 10 },
-        currentStreakDays: newStreak,
-        highestStreakDays: newHighest,
-        updatedAt: now,
-      },
-      create: {
-        userId: student.id,
-        totalPoints: 10,
-        currentStreakDays: 1,
-        highestStreakDays: 1,
-        level: 1,
-      },
-    });
-  } catch (error) {
-    console.error('Gamification update warning (Batch card scan):', error);
-  }
+  // 6. Tambah Poin Gamifikasi Santri (+10 Tepat Waktu / +5 Terlambat) & Update Streak (WIB)
+  const pointsEarned = await awardScanGamificationOnce({
+    studentId: student.id,
+    attendanceId: attendance.id,
+    sessionId: session.id,
+    status: arrivalStatus,
+    now,
+  });
 
   await invalidateUserProfileCache(student.id);
   revalidatePath('/presensi');
@@ -1373,7 +1542,12 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
   revalidatePath(`/jadwal/${session.scheduleId}`);
   return {
     success: true,
-    message: `${student.fullName} (${student.generation?.name || 'Santri'}) tercatat HADIR.`,
+    alreadyCheckedIn: false,
+    status: arrivalStatus,
+    pointsEarned,
+    message: `${student.fullName} (${student.generation?.name || 'Santri'}) tercatat ${
+      arrivalStatus === AttendanceStatus.TERLAMBAT ? 'TERLAMBAT (+5 poin)' : 'HADIR (+10 poin)'
+    }.`,
     studentName: student.fullName,
   };
 }
@@ -1385,6 +1559,288 @@ export interface TargetCapaianInput {
   status?: 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED';
   teacherFeedback?: string;
   pointsWeight?: number;
+}
+
+function revalidateEvaluationPaths(scheduleId: string) {
+  revalidatePath('/presensi');
+  revalidatePath('/laporan');
+  revalidatePath('/dashboard');
+  revalidatePath('/kurikulum');
+  revalidatePath('/kelas');
+  revalidatePath('/analisis');
+  revalidatePath(`/jadwal/${scheduleId}`);
+}
+
+async function resolveScheduleEligibleStudentIds(
+  studentIds: string[],
+  scheduleId: string
+): Promise<{ valid: boolean; invalidStudentIds: string[]; studentGenMap: Map<string, string | null> }> {
+  const uniqueStudentIds = Array.from(new Set(studentIds));
+  const [schedule, latestSession, activeStudents] = await Promise.all([
+    prisma.schedule.findUnique({
+      where: { id: scheduleId },
+      select: {
+        id: true,
+        tierLevel: true,
+        organizationId: true,
+        class: { select: { organizationId: true, generationId: true } },
+        targetClasses: {
+          select: { class: { select: { organizationId: true, generationId: true } } },
+        },
+        targetGenerations: { select: { generationId: true } },
+      },
+    }),
+    prisma.attendanceSession.findFirst({
+      where: { scheduleId },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    }),
+    prisma.user.findMany({
+      where: {
+        id: { in: uniqueStudentIds },
+        status: 'ACTIVE',
+        roles: { some: { role: 'SANTRI' } },
+      },
+      select: { id: true, organizationId: true, generationId: true },
+    }),
+  ]);
+
+  if (!schedule) {
+    return { valid: false, invalidStudentIds: uniqueStudentIds, studentGenMap: new Map() };
+  }
+
+  const studentMap = new Map(activeStudents.map((s) => [s.id, s]));
+  const studentGenMap = new Map(activeStudents.map((s) => [s.id, s.generationId]));
+
+  // Santri yang sudah memiliki AttendanceRecord aktif di sesi ini langsung memenuhi syarat
+  const attendedSet = new Set<string>();
+  if (latestSession) {
+    const records = await prisma.attendanceRecord.findMany({
+      where: { sessionId: latestSession.id, studentId: { in: uniqueStudentIds } },
+      select: { studentId: true },
+    });
+    records.forEach((r) => attendedSet.add(r.studentId));
+  }
+
+  const targetClassesList: Array<{ organizationId: string; generationId: string }> = [];
+  if (schedule.class) targetClassesList.push(schedule.class);
+  schedule.targetClasses?.forEach((tc) => {
+    if (tc.class) targetClassesList.push(tc.class);
+  });
+
+  const targetGenSet = new Set(schedule.targetGenerations?.map((g) => g.generationId) || []);
+
+  const validOrgIds = new Set<string>([schedule.organizationId]);
+  if (schedule.tierLevel === 'DESA') {
+    const subOrgs = await prisma.organization.findMany({
+      where: { parentId: schedule.organizationId },
+      select: { id: true },
+    });
+    subOrgs.forEach((o) => validOrgIds.add(o.id));
+  } else if (schedule.tierLevel === 'DAERAH') {
+    const desaOrgs = await prisma.organization.findMany({
+      where: { parentId: schedule.organizationId },
+      select: { id: true },
+    });
+    const desaIds = desaOrgs.map((o) => o.id);
+    desaIds.forEach((id) => validOrgIds.add(id));
+    if (desaIds.length > 0) {
+      const kelompokOrgs = await prisma.organization.findMany({
+        where: { parentId: { in: desaIds } },
+        select: { id: true },
+      });
+      kelompokOrgs.forEach((o) => validOrgIds.add(o.id));
+    }
+  }
+
+  const invalidStudentIds: string[] = [];
+  for (const sId of uniqueStudentIds) {
+    const student = studentMap.get(sId);
+    if (!student) {
+      invalidStudentIds.push(sId);
+      continue;
+    }
+    if (attendedSet.has(sId)) continue;
+
+    if (targetClassesList.length > 0) {
+      const matchesClass = targetClassesList.some(
+        (c) => c.organizationId === student.organizationId && c.generationId === student.generationId
+      );
+      if (!matchesClass) {
+        invalidStudentIds.push(sId);
+      }
+      continue;
+    }
+
+    if (targetGenSet.size > 0 && (!student.generationId || !targetGenSet.has(student.generationId))) {
+      invalidStudentIds.push(sId);
+      continue;
+    }
+
+    if (!student.organizationId || !validOrgIds.has(student.organizationId)) {
+      invalidStudentIds.push(sId);
+    }
+  }
+
+  return {
+    valid: invalidStudentIds.length === 0,
+    invalidStudentIds,
+    studentGenMap,
+  };
+}
+
+interface AuthorizedItemMeta {
+  id: string;
+  completionTierLevel: string;
+  itemTitle: string;
+  pointsWeight: number;
+  targetGenerationId: string | null;
+}
+
+async function prepareAuthorizedEvaluationUpdates({
+  updates,
+  scheduleId,
+  canCompleteDaerah,
+  canCompleteDesa,
+  effectiveUserId,
+  authUserId,
+}: {
+  updates?: TargetCapaianInput[];
+  scheduleId: string;
+  canCompleteDaerah: boolean;
+  canCompleteDesa: boolean;
+  effectiveUserId: string;
+  authUserId: string;
+}): Promise<{
+  allowedUpdates: TargetCapaianInput[];
+  itemMetaMap: Map<string, AuthorizedItemMeta>;
+}> {
+  const allowedUpdates: TargetCapaianInput[] = [];
+  const itemMetaMap = new Map<string, AuthorizedItemMeta>();
+
+  if (!updates || updates.length === 0) {
+    return { allowedUpdates, itemMetaMap };
+  }
+
+  const scheduleCtx = await prisma.schedule.findUnique({
+    where: { id: scheduleId },
+    select: {
+      tierLevel: true,
+      organizationId: true,
+      organization: { select: { parentId: true } },
+    },
+  });
+
+  const relevantOrgIds: string[] = [];
+  if (scheduleCtx?.organizationId) relevantOrgIds.push(scheduleCtx.organizationId);
+  if (scheduleCtx?.organization?.parentId) relevantOrgIds.push(scheduleCtx.organization.parentId);
+
+  const itemIds = updates.map((u) => u.checklistItemId);
+  const itemsMeta = await prisma.materialChecklistItem.findMany({
+    where: { id: { in: itemIds } },
+    select: {
+      id: true,
+      completionTierLevel: true,
+      itemTitle: true,
+      pointsWeight: true,
+      material: {
+        select: {
+          targetGenerationId: true,
+          customizations:
+            relevantOrgIds.length > 0
+              ? {
+                  where: { organizationId: { in: relevantOrgIds } },
+                  select: { tierLevel: true, organizationId: true, itemOverrides: true },
+                }
+              : false,
+        },
+      },
+    },
+  });
+
+  for (const item of itemsMeta) {
+    const custs = Array.isArray(item.material?.customizations) ? item.material.customizations : [];
+    const kelompokCust =
+      scheduleCtx?.tierLevel === 'KELOMPOK'
+        ? custs.find((c) => c.tierLevel === 'KELOMPOK' && c.organizationId === scheduleCtx.organizationId)
+        : undefined;
+    const desaCust =
+      scheduleCtx?.tierLevel === 'KELOMPOK' || scheduleCtx?.tierLevel === 'DESA'
+        ? custs.find(
+            (c) =>
+              c.tierLevel === 'DESA' &&
+              (scheduleCtx.tierLevel === 'DESA'
+                ? c.organizationId === scheduleCtx.organizationId
+                : c.organizationId === scheduleCtx.organization?.parentId)
+          )
+        : undefined;
+
+    const desaOverride = (desaCust?.itemOverrides as Record<string, any>)?.[item.id];
+    const kelompokOverride = (kelompokCust?.itemOverrides as Record<string, any>)?.[item.id];
+    const effectiveWeight =
+      typeof kelompokOverride?.pointsWeight === 'number'
+        ? kelompokOverride.pointsWeight
+        : typeof desaOverride?.pointsWeight === 'number'
+        ? desaOverride.pointsWeight
+        : item.pointsWeight;
+    const effectiveTier =
+      kelompokOverride?.completionTierLevel || desaOverride?.completionTierLevel || item.completionTierLevel;
+
+    itemMetaMap.set(item.id, {
+      id: item.id,
+      completionTierLevel: effectiveTier,
+      itemTitle: kelompokOverride?.itemTitle || desaOverride?.itemTitle || item.itemTitle,
+      pointsWeight: effectiveWeight ?? 10,
+      targetGenerationId: item.material?.targetGenerationId || null,
+    });
+  }
+
+  const actorTag =
+    authUserId !== effectiveUserId ? `${effectiveUserId} (actor ${authUserId})` : effectiveUserId;
+
+  for (const update of updates) {
+    const itemMeta = itemMetaMap.get(update.checklistItemId);
+    if (!itemMeta) continue;
+
+    // Validasi wajib isi catatan untuk status Dalam Proses (tanpa isian default)
+    if (!update.isCompleted && update.status === 'IN_PROGRESS') {
+      if (!update.teacherFeedback || update.teacherFeedback.trim() === '') {
+        throw new Error(
+          `Catatan kemajuan wajib diisi untuk target capaian berstatus Dalam Proses ("${itemMeta.itemTitle}").`
+        );
+      }
+    }
+
+    if (update.isCompleted) {
+      if (itemMeta.completionTierLevel === 'DAERAH_ONLY' && !canCompleteDaerah) {
+        console.warn(
+          `Pencegahan Keamanan: User ${actorTag} tidak memiliki hak mengesahkan capaian Daerah: ${itemMeta.itemTitle}`
+        );
+        continue;
+      }
+
+      if (itemMeta.completionTierLevel === 'DESA_AND_ABOVE' && !canCompleteDesa) {
+        console.warn(
+          `Pencegahan Keamanan: User ${actorTag} tidak memiliki hak mengesahkan capaian Desa: ${itemMeta.itemTitle}`
+        );
+        continue;
+      }
+    }
+
+    allowedUpdates.push(update);
+  }
+
+  return { allowedUpdates, itemMetaMap };
+}
+
+function resolveChecklistProgressStatus(update: TargetCapaianInput): ChecklistProgressStatus {
+  if (update.isCompleted || update.status === 'COMPLETED') {
+    return ChecklistProgressStatus.COMPLETED;
+  }
+  if (update.status === 'IN_PROGRESS' || Boolean(update.teacherFeedback && update.teacherFeedback.trim() !== '')) {
+    return ChecklistProgressStatus.IN_PROGRESS;
+  }
+  return ChecklistProgressStatus.NOT_STARTED;
 }
 
 /**
@@ -1419,75 +1875,46 @@ export async function saveComprehensiveEvaluation({
 
   const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
-  if (!authUser || !userProfile) {
+  if (!authUser || !userProfile || !effectiveUserId) {
     throw new Error('Tidak terautentikasi');
+  }
+
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, scheduleId);
+  if (!authCheck.isAuthorized) {
+    throw new Error('Anda tidak memiliki otorisasi pengajar untuk menilai sesi jadwal ini.');
+  }
+
+  const studentEligibility = await resolveScheduleEligibleStudentIds([studentId], scheduleId);
+  if (!studentEligibility.valid) {
+    throw new Error('Santri tidak valid atau tidak termasuk cakupan jadwal pengajian ini.');
   }
 
   const roleCodes = userProfile.roles.map((r) => r.role) || [];
   const canCompleteDaerah = roleCodes.includes('PJ_DAERAH') || roleCodes.includes('ADMIN_MASTER');
   const canCompleteDesa = roleCodes.includes('PJ_DESA') || canCompleteDaerah;
 
-  // 2. Batch fetch metadata checklist items untuk validasi hak otorisasi penguji
-  const allowedUpdates: TargetCapaianInput[] = [];
-  if (targetCapaianUpdates && targetCapaianUpdates.length > 0) {
-    const itemIds = targetCapaianUpdates.map((u) => u.checklistItemId);
-    const itemsMeta = await prisma.materialChecklistItem.findMany({
-      where: { id: { in: itemIds } },
-      select: { id: true, completionTierLevel: true, itemTitle: true },
-    });
-    const itemMetaMap = new Map(itemsMeta.map((i) => [i.id, i]));
+  const { allowedUpdates, itemMetaMap } = await prepareAuthorizedEvaluationUpdates({
+    updates: targetCapaianUpdates,
+    scheduleId,
+    canCompleteDaerah,
+    canCompleteDesa,
+    effectiveUserId,
+    authUserId: authUser.id,
+  });
 
-    for (const update of targetCapaianUpdates) {
-      if (update.isCompleted) {
-        const itemMeta = itemMetaMap.get(update.checklistItemId);
-        if (itemMeta?.completionTierLevel === 'DAERAH_ONLY' && !canCompleteDaerah) {
-          console.warn(
-            `Pencegahan Keamanan: User ${authUser.id} tidak memiliki hak mengesahkan capaian Daerah: ${itemMeta.itemTitle}`
-          );
-          continue;
-        }
-
-        if (itemMeta?.completionTierLevel === 'DESA_AND_ABOVE' && !canCompleteDesa) {
-          console.warn(
-            `Pencegahan Keamanan: User ${authUser.id} tidak memiliki hak mengesahkan capaian Desa: ${itemMeta.itemTitle}`
-          );
-          continue;
-        }
-      }
-      allowedUpdates.push(update);
-    }
-  }
-
-  // 3. Batch fetch progres sebelumnya untuk menghitung poin reward santri
-  let totalPointsGained = 0;
-  if (allowedUpdates.length > 0) {
-    const prevCompletedList = await prisma.materialChecklistProgress.findMany({
-      where: {
-        studentId,
-        checklistItemId: { in: allowedUpdates.map((u) => u.checklistItemId) },
-        isCompleted: true,
-      },
-      select: { checklistItemId: true },
-    });
-    const prevCompletedSet = new Set(prevCompletedList.map((p) => p.checklistItemId));
-
-    for (const update of allowedUpdates) {
-      if (update.isCompleted && !prevCompletedSet.has(update.checklistItemId)) {
-        totalPointsGained += update.pointsWeight || 10;
-      }
-    }
-  }
-
-  // 4. Eksekusi seluruh persistensi dalam satu transaksi atomik berkecepatan tinggi
-  const evaluation = await prisma.$transaction(
+  // Eksekusi seluruh persistensi & kalkulasi selisih poin dalam satu transaksi atomik
+  const { evaluation, netPointsDelta } = await prisma.$transaction(
     async (tx) => {
       const now = new Date();
+      let pointsDelta = 0;
 
-      // A. Simpan atau perbarui catatan adab & keaktifan
+      // A. Simpan atau perbarui catatan adab & keaktifan (ambil record terbaru)
       const existingEval = await tx.studentEvaluation.findFirst({
         where: { scheduleId, studentId },
         orderBy: { createdAt: 'desc' },
       });
+
+      const cleanNote = teacherPrivateNote?.trim() || null;
 
       const evalRecord = existingEval
         ? await tx.studentEvaluation.update({
@@ -1495,7 +1922,7 @@ export async function saveComprehensiveEvaluation({
             data: {
               adabScore,
               keaktifanScore,
-              teacherPrivateNote: teacherPrivateNote || null,
+              teacherPrivateNote: cleanNote,
             },
           })
         : await tx.studentEvaluation.create({
@@ -1504,12 +1931,42 @@ export async function saveComprehensiveEvaluation({
               studentId,
               adabScore,
               keaktifanScore,
-              teacherPrivateNote,
+              teacherPrivateNote: cleanNote,
             },
           });
 
-      // B. Batch upsert progres checklist target capaian
+      // B. Hitung selisih poin berdasarkan status sebelum vs sesudah transaksi
+      if (allowedUpdates.length > 0) {
+        const prevCompletedList = await tx.materialChecklistProgress.findMany({
+          where: {
+            studentId,
+            checklistItemId: { in: allowedUpdates.map((u) => u.checklistItemId) },
+            isCompleted: true,
+          },
+          select: { checklistItemId: true },
+        });
+        const prevCompletedSet = new Set(prevCompletedList.map((p) => p.checklistItemId));
+
+        for (const update of allowedUpdates) {
+          const itemWeight = itemMetaMap.get(update.checklistItemId)?.pointsWeight ?? 10;
+          const wasCompleted = prevCompletedSet.has(update.checklistItemId);
+          if (update.isCompleted && !wasCompleted) {
+            pointsDelta += itemWeight;
+          } else if (!update.isCompleted && wasCompleted) {
+            pointsDelta -= itemWeight;
+          }
+        }
+      }
+
+      // C. Batch upsert progres checklist target capaian
       for (const update of allowedUpdates) {
+        const progressStatus = resolveChecklistProgressStatus(update);
+        const isComp = progressStatus === ChecklistProgressStatus.COMPLETED;
+        const cleanFeedback =
+          progressStatus === ChecklistProgressStatus.NOT_STARTED
+            ? null
+            : update.teacherFeedback?.trim() || null;
+
         await tx.materialChecklistProgress.upsert({
           where: {
             checklistItemId_studentId: {
@@ -1519,56 +1976,68 @@ export async function saveComprehensiveEvaluation({
           },
           update: {
             scheduleId,
-            score: update.isCompleted ? (typeof update.score === 'number' ? update.score : 85) : null,
-            isCompleted: update.isCompleted,
-            teacherFeedback: update.teacherFeedback || null,
+            score: isComp ? (typeof update.score === 'number' ? update.score : 85) : null,
+            isCompleted: isComp,
+            status: progressStatus,
+            teacherFeedback: cleanFeedback,
             evaluatedAt: now,
           },
           create: {
             checklistItemId: update.checklistItemId,
             studentId,
             scheduleId,
-            score: update.isCompleted ? (typeof update.score === 'number' ? update.score : 85) : null,
-            isCompleted: update.isCompleted,
-            teacherFeedback: update.teacherFeedback || null,
+            score: isComp ? (typeof update.score === 'number' ? update.score : 85) : null,
+            isCompleted: isComp,
+            status: progressStatus,
+            teacherFeedback: cleanFeedback,
             evaluatedAt: now,
           },
         });
       }
 
-      // C. Poin gamifikasi santri
-      if (totalPointsGained > 0) {
-        await tx.userGamification.upsert({
+      // D. Update poin gamifikasi santri (mendukung increment & decrement aman >= 0)
+      if (pointsDelta !== 0) {
+        const currentGam = await tx.userGamification.findUnique({
           where: { userId: studentId },
-          update: {
-            totalPoints: { increment: totalPointsGained },
-            updatedAt: now,
-          },
-          create: {
-            userId: studentId,
-            totalPoints: totalPointsGained,
-            currentStreakDays: 1,
-            highestStreakDays: 1,
-            level: 1,
-          },
+          select: { totalPoints: true },
         });
+        const nextTotalPoints = Math.max(0, (currentGam?.totalPoints ?? 0) + pointsDelta);
+        const { level: nextLevel } = calculateLevelInfo(nextTotalPoints);
+
+        if (currentGam) {
+          await tx.userGamification.update({
+            where: { userId: studentId },
+            data: {
+              totalPoints: nextTotalPoints,
+              level: nextLevel,
+              updatedAt: now,
+            },
+          });
+        } else if (nextTotalPoints > 0) {
+          await tx.userGamification.create({
+            data: {
+              userId: studentId,
+              totalPoints: nextTotalPoints,
+              currentStreakDays: 1,
+              highestStreakDays: 1,
+              level: nextLevel,
+            },
+          });
+        }
       }
 
-      return evalRecord;
+      return { evaluation: evalRecord, netPointsDelta: pointsDelta };
     },
     { timeout: 10000 }
   );
 
   await invalidateUserProfileCache(studentId);
-  revalidatePath('/presensi');
-  revalidatePath('/dashboard');
-  revalidatePath('/kurikulum');
-  revalidatePath(`/jadwal/${scheduleId}`);
+  revalidateEvaluationPaths(scheduleId);
 
   return {
     success: true,
     evaluation,
-    pointsGained: totalPointsGained,
+    pointsGained: netPointsDelta,
   };
 }
 
@@ -1606,12 +2075,9 @@ export async function saveBulkComprehensiveEvaluation({
     throw new Error(formatZodError(validation.error));
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user: authUser },
-  } = await supabase.auth.getUser();
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
-  if (!authUser) {
+  if (!authUser || !userProfile || !effectiveUserId) {
     throw new Error('Tidak terautentikasi');
   }
 
@@ -1619,79 +2085,38 @@ export async function saveBulkComprehensiveEvaluation({
     throw new Error('Tidak ada santri yang dipilih untuk penilaian massal');
   }
 
-  // 1. Dapatkan profil & peran authUser untuk validasi hak otorisasi penguji
-  const { dbUser: userProfile } = await getEffectiveAuthUser();
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, scheduleId);
+  if (!authCheck.isAuthorized) {
+    throw new Error('Anda tidak memiliki otorisasi pengajar untuk menilai sesi jadwal ini.');
+  }
 
-  const roleCodes = userProfile?.roles.map((r) => r.role) || [];
+  const uniqueStudentIds = Array.from(new Set(studentIds));
+  const bulkEligibility = await resolveScheduleEligibleStudentIds(uniqueStudentIds, scheduleId);
+  if (!bulkEligibility.valid) {
+    throw new Error('Akses ditolak: Terdapat santri tidak aktif atau berada di luar cakupan jadwal ini.');
+  }
+  const studentGenMap = bulkEligibility.studentGenMap;
+
+  const roleCodes = userProfile.roles.map((r) => r.role) || [];
   const canCompleteDaerah = roleCodes.includes('PJ_DAERAH') || roleCodes.includes('ADMIN_MASTER');
   const canCompleteDesa = roleCodes.includes('PJ_DESA') || canCompleteDaerah;
 
-  // 1b. Ambil data santri beserta jenjangnya untuk partisi materi jenjang vs umum
-  const studentUsers = await prisma.user.findMany({
-    where: { id: { in: studentIds } },
-    select: { id: true, generationId: true },
+  const { allowedUpdates, itemMetaMap } = await prepareAuthorizedEvaluationUpdates({
+    updates: targetCapaianUpdates,
+    scheduleId,
+    canCompleteDaerah,
+    canCompleteDesa,
+    effectiveUserId,
+    authUserId: authUser.id,
   });
-  const studentGenMap = new Map(studentUsers.map((s) => [s.id, s.generationId]));
 
-  // 2. Batch fetch metadata checklist items beserta targetGenerationId materinya
-  const allowedUpdates: TargetCapaianInput[] = [];
-  const itemMetaMap = new Map<
-    string,
-    { id: string; completionTierLevel: string; itemTitle: string; targetGenerationId: string | null }
-  >();
-
-  if (targetCapaianUpdates && targetCapaianUpdates.length > 0) {
-    const itemIds = targetCapaianUpdates.map((u) => u.checklistItemId);
-    const itemsMeta = await prisma.materialChecklistItem.findMany({
-      where: { id: { in: itemIds } },
-      select: {
-        id: true,
-        completionTierLevel: true,
-        itemTitle: true,
-        material: {
-          select: {
-            targetGenerationId: true,
-          },
-        },
-      },
-    });
-
-    itemsMeta.forEach((i) => {
-      itemMetaMap.set(i.id, {
-        id: i.id,
-        completionTierLevel: i.completionTierLevel,
-        itemTitle: i.itemTitle,
-        targetGenerationId: i.material?.targetGenerationId || null,
-      });
-    });
-
-    for (const update of targetCapaianUpdates) {
-      if (update.isCompleted) {
-        const itemMeta = itemMetaMap.get(update.checklistItemId);
-        if (itemMeta?.completionTierLevel === 'DAERAH_ONLY' && !canCompleteDaerah) {
-          console.warn(
-            `Pencegahan Keamanan: User ${authUser.id} tidak memiliki hak mengesahkan capaian Daerah: ${itemMeta.itemTitle}`
-          );
-          continue;
-        }
-
-        if (itemMeta?.completionTierLevel === 'DESA_AND_ABOVE' && !canCompleteDesa) {
-          console.warn(
-            `Pencegahan Keamanan: User ${authUser.id} tidak memiliki hak mengesahkan capaian Desa: ${itemMeta.itemTitle}`
-          );
-          continue;
-        }
-      }
-      allowedUpdates.push(update);
-    }
-  }
-
-  // 3. Pre-fetch seluruh evaluasi santri yang sudah ada pada sesi jadwal ini (1 Query O(1))
+  // 3. Pre-fetch seluruh evaluasi santri yang sudah ada pada sesi jadwal ini (ambil paling baru per santri)
   const existingEvals = await prisma.studentEvaluation.findMany({
     where: {
       scheduleId,
-      studentId: { in: studentIds },
+      studentId: { in: uniqueStudentIds },
     },
+    orderBy: { createdAt: 'asc' },
     select: { id: true, studentId: true },
   });
   const existingEvalMap = new Map(existingEvals.map((e) => [e.studentId, e.id]));
@@ -1701,7 +2126,7 @@ export async function saveBulkComprehensiveEvaluation({
     allowedUpdates.length > 0
       ? await prisma.materialChecklistProgress.findMany({
           where: {
-            studentId: { in: studentIds },
+            studentId: { in: uniqueStudentIds },
             checklistItemId: { in: allowedUpdates.map((u) => u.checklistItemId) },
             isCompleted: true,
           },
@@ -1713,12 +2138,11 @@ export async function saveBulkComprehensiveEvaluation({
     prevCompletedList.map((p) => `${p.studentId}_${p.checklistItemId}`)
   );
 
-  // 5. Hitung poin reward gamifikasi per santri di memori (In-memory calculation)
-  // Memperhitungkan partisi jenjang santri & proteksi non-destruktif
+  // 5. Hitung poin reward gamifikasi otoritatif per santri di memori (In-memory calculation)
   const pointsPerStudentMap = new Map<string, number>();
   let totalPointsDistributed = 0;
 
-  for (const sId of studentIds) {
+  for (const sId of uniqueStudentIds) {
     let studentPoints = 0;
     const studentGenId = studentGenMap.get(sId);
 
@@ -1726,19 +2150,17 @@ export async function saveBulkComprehensiveEvaluation({
       const itemMeta = itemMetaMap.get(update.checklistItemId);
       const targetGenId = itemMeta?.targetGenerationId;
 
-      // Partisi Jenjang: Lewati jika materi khusus jenjang yang berbeda dengan jenjang santri (kecuali applyToAllGenerations aktif)
       if (!applyToAllGenerations && targetGenId && targetGenId !== studentGenId) {
         continue;
       }
 
-      // Proteksi Non-Destruktif: Jika santri sudah tuntas sebelumnya, tidak dapat poin lagi
       const key = `${sId}_${update.checklistItemId}`;
       if (prevCompletedSet.has(key)) {
         continue;
       }
 
       if (update.isCompleted) {
-        studentPoints += update.pointsWeight || 10;
+        studentPoints += itemMeta?.pointsWeight ?? 10;
       }
     }
 
@@ -1748,11 +2170,12 @@ export async function saveBulkComprehensiveEvaluation({
     }
   }
 
+  const cleanNote = teacherPrivateNote?.trim() || null;
+
   // 6. Eksekusi Batch Transaksi per Kelompok Santri (Batch Chunking: 25 santri per chunk)
-  // Menjamin transaksi tidak pernah timeout bahkan saat submit 100+ santri sekaligus
   const CHUNK_SIZE = 25;
-  for (let i = 0; i < studentIds.length; i += CHUNK_SIZE) {
-    const chunkStudentIds = studentIds.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < uniqueStudentIds.length; i += CHUNK_SIZE) {
+    const chunkStudentIds = uniqueStudentIds.slice(i, i + CHUNK_SIZE);
 
     await prisma.$transaction(
       async (tx) => {
@@ -1767,7 +2190,7 @@ export async function saveBulkComprehensiveEvaluation({
               data: {
                 adabScore,
                 keaktifanScore,
-                teacherPrivateNote: teacherPrivateNote || null,
+                teacherPrivateNote: cleanNote,
               },
             });
           } else {
@@ -1777,17 +2200,13 @@ export async function saveBulkComprehensiveEvaluation({
                 studentId: sId,
                 adabScore,
                 keaktifanScore,
-                teacherPrivateNote,
+                teacherPrivateNote: cleanNote,
               },
             });
           }
         }
 
         // B. Batch Upsert Material Checklist Progress
-        // Aturan:
-        // - Materi umum diterapkan ke semua santri terpilih
-        // - Materi jenjang hanya diterapkan ke santri di jenjangnya
-        // - Santri yang sudah tuntas sebelumnya TIDAK TERDAMPAK / TIDAK DI-OVERWRITE
         if (allowedUpdates.length > 0) {
           for (const sId of chunkStudentIds) {
             const studentGenId = studentGenMap.get(sId);
@@ -1796,16 +2215,21 @@ export async function saveBulkComprehensiveEvaluation({
               const itemMeta = itemMetaMap.get(update.checklistItemId);
               const targetGenId = itemMeta?.targetGenerationId;
 
-              // 1. Partisi Jenjang: Lewati jika materi bukan untuk jenjang santri ini (kecuali applyToAllGenerations aktif)
               if (!applyToAllGenerations && targetGenId && targetGenId !== studentGenId) {
                 continue;
               }
 
-              // 2. Proteksi Non-Destruktif: Lewati santri yang status capaiannya sudah tuntas sebelumnya
               const key = `${sId}_${update.checklistItemId}`;
               if (prevCompletedSet.has(key)) {
                 continue;
               }
+
+              const progressStatus = resolveChecklistProgressStatus(update);
+              const isComp = progressStatus === ChecklistProgressStatus.COMPLETED;
+              const cleanFeedback =
+                progressStatus === ChecklistProgressStatus.NOT_STARTED
+                  ? null
+                  : update.teacherFeedback?.trim() || null;
 
               await tx.materialChecklistProgress.upsert({
                 where: {
@@ -1816,18 +2240,20 @@ export async function saveBulkComprehensiveEvaluation({
                 },
                 update: {
                   scheduleId,
-                  score: update.isCompleted ? (typeof update.score === 'number' ? update.score : 85) : null,
-                  isCompleted: update.isCompleted,
-                  teacherFeedback: update.teacherFeedback || null,
+                  score: isComp ? (typeof update.score === 'number' ? update.score : 85) : null,
+                  isCompleted: isComp,
+                  status: progressStatus,
+                  teacherFeedback: cleanFeedback,
                   evaluatedAt: now,
                 },
                 create: {
                   checklistItemId: update.checklistItemId,
                   studentId: sId,
                   scheduleId,
-                  score: update.isCompleted ? (typeof update.score === 'number' ? update.score : 85) : null,
-                  isCompleted: update.isCompleted,
-                  teacherFeedback: update.teacherFeedback || null,
+                  score: isComp ? (typeof update.score === 'number' ? update.score : 85) : null,
+                  isCompleted: isComp,
+                  status: progressStatus,
+                  teacherFeedback: cleanFeedback,
                   evaluatedAt: now,
                 },
               });
@@ -1835,24 +2261,40 @@ export async function saveBulkComprehensiveEvaluation({
           }
         }
 
-        // C. Batch Update Gamifikasi Santri
+        // C. Batch Update Gamifikasi Santri beserta sinkronisasi level
+        const existingGams = await tx.userGamification.findMany({
+          where: { userId: { in: chunkStudentIds } },
+          select: { userId: true, totalPoints: true },
+        });
+        const gamMap = new Map(existingGams.map((g) => [g.userId, g.totalPoints]));
+
         for (const sId of chunkStudentIds) {
           const points = pointsPerStudentMap.get(sId);
           if (points && points > 0) {
-            await tx.userGamification.upsert({
-              where: { userId: sId },
-              update: {
-                totalPoints: { increment: points },
-                updatedAt: now,
-              },
-              create: {
-                userId: sId,
-                totalPoints: points,
-                currentStreakDays: 1,
-                highestStreakDays: 1,
-                level: 1,
-              },
-            });
+            const existingTotal = gamMap.get(sId);
+            const nextTotal = (existingTotal ?? 0) + points;
+            const { level: nextLevel } = calculateLevelInfo(nextTotal);
+
+            if (existingTotal !== undefined) {
+              await tx.userGamification.update({
+                where: { userId: sId },
+                data: {
+                  totalPoints: nextTotal,
+                  level: nextLevel,
+                  updatedAt: now,
+                },
+              });
+            } else {
+              await tx.userGamification.create({
+                data: {
+                  userId: sId,
+                  totalPoints: nextTotal,
+                  currentStreakDays: 1,
+                  highestStreakDays: 1,
+                  level: nextLevel,
+                },
+              });
+            }
           }
         }
       },
@@ -1860,18 +2302,12 @@ export async function saveBulkComprehensiveEvaluation({
     );
   }
 
-  await invalidateUserProfileCache(...studentIds);
-  revalidatePath('/presensi');
-  revalidatePath('/laporan');
-  revalidatePath('/dashboard');
-  revalidatePath('/kurikulum');
-  revalidatePath('/kelas');
-  revalidatePath('/analisis');
-  revalidatePath(`/jadwal/${scheduleId}`);
+  await invalidateUserProfileCache(...uniqueStudentIds);
+  revalidateEvaluationPaths(scheduleId);
 
   return {
     success: true,
-    count: studentIds.length,
+    count: uniqueStudentIds.length,
     totalPointsDistributed,
   };
 }
@@ -1900,8 +2336,38 @@ export async function saveStudentEvaluation(
  */
 export async function getSessionAttendanceRecords(sessionId: string) {
   try {
+    const parsedSession = sessionIdSchema.safeParse(sessionId);
+    if (!parsedSession.success) {
+      return { success: false, records: [], error: 'ID sesi tidak valid' };
+    }
+
+    const { authUser, effectiveUserId } = await getEffectiveAuthUser();
+    if (!authUser || !effectiveUserId) {
+      return { success: false, records: [], error: 'Tidak terautentikasi' };
+    }
+
+    const sessionMeta = await prisma.attendanceSession.findUnique({
+      where: { id: parsedSession.data },
+      select: { scheduleId: true },
+    });
+    if (!sessionMeta) {
+      return { success: false, records: [], error: 'Sesi presensi tidak ditemukan' };
+    }
+
+    const authCheck = await checkTeacherScheduleAuthorization(
+      effectiveUserId,
+      sessionMeta.scheduleId
+    );
+    if (!authCheck.isAuthorized) {
+      return {
+        success: false,
+        records: [],
+        error: 'Anda tidak memiliki otorisasi untuk melihat presensi sesi ini',
+      };
+    }
+
     const records = await prisma.attendanceRecord.findMany({
-      where: { sessionId },
+      where: { sessionId: parsedSession.data },
       select: {
         studentId: true,
         status: true,
@@ -1987,33 +2453,31 @@ export async function submitParentAbsenceRequest({
     throw new Error(formatZodError(validation.error));
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user: authUser },
-  } = await supabase.auth.getUser();
+  const { authUser, dbUser, effectiveUserId } = await getEffectiveAuthUser();
 
-  if (!authUser) {
+  if (!authUser || !dbUser || !effectiveUserId) {
     throw new Error('Tidak terautentikasi');
   }
 
-  // 1. Verifikasi hubungan orang tua - santri (atau peran pengurus/admin/ustadz)
+  // 1. Verifikasi hubungan orang tua - santri (atau pengajar/pengurus yang berwenang pada jadwal ini)
   const isParent = await prisma.studentParentRelation.findFirst({
     where: {
-      parentUserId: authUser.id,
+      parentUserId: effectiveUserId,
       studentUserId: studentId,
     },
   });
 
   if (!isParent) {
-    const privilegedRole = await prisma.userRoleAssignment.findFirst({
-      where: {
-        userId: authUser.id,
-        role: { in: ['ADMIN_MASTER', 'PJ_DAERAH', 'PJ_DESA', 'PJ_KELOMPOK', 'PENGAJAR', 'WALI_KELAS'] },
-      },
-    });
-    if (!privilegedRole) {
+    const teacherAuth = await checkTeacherScheduleAuthorization(effectiveUserId, scheduleId);
+    if (!teacherAuth.isAuthorized) {
       throw new Error('Akses ditolak: Anda tidak memiliki wewenang mengajukan izin untuk santri ini.');
     }
+  }
+
+  // 1b. Verifikasi santri terdaftar pada jadwal target (cegah submit lintas tenant)
+  const eligibility = await checkStudentScheduleEligibility(studentId, scheduleId);
+  if (!eligibility.isEligible) {
+    throw new Error(eligibility.reason || 'Santri tidak terdaftar pada jadwal pengajian ini.');
   }
 
   // 2. Upload lampiran jika berupa base64 gambar baru
@@ -2077,7 +2541,7 @@ export async function submitParentAbsenceRequest({
       status: attendanceStatus,
       notes: noteContent,
       method: AttendanceMethod.MANUAL_TEACHER,
-      markedByUserId: authUser.id,
+      markedByUserId: effectiveUserId,
       updatedAt: new Date(),
     },
     create: {
@@ -2086,7 +2550,7 @@ export async function submitParentAbsenceRequest({
       status: attendanceStatus,
       notes: noteContent,
       method: AttendanceMethod.MANUAL_TEACHER,
-      markedByUserId: authUser.id,
+      markedByUserId: effectiveUserId,
     },
   });
 
@@ -2108,7 +2572,7 @@ export async function submitParentAbsenceRequest({
     },
     update: {
       studentId,
-      parentUserId: authUser.id,
+      parentUserId: effectiveUserId,
       status: 'PENDING', // Diperbarui oleh ortu, butuh review ulang pengajar
       reasonType: status === 'SAKIT' ? 'SAKIT' : 'IZIN',
       parentNotes: notes || null,
@@ -2118,7 +2582,7 @@ export async function submitParentAbsenceRequest({
     create: {
       attendanceRecordId: record.id,
       studentId,
-      parentUserId: authUser.id,
+      parentUserId: effectiveUserId,
       magicToken,
       tokenExpiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
       status: 'PENDING',
@@ -2169,27 +2633,10 @@ export async function verifyAbsenceConfirmation({
     throw new Error(formatZodError(validation.error));
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user: authUser },
-  } = await supabase.auth.getUser();
+  const { authUser, dbUser: user, effectiveUserId } = await getEffectiveAuthUser();
 
-  if (!authUser) {
+  if (!authUser || !user || !effectiveUserId) {
     throw new Error('Tidak terautentikasi');
-  }
-
-  const user = await prisma.user.findUnique({
-    where: { id: authUser.id },
-    include: { roles: true },
-  });
-  if (!user) throw new Error('Pengguna tidak ditemukan');
-
-  const roleCodes = user.roles.map((r) => r.role);
-  const isAuthorized = roleCodes.some((r) =>
-    ['PENGAJAR', 'WALI_KELAS', 'PJ_KELOMPOK', 'PJ_DESA', 'PJ_DAERAH', 'ADMIN_MASTER'].includes(r)
-  );
-  if (!isAuthorized) {
-    throw new Error('Akses ditolak: Anda tidak memiliki wewenang untuk memverifikasi surat izin.');
   }
 
   const confirmation = await prisma.absenceConfirmation.findUnique({
@@ -2202,6 +2649,19 @@ export async function verifyAbsenceConfirmation({
   });
   if (!confirmation) {
     throw new Error('Surat izin tidak ditemukan.');
+  }
+
+  const scheduleId = confirmation.attendanceRecord?.session?.scheduleId;
+  if (!scheduleId) {
+    throw new Error('Jadwal terkait surat izin tidak ditemukan.');
+  }
+
+  // Verifikasi otorisasi pengajar/pengurus tepat pada jadwal & organisasi surat izin ini
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, scheduleId);
+  if (!authCheck.isAuthorized) {
+    throw new Error(
+      'Akses ditolak: Anda tidak memiliki wewenang memverifikasi surat izin untuk jadwal ini.'
+    );
   }
 
   const isApproved = decision === 'APPROVE';
@@ -2229,7 +2689,7 @@ export async function verifyAbsenceConfirmation({
     where: { id: confirmation.attendanceRecordId },
     data: {
       status: newAttendanceStatus,
-      markedByUserId: authUser.id,
+      markedByUserId: effectiveUserId,
       notes: currentNotes + noteSuffix,
       updatedAt: new Date(),
     },
@@ -2260,12 +2720,9 @@ export async function cancelParentAbsenceRequest(confirmationId: string) {
     throw new Error('ID surat izin tidak valid.');
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user: authUser },
-  } = await supabase.auth.getUser();
+  const { authUser, effectiveUserId } = await getEffectiveAuthUser();
 
-  if (!authUser) {
+  if (!authUser || !effectiveUserId) {
     throw new Error('Tidak terautentikasi');
   }
 
@@ -2283,7 +2740,7 @@ export async function cancelParentAbsenceRequest(confirmationId: string) {
   }
 
   // Validasi kepemilikan: harus orang tua yang mengajukan
-  if (confirmation.parentUserId !== authUser.id) {
+  if (confirmation.parentUserId !== effectiveUserId) {
     throw new Error('Akses ditolak: Anda tidak memiliki wewenang untuk membatalkan surat permohonan ini.');
   }
 
@@ -2319,15 +2776,19 @@ export async function cancelParentAbsenceRequest(confirmationId: string) {
  * Mengambil daftar sesi jadwal aktif dan mendatang yang relevan dengan ananda untuk pengajuan izin
  */
 export async function getChildUpcomingSchedules(studentId: string) {
-  const supabase = await createClient();
-  const {
-    data: { user: authUser },
-  } = await supabase.auth.getUser();
+  const parsedStudent = studentIdSchema.safeParse(studentId);
+  if (!parsedStudent.success) {
+    throw new Error('ID santri tidak valid.');
+  }
 
-  if (!authUser) throw new Error('Tidak terautentikasi');
+  const { authUser, dbUser: callerProfile, effectiveUserId } = await getEffectiveAuthUser();
+
+  if (!authUser || !callerProfile || !effectiveUserId) {
+    throw new Error('Tidak terautentikasi');
+  }
 
   const student = await prisma.user.findUnique({
-    where: { id: studentId },
+    where: { id: parsedStudent.data },
     select: {
       id: true,
       fullName: true,
@@ -2338,6 +2799,36 @@ export async function getChildUpcomingSchedules(studentId: string) {
   });
 
   if (!student) throw new Error('Santri tidak ditemukan');
+
+  // Verifikasi otorisasi terhadap data santri (Orang tua kandung/wali, diri sendiri, atau pengurus wilayah santri)
+  let hasAccess = effectiveUserId === student.id;
+  if (!hasAccess) {
+    const parentRel = await prisma.studentParentRelation.findUnique({
+      where: {
+        studentUserId_parentUserId: {
+          studentUserId: student.id,
+          parentUserId: effectiveUserId,
+        },
+      },
+      select: { id: true },
+    });
+    hasAccess = Boolean(parentRel);
+  }
+  if (!hasAccess) {
+    const roleCodes = callerProfile.roles.map((r) => r.role as UserRole);
+    const isManager = roleCodes.some((rc) =>
+      ['PJ_KELOMPOK', 'PJ_DESA', 'PJ_DAERAH', 'ADMIN_MASTER'].includes(rc)
+    );
+    if (isManager) {
+      const scopedOrgIds = await getScopedOrganizationIds(roleCodes, callerProfile.organizationId);
+      hasAccess =
+        scopedOrgIds === null ||
+        Boolean(student.organizationId && scopedOrgIds.includes(student.organizationId));
+    }
+  }
+  if (!hasAccess) {
+    throw new Error('Akses ditolak: Anda tidak memiliki hak melihat jadwal santri ini.');
+  }
 
   const studentClasses = await prisma.class.findMany({
     where: {
@@ -2351,9 +2842,9 @@ export async function getChildUpcomingSchedules(studentId: string) {
   });
   const classIds = studentClasses.map((c) => c.id);
 
-  const now = new Date();
-  const oneWeekAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, 0, 0, 0);
-  const oneWeekAhead = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7, 23, 59, 59, 999);
+  const { startOfToday, endOfToday } = getWibTodayRange();
+  const oneWeekAgo = new Date(startOfToday.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const oneWeekAhead = new Date(endOfToday.getTime() + 7 * 24 * 60 * 60 * 1000);
 
   const studentOrgIds = [
     student.organizationId,
@@ -2440,16 +2931,16 @@ export async function getChildUpcomingSchedules(studentId: string) {
  * Mengambil riwayat pengajuan surat izin ananda oleh orang tua
  */
 export async function getParentAbsenceHistory(studentId?: string, overrideParentUserId?: string) {
-  let effectiveParentId = overrideParentUserId;
-  if (!effectiveParentId) {
-    const supabase = await createClient();
-    const {
-      data: { user: authUser },
-    } = await supabase.auth.getUser();
-
-    if (!authUser) throw new Error('Tidak terautentikasi');
-    effectiveParentId = authUser.id;
+  const { authUser, effectiveUserId } = await getEffectiveAuthUser();
+  if (!authUser || !effectiveUserId) {
+    throw new Error('Tidak terautentikasi');
   }
+
+  if (overrideParentUserId && overrideParentUserId !== effectiveUserId) {
+    throw new Error('Akses ditolak: Tidak dapat membaca riwayat pengguna lain.');
+  }
+
+  const effectiveParentId = overrideParentUserId || effectiveUserId;
 
   const confirmations = await prisma.absenceConfirmation.findMany({
     where: {
@@ -2516,9 +3007,14 @@ export async function updateTeachingSummaryNotes({
     throw new Error(formatZodError(validation.error));
   }
 
-  const { authUser, dbUser: userProfile } = await getEffectiveAuthUser();
-  if (!authUser || !userProfile) {
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
+  if (!authUser || !userProfile || !effectiveUserId) {
     throw new Error('Tidak terautentikasi');
+  }
+
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, scheduleId);
+  if (!authCheck.isAuthorized) {
+    throw new Error('Akses ditolak: Anda tidak memiliki otorisasi pengajar pada jadwal ini.');
   }
 
   const schedule = await prisma.schedule.update({
@@ -2531,6 +3027,9 @@ export async function updateTeachingSummaryNotes({
       teachingSummaryNotes: true,
     },
   });
+
+  revalidatePath('/presensi');
+  revalidatePath(`/jadwal/${scheduleId}`);
 
   return { success: true, teachingSummaryNotes: schedule.teachingSummaryNotes };
 }

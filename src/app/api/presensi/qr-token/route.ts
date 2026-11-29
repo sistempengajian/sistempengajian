@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getEffectiveAuthUser } from '@/lib/auth';
+import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import prisma from '@/lib/prisma';
 import { generateQrPayload } from '@/lib/totp';
+import type { UserRole } from '@prisma/client';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,7 +37,12 @@ export async function GET(request: NextRequest) {
         isActive: true,
         schedule: {
           select: {
+            organizationId: true,
             teachers: { select: { teacherId: true } },
+            class: { select: { homeroomTeacherId: true } },
+            targetClasses: {
+              select: { class: { select: { homeroomTeacherId: true } } },
+            },
           },
         },
       },
@@ -51,21 +58,37 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const roleCodes = userProfile.roles.map((r: any) => r.role);
-    const isPjOrAdmin = roleCodes.some((rc: string) =>
+    const roleCodes = userProfile.roles.map((r) => r.role as UserRole);
+    const isPjOrAdmin = roleCodes.some((rc) =>
       ['PJ_KELOMPOK', 'PJ_DESA', 'PJ_DAERAH', 'ADMIN_MASTER'].includes(rc)
     );
 
-    if (!isPjOrAdmin) {
-      const isAssigned = session.schedule.teachers.some(
-        (t) => t.teacherId === userProfile.id
+    let isAuthorized = false;
+    if (isPjOrAdmin) {
+      const scopedOrgIds = await getScopedOrganizationIds(
+        roleCodes,
+        userProfile.organizationId
       );
-      if (!isAssigned) {
-        return NextResponse.json(
-          { success: false, message: 'Anda tidak memiliki akses ke QR sesi ini.' },
-          { status: 403 }
-        );
+      if (scopedOrgIds === null || scopedOrgIds.includes(session.schedule.organizationId)) {
+        isAuthorized = true;
       }
+    }
+
+    if (!isAuthorized) {
+      const isAssigned =
+        session.schedule.teachers.some((t) => t.teacherId === userProfile.id) ||
+        session.schedule.class?.homeroomTeacherId === userProfile.id ||
+        session.schedule.targetClasses.some(
+          (tc) => tc.class?.homeroomTeacherId === userProfile.id
+        );
+      isAuthorized = isAssigned;
+    }
+
+    if (!isAuthorized) {
+      return NextResponse.json(
+        { success: false, message: 'Anda tidak memiliki akses ke QR sesi ini.' },
+        { status: 403 }
+      );
     }
 
     const payload = generateQrPayload(
