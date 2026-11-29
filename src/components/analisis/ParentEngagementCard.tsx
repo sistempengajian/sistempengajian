@@ -13,31 +13,23 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import CircularGauge from './CircularGauge';
+import { maskStudentName } from './privacyUtils';
 
 interface ParentEngagementCardProps {
   engagement?: ParentEngagementSummary;
+  isPrivacyMode?: boolean;
 }
 
-export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({ engagement }) => {
+export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
+  engagement,
+  isPrivacyMode = false,
+}) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<'ALL' | 'PENDING' | 'ACTIVE'>('ALL');
 
-  if (!engagement || !engagement.hasVerificationTasks || engagement.parentItems.length === 0) {
-    return null;
-  }
+  const parentItems = engagement?.parentItems || [];
 
-  const {
-    totalRequiredTasks,
-    totalVerifiedTasks,
-    totalPendingTasks,
-    overallVerificationRate,
-    parentItems,
-  } = engagement;
-
-  const activeParentsCount = parentItems.filter((p) => p.status === 'AKTIF').length;
-  const pendingParentsCount = parentItems.filter((p) => p.totalPending > 0).length;
-
-  // Filter list by tab & search
+  // Filter list by tab & search (MUST stay unconditionally before any early return!)
   const filteredParents = useMemo(() => {
     return parentItems.filter((item) => {
       // Tab filter
@@ -55,6 +47,20 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({ enga
       return true;
     });
   }, [parentItems, activeTab, searchQuery]);
+
+  if (!engagement || !engagement.hasVerificationTasks || parentItems.length === 0) {
+    return null;
+  }
+
+  const {
+    totalRequiredTasks,
+    totalVerifiedTasks,
+    totalPendingTasks,
+    overallVerificationRate,
+  } = engagement;
+
+  const activeParentsCount = parentItems.filter((p) => p.status === 'AKTIF').length;
+  const pendingParentsCount = parentItems.filter((p) => p.totalPending > 0).length;
 
   const generateWaLink = (item: ParentVerificationItem) => {
     if (!item.parentPhone) return '#';
@@ -233,13 +239,18 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({ enga
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-slate-900 text-xs">{item.studentName}</span>
+                      <span className="font-bold text-slate-900 text-xs">
+                        {maskStudentName(item.studentName, isPrivacyMode)}
+                      </span>
                       <span className="text-[11px] font-medium text-slate-600 bg-slate-100 px-1.5 py-0.2 rounded-md">
                         {item.className}
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Wali: <strong className="text-slate-700 font-semibold">{item.parentName}</strong>
+                      Wali:{' '}
+                      <strong className="text-slate-700 font-semibold">
+                        {maskStudentName(item.parentName, isPrivacyMode)}
+                      </strong>
                     </p>
                   </div>
 
@@ -295,11 +306,12 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({ enga
                       ? `Terakhir diparaf: ${new Date(item.lastVerifiedAt).toLocaleDateString('id-ID', {
                           day: 'numeric',
                           month: 'short',
+                          timeZone: 'Asia/Jakarta',
                         })}`
                       : 'Belum ada paraf'}
                   </span>
 
-                  {hasPending && item.parentPhone ? (
+                  {!isPrivacyMode && hasPending && item.parentPhone ? (
                     <a
                       href={waLink}
                       target="_blank"

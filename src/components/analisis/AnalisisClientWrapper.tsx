@@ -28,24 +28,29 @@ import {
   Loader2,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useToast } from '@/components/ui/Toast';
 
 interface AnalisisClientWrapperProps {
   userId: string;
   filterOptions: AnalyticsFilterOptions;
   initialData: AnalyticsDashboardData;
+  roleMode?: 'manage' | 'teacher';
 }
 
 export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
   userId,
   filterOptions,
   initialData,
+  roleMode,
 }) => {
+  const toast = useToast();
+  const initialPeriod: AnalyticsPeriod = initialData.scopeInfo.period || 'THIS_MONTH';
   const [data, setData] = useState<AnalyticsDashboardData>(initialData);
   const [scopeType, setScopeType] = useState<AnalyticsScopeType>(initialData.scopeInfo.type);
   const [scopeId, setScopeId] = useState<string | undefined>(
     initialData.scopeInfo.type !== 'CUSTOM' ? initialData.scopeInfo.id : undefined
   );
-  const [period, setPeriod] = useState<AnalyticsPeriod>('THIS_MONTH');
+  const [period, setPeriod] = useState<AnalyticsPeriod>(initialPeriod);
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>(
     initialData.scopeInfo.type === 'CUSTOM' ? initialData.allStudents.map((s) => s.studentId) : []
   );
@@ -63,11 +68,11 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
     sPeriod?: AnalyticsPeriod,
     sStudents?: string[]
   ) => {
-    return `${sScopeType}-${sScopeId || 'none'}-${sPeriod || 'THIS_MONTH'}-${(sStudents || []).sort().join(',')}`;
+    return `${sScopeType}-${sScopeId || 'none'}-${sPeriod || 'THIS_MONTH'}-${[...(sStudents || [])].sort().join(',')}`;
   };
 
   const [cacheMap, setCacheMap] = useState<Record<string, AnalyticsDashboardData>>({
-    [getCacheKey(initialData.scopeInfo.type, initialData.scopeInfo.id, 'THIS_MONTH')]: initialData,
+    [getCacheKey(initialData.scopeInfo.type, initialData.scopeInfo.id, initialPeriod)]: initialData,
   });
 
   const loadData = (
@@ -89,12 +94,14 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
           scopeId: newScopeId,
           period: newPeriod,
           customStudentIds: newStudentIds,
+          roleMode,
         });
 
         setData(result);
         setCacheMap((prev) => ({ ...prev, [key]: result }));
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed to load analytics dashboard data:', err);
+        toast.error(err?.message || 'Gagal memuat data analitika. Silakan coba lagi.');
       }
     });
   };
@@ -322,19 +329,25 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
 
       {/* 5.5 Keaktifan Paraf Tugas Orang Tua (Kondisional jika ada tugas yang perlu paraf) */}
       {data.parentEngagement && data.parentEngagement.hasVerificationTasks && (
-        <ParentEngagementCard engagement={data.parentEngagement} />
+        <ParentEngagementCard
+          engagement={data.parentEngagement}
+          isPrivacyMode={isPrivacyMode}
+        />
       )}
 
       {/* 6. Top & At-Risk Performers 2-Sided Comparison */}
       <TopAndAtRiskPerformers
         topPerformers={data.topPerformers}
         atRiskStudents={data.atRiskStudents}
+        isPrivacyMode={isPrivacyMode}
+        period={period}
       />
 
       {/* 7. Comprehensive Interactive Student Cohort Table */}
       <StudentCohortTable
         students={data.allStudents}
         isPrivacyMode={isPrivacyMode}
+        period={period}
       />
 
       {/* Presentation Fullscreen Modal */}

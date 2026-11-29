@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import {
   Search,
@@ -14,13 +14,15 @@ import {
   CheckCircle2,
   Shield,
 } from 'lucide-react';
-import { PerformerStudentItem } from '@/app/(protected)/analisis/types';
+import { PerformerStudentItem, AnalyticsPeriod } from '@/app/(protected)/analisis/types';
 import { maskStudentName } from './privacyUtils';
+import { getJakartaDateParts } from '@/lib/analytics-ssot';
 import ShareEvaluationModal from './ShareEvaluationModal';
 
 interface StudentCohortTableProps {
   students: PerformerStudentItem[];
   isPrivacyMode: boolean;
+  period?: AnalyticsPeriod;
 }
 
 type FilterStatus = 'ALL' | 'TOP' | 'STABLE' | 'AT_RISK';
@@ -29,6 +31,7 @@ type SortField = 'fullName' | 'attendanceRate' | 'curriculumRate' | 'characterSc
 export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
   students,
   isPrivacyMode,
+  period = 'THIS_MONTH',
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('ALL');
@@ -37,6 +40,20 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
   const [page, setPage] = useState<number>(1);
   const [selectedShareStudent, setSelectedShareStudent] = useState<PerformerStudentItem | null>(null);
   const pageSize = 10;
+
+  useEffect(() => {
+    setPage(1);
+  }, [students]);
+
+  const { targetMonth, targetYear } = useMemo(() => {
+    const jakartaNow = getJakartaDateParts(new Date());
+    if (period === 'LAST_MONTH') {
+      const m = jakartaNow.month === 1 ? 12 : jakartaNow.month - 1;
+      const y = jakartaNow.month === 1 ? jakartaNow.year - 1 : jakartaNow.year;
+      return { targetMonth: m, targetYear: y };
+    }
+    return { targetMonth: jakartaNow.month, targetYear: jakartaNow.year };
+  }, [period]);
 
   // Mask name helper for privacy mode
   const formatName = (name: string) => maskStudentName(name, isPrivacyMode);
@@ -397,10 +414,11 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
                     {/* Tindakan */}
                     <td className="px-4 py-3.5 text-right">
                       <div className="flex items-center justify-end gap-1.5">
-                        {student.parentPhone && (
+                        {!isPrivacyMode && student.parentPhone && (
                           <button
                             type="button"
                             onClick={() => handleWhatsApp(student)}
+                            aria-label={`Bagikan evaluasi WhatsApp ${student.fullName}`}
                             title="Hubungi Wali Santri via WhatsApp"
                             className="flex h-8 w-8 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white cursor-pointer shadow-2xs"
                           >
@@ -408,7 +426,7 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
                           </button>
                         )}
                         <Link
-                          href={`/laporan?studentId=${student.studentId}`}
+                          href={`/laporan?studentId=${student.studentId}&period=${period}`}
                           className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition-all hover:border-teal-400 hover:text-teal-700 shadow-2xs"
                           title="Buka Rapor Individual"
                         >
@@ -459,6 +477,8 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
         onClose={() => setSelectedShareStudent(null)}
         student={selectedShareStudent}
         isPrivacyMode={isPrivacyMode}
+        targetMonth={targetMonth}
+        targetYear={targetYear}
       />
     </div>
   );

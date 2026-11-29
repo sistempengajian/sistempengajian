@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Maximize2,
@@ -32,6 +33,8 @@ import {
 } from 'lucide-react';
 import { AnalyticsDashboardData } from '@/app/(protected)/analisis/types';
 import { maskStudentName } from './privacyUtils';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface PresentationModeModalProps {
   isOpen: boolean;
@@ -50,17 +53,22 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
 }) => {
   const [currentSlide, setCurrentSlide] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [mounted, setMounted] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
 
-  // Sync body modal-open class for complete PWA/BottomNav isolation
   useEffect(() => {
-    if (!isOpen) return;
-    document.body.classList.add('modal-open');
-    document.body.setAttribute('data-modal-open', 'true');
-    return () => {
-      document.body.classList.remove('modal-open');
-      document.body.removeAttribute('data-modal-open');
-    };
-  }, [isOpen]);
+    setMounted(true);
+  }, []);
+
+  useBodyModalLock(isOpen);
+  useFocusTrap(isOpen, containerRef, () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      setIsFullscreen(false);
+    } else {
+      onClose();
+    }
+  });
 
   const totalSlides = 7;
 
@@ -72,7 +80,7 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
     setCurrentSlide((prev) => (prev > 0 ? prev - 1 : prev));
   }, []);
 
-  const toggleFullscreen = async () => {
+  const toggleFullscreen = useCallback(async () => {
     try {
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
@@ -84,30 +92,26 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
     } catch {
       // Fullscreen not supported or blocked
     }
-  };
+  }, []);
 
-  // Keyboard navigation
+  // Keyboard navigation (ignore Enter/Space when focused element is interactive button/link/input)
   useEffect(() => {
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'Enter') {
+      const targetTag = (e.target as HTMLElement | null)?.tagName || '';
+      const isInteractiveTarget = ['BUTTON', 'A', 'INPUT', 'TEXTAREA', 'SELECT'].includes(targetTag);
+
+      if (e.key === 'ArrowRight' || (!isInteractiveTarget && (e.key === ' ' || e.key === 'Enter'))) {
         e.preventDefault();
         handleNext();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         handlePrev();
-      } else if (e.key === 'Escape') {
-        if (document.fullscreenElement) {
-          document.exitFullscreen().catch(() => {});
-          setIsFullscreen(false);
-        } else {
-          onClose();
-        }
-      } else if (e.key === 'f' || e.key === 'F') {
+      } else if ((e.key === 'f' || e.key === 'F') && !isInteractiveTarget) {
         e.preventDefault();
         toggleFullscreen();
-      } else if (e.key === 'p' || e.key === 'P') {
+      } else if ((e.key === 'p' || e.key === 'P') && !isInteractiveTarget) {
         e.preventDefault();
         onTogglePrivacyMode();
       }
@@ -115,7 +119,7 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, handleNext, handlePrev, onClose, onTogglePrivacyMode]);
+  }, [isOpen, handleNext, handlePrev, toggleFullscreen, onTogglePrivacyMode]);
 
   // Sync fullscreen change event
   useEffect(() => {
@@ -126,7 +130,7 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
-  if (!isOpen) return null;
+  if (!isOpen || !mounted) return null;
 
   // Mask name helper
   const formatName = (name: string) => maskStudentName(name, isPrivacyMode);
@@ -147,14 +151,20 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
     'Ringkasan Eksekutif & KPI',
     'Dinamika Tren Presensi',
     'Penguasaan Kurikulum',
-    'Evaluasi 5 Dimensi Karakter',
+    'Evaluasi 6 Dimensi Karakter',
     'Komparasi Benchmark Unit',
     'Keterlibatan Orang Tua',
     'Kohort & Rencana Tindak Lanjut',
   ];
 
-  return (
-    <div className="fixed inset-0 z-[100] flex flex-col bg-slate-900 select-none overflow-hidden animate-in fade-in duration-200">
+  return createPortal(
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Mode Rapat Musyawarah Eksekutif"
+      className="fixed inset-0 z-[100] flex flex-col bg-slate-900 select-none overflow-hidden animate-in fade-in duration-200"
+    >
       {/* Top Header Bar */}
       <div className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-4 sm:px-6 shadow-xs shrink-0">
         <div className="flex items-center gap-3">
@@ -195,6 +205,7 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
           <button
             type="button"
             onClick={toggleFullscreen}
+            aria-label="Alihkan Layar Penuh"
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900 transition-colors cursor-pointer shadow-2xs"
             title="Toggle Fullscreen (F)"
           >
@@ -205,6 +216,7 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Tutup Mode Rapat"
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-slate-700 hover:bg-rose-600 hover:text-white hover:border-rose-500 transition-colors cursor-pointer shadow-2xs"
             title="Tutup Mode Rapat (Esc)"
           >
@@ -213,9 +225,9 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
         </div>
       </div>
 
-      {/* Main Slide Canvas (16:9 Aspect Ratio Focus) */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8 flex items-center justify-center bg-slate-100">
-        <div className="w-full max-w-6xl aspect-[16/9] min-h-[540px] flex flex-col justify-between rounded-3xl border border-slate-200/90 bg-white p-6 sm:p-8 lg:p-10 shadow-xl relative overflow-hidden text-slate-800">
+      {/* Main Slide Canvas (Responsive Mobile + 16:9 Desktop Focus) */}
+      <div className="flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8 flex items-start sm:items-center justify-center bg-slate-100">
+        <div className="w-full max-w-6xl min-h-[420px] sm:aspect-[16/9] sm:min-h-[540px] flex flex-col justify-between rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-8 lg:p-10 shadow-xl relative overflow-hidden text-slate-800">
           {/* Subtle Ambient Decorative Gradients */}
           <div className="pointer-events-none absolute -top-32 -right-32 h-80 w-80 rounded-full bg-teal-500/5 blur-3xl" />
           <div className="pointer-events-none absolute -bottom-32 -left-32 h-80 w-80 rounded-full bg-indigo-500/5 blur-3xl" />
@@ -532,7 +544,7 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
                   <span>Slide 4 / {totalSlides} • Pembinaan Adab &amp; Karakter</span>
                 </div>
                 <h2 className="mt-3 text-2xl sm:text-3xl font-black text-slate-900">
-                  Evaluasi 5 Dimensi Karakter Santri
+                  Evaluasi 6 Dimensi Karakter Santri
                 </h2>
                 <p className="mt-1 text-xs sm:text-sm text-slate-500">
                   Penilaian adab, akhlakul karimah, ketertiban sesi, serta disiplin kehadiran santri
@@ -703,11 +715,17 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
                           Tingkat Verifikasi Global
                         </span>
                         <span className="text-2xl sm:text-3xl font-black text-slate-900 mt-0.5 block">
-                          {parentEngagement?.overallVerificationRate ?? 100}%
+                          {parentEngagement?.hasVerificationTasks
+                            ? `${parentEngagement.overallVerificationRate ?? 0}%`
+                            : '0%'}
                         </span>
                       </div>
                       <span className="text-xs font-bold px-3 py-1 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200">
-                        {parentEngagement && parentEngagement.overallVerificationRate >= 80 ? 'Sangat Aktif' : 'Cukup Aktif'}
+                        {!parentEngagement?.hasVerificationTasks
+                          ? 'Belum Ada Tugas Paraf'
+                          : (parentEngagement.overallVerificationRate ?? 0) >= 80
+                            ? 'Sangat Aktif'
+                            : 'Cukup Aktif'}
                       </span>
                     </div>
 
@@ -862,7 +880,7 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
                   </div>
 
                   <div className="mt-3 text-center text-xs font-semibold text-slate-500">
-                    _Alhamdulillah Jazakumullahu Khairan._
+                    <em>Alhamdulillah Jazakumullahu Khairan.</em>
                   </div>
                 </div>
               </div>
@@ -919,7 +937,8 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
           <ChevronRight className="h-4 w-4" />
         </button>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 export default PresentationModeModal;

@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { CurriculumCategoryMastery, AnalyticsPeriod } from '@/app/(protected)/analisis/types';
-import { BookOpen, CheckCircle, Target, Info, ChevronDown, ChevronUp, Tag } from 'lucide-react';
+import { BookOpen, CheckCircle, Target, Info, ChevronDown, ChevronUp, Tag, X } from 'lucide-react';
 import CircularGauge from './CircularGauge';
 import { CURRICULUM_CATEGORIES } from '@/lib/curriculumClassification';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface CurriculumMasteryBreakdownProps {
   categories: CurriculumCategoryMastery[];
@@ -19,16 +22,15 @@ export const CurriculumMasteryBreakdown: React.FC<CurriculumMasteryBreakdownProp
 }) => {
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
   const [showAllKeywordsModal, setShowAllKeywordsModal] = useState<boolean>(false);
+  const [mounted, setMounted] = useState(false);
+  const keywordsModalRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!showAllKeywordsModal) return;
-    document.body.classList.add('modal-open');
-    document.body.setAttribute('data-modal-open', 'true');
-    return () => {
-      document.body.classList.remove('modal-open');
-      document.body.removeAttribute('data-modal-open');
-    };
-  }, [showAllKeywordsModal]);
+    setMounted(true);
+  }, []);
+
+  useBodyModalLock(showAllKeywordsModal);
+  useFocusTrap(showAllKeywordsModal, keywordsModalRef, () => setShowAllKeywordsModal(false));
 
   if (!categories || categories.length === 0) {
     return (
@@ -218,6 +220,7 @@ export const CurriculumMasteryBreakdown: React.FC<CurriculumMasteryBreakdownProp
                   <div className="mt-2 p-3 bg-slate-50 border border-slate-200/80 rounded-2xl text-xs text-slate-600 space-y-1.5 animate-fadeIn">
                     <div className="font-bold text-slate-800 flex items-center gap-1.5">
                       <Tag className="h-3 w-3 text-cyan-600" />
+                      <span>Kata Kunci Pencocokan Materi</span>
                     </div>
                     <ul className="list-disc list-inside space-y-1 text-slate-600 pl-1">
                       {catKeywords.map((kw, kIdx) => (
@@ -246,55 +249,75 @@ export const CurriculumMasteryBreakdown: React.FC<CurriculumMasteryBreakdownProp
       </div>
 
       {/* Modal View for All Keywords */}
-      {showAllKeywordsModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden animate-scaleIn">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-              <div className="flex items-center gap-2">
-                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-100 text-cyan-700">
-                  <Tag className="h-4 w-4" />
-                </span>
-              </div>
-              <button
-                onClick={() => setShowAllKeywordsModal(false)}
-                className="h-8 w-8 flex items-center justify-center rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 transition"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="p-5 overflow-y-auto space-y-4 text-xs">
-              {Object.entries(CURRICULUM_CATEGORIES).map(([catKey, catDef]) => (
-                <div key={catKey} className="border border-slate-200/80 rounded-2xl p-4 bg-white shadow-2xs space-y-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-3 h-3 rounded-full inline-block"
-                      style={{ backgroundColor: catDef.color }}
-                    />
-                    <h5 className="font-bold text-slate-800 text-sm">{catDef.category}</h5>
-                  </div>
-                  <ul className="list-disc list-inside space-y-1 text-slate-600 pl-2">
-                    {catDef.keywords.map((kw, kwIdx) => (
-                      <li key={kwIdx} className="leading-relaxed">
-                        <span className="font-medium text-slate-700">{kw}</span>
-                      </li>
-                    ))}
-                  </ul>
+      {showAllKeywordsModal &&
+        mounted &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowAllKeywordsModal(false);
+            }}
+          >
+            <div
+              ref={keywordsModalRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="curriculum-keywords-modal-title"
+              className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden animate-scaleIn"
+            >
+              <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-100 text-cyan-700">
+                    <Tag className="h-4 w-4" />
+                  </span>
+                  <h4 id="curriculum-keywords-modal-title" className="font-bold text-slate-900 text-sm sm:text-base">
+                    Panduan Klasifikasi Bidang Kurikulum
+                  </h4>
                 </div>
-              ))}
-            </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAllKeywordsModal(false)}
+                  aria-label="Tutup modal panduan kategori kurikulum"
+                  className="h-8 w-8 flex items-center justify-center rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-            <div className="p-4 border-t border-slate-100 bg-slate-50/50 flex justify-end">
-              <button
-                onClick={() => setShowAllKeywordsModal(false)}
-                className="px-4 py-2 bg-cyan-700 hover:bg-cyan-800 text-white font-bold text-xs rounded-xl transition shadow-xs"
-              >
-                Tutup
-              </button>
+              <div className="p-5 overflow-y-auto space-y-4 text-xs">
+                {Object.entries(CURRICULUM_CATEGORIES).map(([catKey, catDef]) => (
+                  <div key={catKey} className="border border-slate-200/80 rounded-2xl p-4 bg-white shadow-2xs space-y-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="w-3 h-3 rounded-full inline-block"
+                        style={{ backgroundColor: catDef.color }}
+                      />
+                      <h5 className="font-bold text-slate-800 text-sm">{catDef.category}</h5>
+                    </div>
+                    <ul className="list-disc list-inside space-y-1 text-slate-600 pl-2">
+                      {catDef.keywords.map((kw, kwIdx) => (
+                        <li key={kwIdx} className="leading-relaxed">
+                          <span className="font-medium text-slate-700">{kw}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-4 border-t border-slate-100 bg-slate-50/50 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowAllKeywordsModal(false)}
+                  className="px-4 py-2 bg-cyan-700 hover:bg-cyan-800 text-white font-bold text-xs rounded-xl transition shadow-xs cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

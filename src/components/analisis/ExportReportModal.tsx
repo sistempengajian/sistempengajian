@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { AnalyticsDashboardData } from '@/app/(protected)/analisis/types';
 import {
   X,
@@ -11,6 +12,9 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { maskStudentName } from './privacyUtils';
+import { escapeCsvCell, formatJakartaDate } from '@/lib/analytics-ssot';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface ExportReportModalProps {
   isOpen: boolean;
@@ -25,26 +29,17 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
   data,
   isPrivacyMode = false,
 }) => {
+  const [mounted, setMounted] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
-    if (!isOpen) return;
-    document.body.classList.add('modal-open');
-    document.body.setAttribute('data-modal-open', 'true');
+    setMounted(true);
+  }, []);
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
+  useBodyModalLock(isOpen);
+  useFocusTrap(isOpen, modalRef, onClose);
 
-    return () => {
-      document.body.classList.remove('modal-open');
-      document.body.removeAttribute('data-modal-open');
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
+  if (!isOpen || !mounted) return null;
 
   const handlePrint = () => {
     window.print();
@@ -63,41 +58,47 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
       'Status Pembinaan',
     ];
 
-    const allStudents = [...data.topPerformers, ...data.atRiskStudents];
-    // Remove duplicates if any
-    const uniqueStudents = Array.from(new Map(allStudents.map((s) => [s.studentId, s])).values());
+    const uniqueStudents = Array.from(
+      new Map(data.allStudents.map((s) => [s.studentId, s])).values()
+    );
+
+    const statusLabelMap = {
+      TOP: 'Unggul',
+      STABLE: 'Stabil',
+      AT_RISK: 'Perlu Pembinaan',
+    };
 
     const rows = uniqueStudents.map((s, idx) => [
       idx + 1,
-      `"${maskStudentName(s.fullName, Boolean(isPrivacyMode))}"`,
-      `"${s.className || '-'}"`,
-      `"${s.organizationName || '-'}"`,
+      escapeCsvCell(maskStudentName(s.fullName, Boolean(isPrivacyMode))),
+      escapeCsvCell(s.className || '-'),
+      escapeCsvCell(s.organizationName || '-'),
       s.attendanceRate,
       s.curriculumRate,
       s.characterScore,
       s.compositeScore,
-      `"${s.compositeScore >= 80 ? 'Unggul' : s.compositeScore < 60 ? 'Perlu Intervensi' : 'Sedang'}"`,
+      escapeCsvCell(statusLabelMap[s.status] || 'Stabil'),
     ]);
 
     const csvContent =
       '\uFEFF' +
       [
-        `"LAPORAN EKSEKUTIF ANALISIS PEMBINAAN SANTRI"`,
-        `"Unit/Lingkup:","${data.scopeInfo.name} (${data.scopeInfo.subtitle || ''})"`,
-        `"Periode:","${data.scopeInfo.periodLabel} (${data.scopeInfo.dateRangeLabel})"`,
-        `"Status Privasi:","${isPrivacyMode ? 'Sensor Nama Aktif' : 'Nama Lengkap Asli'}"`,
-        `"Tanggal Unduh:","${new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}"`,
+        escapeCsvCell('LAPORAN EKSEKUTIF ANALISIS PEMBINAAN SANTRI'),
+        `${escapeCsvCell('Unit/Lingkup:')},${escapeCsvCell(`${data.scopeInfo.name} (${data.scopeInfo.subtitle || ''})`)}`,
+        `${escapeCsvCell('Periode:')},${escapeCsvCell(`${data.scopeInfo.periodLabel} (${data.scopeInfo.dateRangeLabel})`)}`,
+        `${escapeCsvCell('Status Privasi:')},${escapeCsvCell(isPrivacyMode ? 'Sensor Nama Aktif' : 'Nama Lengkap Asli')}`,
+        `${escapeCsvCell('Tanggal Unduh:')},${escapeCsvCell(formatJakartaDate(new Date(), { dateStyle: 'full' }))}`,
         '',
-        `"RINGKASAN KPI:"`,
-        `"Total Santri Aktif",${data.summary.activeStudentsCount}`,
-        `"Tingkat Kehadiran",${data.summary.attendanceRate}%`,
-        `"Tepat Waktu",${data.summary.onTimeRate}%`,
-        `"Terlambat",${data.summary.lateRate}%`,
-        `"Alpa",${data.summary.absentRate}%`,
-        `"Ketuntasan Kurikulum",${data.summary.curriculumMasteryRate}%`,
-        `"Rata-rata Adab & Budi Pekerti",${data.summary.characterAverage}/100`,
+        escapeCsvCell('RINGKASAN KPI:'),
+        `${escapeCsvCell('Total Santri Aktif')},${data.summary.activeStudentsCount}`,
+        `${escapeCsvCell('Tingkat Kehadiran')},${escapeCsvCell(`${data.summary.attendanceRate}%`)}`,
+        `${escapeCsvCell('Tepat Waktu')},${escapeCsvCell(`${data.summary.onTimeRate}%`)}`,
+        `${escapeCsvCell('Terlambat')},${escapeCsvCell(`${data.summary.lateRate}%`)}`,
+        `${escapeCsvCell('Alpa')},${escapeCsvCell(`${data.summary.absentRate}%`)}`,
+        `${escapeCsvCell('Ketuntasan Kurikulum')},${escapeCsvCell(`${data.summary.curriculumMasteryRate}%`)}`,
+        `${escapeCsvCell('Rata-rata Adab & Budi Pekerti')},${escapeCsvCell(`${data.summary.characterAverage}/100`)}`,
         '',
-        headers.join(','),
+        headers.map((h) => escapeCsvCell(h)).join(','),
         ...rows.map((r) => r.join(',')),
       ].join('\r\n');
 
@@ -105,15 +106,53 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `Laporan_Analisis_${data.scopeInfo.name.replace(/\s+/g, '_')}_${Date.now()}.csv`);
+    link.setAttribute(
+      'download',
+      `Laporan_Analisis_${data.scopeInfo.name.replace(/\s+/g, '_')}_${Date.now()}.csv`
+    );
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs print:bg-white print:p-0 print:static">
-      <div className="relative w-full max-w-2xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl text-slate-800 max-h-[90vh] flex flex-col print:border-none print:shadow-none print:max-h-none print:bg-white print:text-black">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs print:bg-white print:p-0 print:static"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <style jsx global>{`
+        @media print {
+          body * {
+            visibility: hidden;
+          }
+          .printable-analytics-report,
+          .printable-analytics-report * {
+            visibility: visible;
+          }
+          .printable-analytics-report {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 100% !important;
+            padding: 16px !important;
+            margin: 0 !important;
+            box-shadow: none !important;
+            border: none !important;
+            overflow: visible !important;
+            max-height: none !important;
+          }
+        }
+      `}</style>
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="export-report-modal-title"
+        className="relative w-full max-w-2xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl text-slate-800 max-h-[90vh] flex flex-col print:border-none print:shadow-none print:max-h-none print:bg-white print:text-black"
+      >
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-slate-100 p-4 sm:p-5 print:hidden">
           <div className="flex items-center gap-2.5">
@@ -122,7 +161,9 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
             </span>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-slate-900">Ekspor Laporan Eksekutif</h3>
+                <h3 id="export-report-modal-title" className="text-base font-bold text-slate-900">
+                  Ekspor Laporan Eksekutif
+                </h3>
                 {isPrivacyMode && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 border border-amber-200 shadow-2xs">
                     <EyeOff className="w-3 h-3 text-amber-600" />
@@ -136,6 +177,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Tutup modal ekspor laporan"
             className="rounded-xl p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer"
           >
             <X className="h-5 w-5" />
@@ -143,7 +185,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
         </div>
 
         {/* Modal Body / Report Preview */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6 text-sm">
+        <div className="printable-analytics-report flex-1 overflow-y-auto p-6 space-y-6 text-sm print:overflow-visible">
           {/* Official Letterhead */}
           <div className="border-b-2 border-slate-200 pb-4 text-center print:border-black">
             <h2 className="text-lg font-black tracking-wide uppercase text-slate-900 print:text-black">
@@ -260,7 +302,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
         {/* Modal Actions Footer */}
         <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/70 p-4 print:hidden">
           <span className="text-xs font-semibold text-slate-500">
-            {data.topPerformers.length + data.atRiskStudents.length} santri terangkum
+            {data.allStudents.length} santri terangkum
           </span>
 
           <div className="flex items-center gap-2.5">
@@ -284,7 +326,8 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 export default ExportReportModal;

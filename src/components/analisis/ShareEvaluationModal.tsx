@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   MessageCircle,
@@ -12,19 +13,23 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
-  Shield,
 } from 'lucide-react';
 import { PerformerStudentItem } from '@/app/(protected)/analisis/types';
 import {
   getStudentEvaluationLinkAction,
   sendEvaluationViaWahaAction,
 } from '@/app/(protected)/analisis/actions';
+import { maskStudentName } from './privacyUtils';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface ShareEvaluationModalProps {
   isOpen: boolean;
   onClose: () => void;
   student: PerformerStudentItem | null;
   isPrivacyMode: boolean;
+  targetMonth?: number;
+  targetYear?: number;
 }
 
 export default function ShareEvaluationModal({
@@ -32,6 +37,8 @@ export default function ShareEvaluationModal({
   onClose,
   student,
   isPrivacyMode,
+  targetMonth,
+  targetYear,
 }: ShareEvaluationModalProps) {
   const [loading, setLoading] = useState(false);
   const [evaluationUrl, setEvaluationUrl] = useState('');
@@ -39,6 +46,8 @@ export default function ShareEvaluationModal({
   const [parentPhone, setParentPhone] = useState<string | null>(null);
   const [isCopied, setIsCopied] = useState(false);
   const [wahaSending, setWahaSending] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
   const [wahaStatus, setWahaStatus] = useState<{
     sent: boolean;
     success?: boolean;
@@ -46,21 +55,32 @@ export default function ShareEvaluationModal({
   } | null>(null);
 
   useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const isDialogActive = Boolean(isOpen && student);
+  useBodyModalLock(isDialogActive);
+  useFocusTrap(isDialogActive, modalRef, onClose);
+
+  useEffect(() => {
     if (isOpen && student) {
       setLoading(true);
       setWahaStatus(null);
       setIsCopied(false);
 
-      getStudentEvaluationLinkAction(student.studentId)
+      getStudentEvaluationLinkAction(student.studentId, targetMonth, targetYear)
         .then((res) => {
-          if (res.success && res.url) {
+          if (res.success && 'url' in res && res.url) {
             setEvaluationUrl(res.url);
             setMessageText(res.messageText || '');
             setParentPhone(res.parentPhone || student.parentPhone || null);
+          } else if (!res.success && 'error' in res && res.error) {
+            setWahaStatus({ sent: true, success: false, error: res.error });
           }
         })
         .catch((err) => {
           console.error('Error fetching evaluation link:', err);
+          setWahaStatus({ sent: true, success: false, error: err?.message || 'Gagal membuat tautan.' });
         })
         .finally(() => {
           setLoading(false);
@@ -70,13 +90,11 @@ export default function ShareEvaluationModal({
       setMessageText('');
       setWahaStatus(null);
     }
-  }, [isOpen, student]);
+  }, [isOpen, student, targetMonth, targetYear]);
 
-  if (!isOpen || !student) return null;
+  if (!isOpen || !student || !mounted) return null;
 
-  const displayName = isPrivacyMode
-    ? student.fullName.replace(/(?<=.).(?=.)/g, '*')
-    : student.fullName;
+  const displayName = maskStudentName(student.fullName, isPrivacyMode);
 
   const handleCopy = async () => {
     if (!messageText) return;
@@ -101,7 +119,7 @@ export default function ShareEvaluationModal({
     setWahaStatus(null);
 
     try {
-      const res = await sendEvaluationViaWahaAction(student.studentId);
+      const res = await sendEvaluationViaWahaAction(student.studentId, targetMonth, targetYear);
       if (res.success) {
         setWahaStatus({ sent: true, success: true });
       } else {
@@ -118,14 +136,20 @@ export default function ShareEvaluationModal({
     }
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-fade-in font-sans"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-fade-in font-sans"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95">
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="share-eval-modal-title"
+        className="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95"
+      >
         {/* Header Modal */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -133,7 +157,7 @@ export default function ShareEvaluationModal({
               <MessageCircle className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+              <h3 id="share-eval-modal-title" className="text-sm sm:text-base font-bold text-slate-900">
                 Kirim Lembar Evaluasi via WhatsApp
               </h3>
               <p className="text-xs text-slate-500">
@@ -145,6 +169,7 @@ export default function ShareEvaluationModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Tutup modal bagikan evaluasi"
             className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center text-sm cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
@@ -265,6 +290,7 @@ export default function ShareEvaluationModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

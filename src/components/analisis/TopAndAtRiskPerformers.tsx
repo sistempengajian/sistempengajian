@@ -12,16 +12,22 @@ import {
   MessageCircle,
 } from 'lucide-react';
 import Link from 'next/link';
+import { maskStudentName } from './privacyUtils';
+import type { AnalyticsPeriod } from '@/app/(protected)/analisis/types';
 
 interface TopAndAtRiskPerformersProps {
   topPerformers: PerformerStudentItem[];
   atRiskStudents: PerformerStudentItem[];
+  isPrivacyMode?: boolean;
+  period?: AnalyticsPeriod;
   onSelectStudent?: (studentId: string) => void;
 }
 
 export const TopAndAtRiskPerformers: React.FC<TopAndAtRiskPerformersProps> = ({
   topPerformers,
   atRiskStudents,
+  isPrivacyMode = false,
+  period = 'THIS_MONTH',
 }) => {
   const [activeTab, setActiveTab] = useState<'top' | 'atRisk'>('top');
 
@@ -111,7 +117,7 @@ export const TopAndAtRiskPerformers: React.FC<TopAndAtRiskPerformersProps> = ({
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-slate-900 text-sm">
-                        {student.fullName}
+                        {maskStudentName(student.fullName, isPrivacyMode)}
                       </span>
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 border border-slate-200">
                         {student.className || student.organizationName || 'Santri'}
@@ -161,7 +167,7 @@ export const TopAndAtRiskPerformers: React.FC<TopAndAtRiskPerformersProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {student.parentPhone && (
+                    {!isPrivacyMode && student.parentPhone && (
                       <button
                         type="button"
                         onClick={() => handleWhatsAppContact(student)}
@@ -174,7 +180,7 @@ export const TopAndAtRiskPerformers: React.FC<TopAndAtRiskPerformersProps> = ({
                     )}
 
                     <Link
-                      href={`/laporan?studentId=${student.studentId}`}
+                      href={`/laporan?studentId=${student.studentId}&period=${period}`}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold shadow-2xs transition cursor-pointer"
                       title="Buka Rapor Santri"
                     >
