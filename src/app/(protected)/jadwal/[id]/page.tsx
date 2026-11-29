@@ -1,10 +1,15 @@
 import React from 'react';
+import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
+import { ArrowLeft, ShieldCheck } from 'lucide-react';
 import { createClient } from '@/lib/supabase/server';
 import prisma from '@/lib/prisma';
+import PageContainer from '@/components/ui/PageContainer';
 import ScheduleDetailView, {
   ScheduleProgressData,
   ClassProgressBreakdown,
+  FilteredTargetClassItem,
+  ScheduleRolePermissions,
   ScheduleMaterialProgress,
   ScheduleChecklistItemProgress,
   StudentPersonalData,
@@ -14,6 +19,20 @@ import ScheduleDetailView, {
 import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import { UserRole } from '@prisma/client';
 import { getEffectiveAuthUser } from '@/lib/auth';
+import {
+  buildGlobalRoleItems,
+  getScopedRoleCodesForTab,
+} from '@/lib/role-context';
+import {
+  getCachedUserRoleSignals,
+  resolveGlobalActiveRole,
+} from '@/lib/role-context-server';
+import {
+  generateStudentAbsenceRequestToken,
+  generateTeacherLessonPlanToken,
+} from '@/lib/studentAbsenceToken';
+import { generateSubstituteRequestToken } from '@/lib/badalToken';
+import { fetchJadwalFormData } from '../lib/jadwal-form-data';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,10 +61,15 @@ export async function generateMetadata({
 
 export default async function ScheduleDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams?: Promise<{ role?: string; view?: string }>;
 }) {
-  const resolvedParams = await params;
+  const [resolvedParams, resolvedSearch] = await Promise.all([
+    params,
+    searchParams || Promise.resolve({} as { role?: string; view?: string }),
+  ]);
 
   const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
@@ -57,7 +81,30 @@ export default async function ScheduleDetailPage({
     redirect('/login');
   }
 
-  const roleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
+  const allRoleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
+  const roleSignals = await getCachedUserRoleSignals(userProfile.id);
+  const { items: availableRoles } = buildGlobalRoleItems({
+    roleCodes: allRoleCodes,
+    hasChildren: roleSignals.hasChildren,
+    hasHomeroomClasses: roleSignals.hasHomeroomClasses,
+    hasScheduleAssignments: roleSignals.hasScheduleAssignments,
+    generationId: userProfile.generationId,
+    generationName: userProfile.generation?.name,
+    organizationId: userProfile.organizationId,
+  });
+
+  const availableRoleIds = availableRoles.map((r) => r.id);
+  const { activeRole } = await resolveGlobalActiveRole({
+    searchParamRole: resolvedSearch?.role || resolvedSearch?.view,
+    availableRoleIds,
+  });
+
+  const roleCodes = (
+    availableRoleIds.length > 0
+      ? getScopedRoleCodesForTab(activeRole, allRoleCodes)
+      : allRoleCodes
+  ) as UserRole[];
+
   const isPjDaerah = roleCodes.includes('PJ_DAERAH') || roleCodes.includes('ADMIN_MASTER');
   const isPjDesa = roleCodes.includes('PJ_DESA');
   const isPjKelompok = roleCodes.includes('PJ_KELOMPOK');
@@ -80,8 +127,6 @@ export default async function ScheduleDetailPage({
               id: true,
               fullName: true,
               avatarUrl: true,
-              email: true,
-              phoneNumber: true,
             },
           },
         },
@@ -187,30 +232,269 @@ export default async function ScheduleDetailPage({
     notFound();
   }
 
-  // Cek hak akses granular
+  // Validasi akses halaman detail jadwal berdasarkan seluruh peran resmi user & scope wilayah
   const isAssignedTeacher = schedule.teachers.some((t) => t.teacherId === effectiveUserId);
   const isHomeroomTeacher =
     schedule.class?.homeroomTeacherId === effectiveUserId ||
     schedule.targetClasses.some((tc) => tc.class?.homeroomTeacherId === effectiveUserId);
   const isOwnerOfProposal = schedule.requestedByUserId === effectiveUserId;
   const isPendingProposal = schedule.approvalStatus === 'PENDING';
+  const isRejectedProposal = schedule.approvalStatus === 'REJECTED';
+  const isApprovedOrDefault = !schedule.approvalStatus || schedule.approvalStatus === 'APPROVED';
 
-  const canManage = isManager;
-  const canDelegateBadal = isManager || isAssignedTeacher || isHomeroomTeacher;
-  const canEdit = isManager || (isOwnerOfProposal && isPendingProposal);
-  const canDelete = isManager || (isOwnerOfProposal && isPendingProposal);
-  const canApprove = isManager && isPendingProposal;
+  const MANAGER_ROLE_CODES: UserRole[] = [
+    'ADMIN_MASTER',
+    'PJ_DAERAH',
+    'PJ_DESA',
+    'PJ_KELOMPOK',
+  ];
+  const isAllManager = allRoleCodes.some((r) => MANAGER_ROLE_CODES.includes(r));
+  const allScopedManageOrgIds = isAllManager
+    ? await getScopedOrganizationIds(allRoleCodes, userProfile.organizationId || null)
+    : null;
+  const isInManagerOrgScope =
+    isAllManager &&
+    (allScopedManageOrgIds === null || allScopedManageOrgIds.includes(schedule.organizationId));
 
-  const isStaffOrTeacher = isManager || isAssignedTeacher || isHomeroomTeacher;
+  const scheduleGenIdSet = new Set<string>();
+  schedule.targetGenerations?.forEach((tg) => scheduleGenIdSet.add(tg.generationId));
+  if (schedule.class?.generationId) scheduleGenIdSet.add(schedule.class.generationId);
+  schedule.targetClasses?.forEach((tc) => {
+    if (tc.class?.generationId) scheduleGenIdSet.add(tc.class.generationId);
+  });
+
+  const scheduleClassList = [
+    ...(schedule.targetClasses || []).map((tc) => tc.class).filter(Boolean),
+    ...(schedule.targetClasses.length === 0 && schedule.class ? [schedule.class] : []),
+  ];
+
+  const doesParticipantMatchSchedule = (
+    personOrgId?: string | null,
+    personParentOrgId?: string | null,
+    personGrandParentOrgId?: string | null,
+    personGenId?: string | null
+  ): boolean => {
+    const personOrgSet = new Set(
+      [personOrgId, personParentOrgId, personGrandParentOrgId].filter(Boolean) as string[]
+    );
+    if (personOrgSet.size === 0) return false;
+
+    if (schedule.targetScope === 'KELAS' || scheduleClassList.length > 0) {
+      return scheduleClassList.some(
+        (cls) =>
+          personOrgSet.has(cls.organizationId) &&
+          (!cls.generationId || cls.generationId === personGenId)
+      );
+    }
+
+    if (schedule.targetScope === 'GENERASI' && scheduleGenIdSet.size > 0) {
+      return (
+        personOrgSet.has(schedule.organizationId) &&
+        Boolean(personGenId && scheduleGenIdSet.has(personGenId))
+      );
+    }
+
+    return personOrgSet.has(schedule.organizationId);
+  };
+
+  const userOrgAncestors = [
+    userProfile.organizationId,
+    userProfile.organization?.parentId,
+    userProfile.organization?.parent?.parentId,
+  ].filter(Boolean) as string[];
+
+  const isTeacherViewer =
+    isApprovedOrDefault
+      ? isAssignedTeacher || isHomeroomTeacher || isOwnerOfProposal
+      : isOwnerOfProposal;
+
+  const isParentViewer =
+    isApprovedOrDefault &&
+    (allRoleCodes.includes('ORANG_TUA') || (userProfile.children?.length ?? 0) > 0) &&
+    (userProfile.children || []).some(
+      (rel) =>
+        rel.student &&
+        doesParticipantMatchSchedule(
+          rel.student.organizationId,
+          rel.student.organization?.parentId,
+          rel.student.organization?.parent?.parentId,
+          rel.student.generationId
+        )
+    );
+
+  const isAllSantriRole =
+    allRoleCodes.includes('SANTRI') ||
+    (Boolean(userProfile.generationId) &&
+      Boolean(userProfile.organizationId) &&
+      !isAllManager &&
+      !allRoleCodes.some((r) => ['PENGAJAR', 'WALI_KELAS'].includes(r)));
+
+  const isStudentViewer =
+    isApprovedOrDefault &&
+    isAllSantriRole &&
+    doesParticipantMatchSchedule(
+      userProfile.organizationId,
+      userProfile.organization?.parentId,
+      userProfile.organization?.parent?.parentId,
+      userProfile.generationId
+    );
+
+  const isManagerParentOrgEventViewer =
+    isApprovedOrDefault &&
+    isAllManager &&
+    schedule.tierLevel !== 'KELOMPOK' &&
+    userOrgAncestors.includes(schedule.organizationId);
+
+  const canViewSchedule =
+    isInManagerOrgScope ||
+    ((isPendingProposal || isRejectedProposal) ? isOwnerOfProposal : false) ||
+    isTeacherViewer ||
+    isParentViewer ||
+    isStudentViewer ||
+    isManagerParentOrgEventViewer;
+
+  if (!canViewSchedule) {
+    return (
+      <PageContainer variant="medium" className="py-8">
+        <div className="bg-white/90 backdrop-blur-md p-6 sm:p-8 rounded-3xl border border-slate-200/80 shadow-xs text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-700 flex items-center justify-center mx-auto border border-rose-200/70">
+            <ShieldCheck className="w-6 h-6" />
+          </div>
+          <h1 className="text-base sm:text-lg font-bold text-slate-900">Akses Jadwal Ditolak</h1>
+          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+            Anda tidak memiliki wewenang untuk membuka rincian sesi pengajian ini karena berada di luar wilayah binaan atau kepesertaan Anda.
+          </p>
+          <div className="pt-1">
+            <Link
+              href="/jadwal"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Kembali ke Daftar Jadwal</span>
+            </Link>
+          </div>
+        </div>
+      </PageContainer>
+    );
+  }
+
+  // Cek hak akses granular terikat dengan tab peran aktif di FloatingRoleSwitcher & scope organisasi
+  const isManageTab = activeRole === 'manage';
+  const isTeacherTab = activeRole === 'teacher';
+  const isParentTab = activeRole === 'parent';
+  const isStudentTab = activeRole === 'student';
+
+  const isTeacherAssignedOrHomeroom = isAssignedTeacher || isHomeroomTeacher;
+  const isTeacherWaliKelas =
+    isHomeroomTeacher || (isAssignedTeacher && allRoleCodes.includes('WALI_KELAS'));
+  const isTeacherPendingOwner = isOwnerOfProposal && isPendingProposal;
+
+  const canManage = isManageTab && isManager && isInManagerOrgScope;
+  const canDelegateBadal =
+    canManage || (isTeacherTab && isTeacherWaliKelas);
+  const canEdit =
+    canManage || (isTeacherTab && isTeacherPendingOwner);
+  const canDelete =
+    canManage || (isTeacherTab && isTeacherPendingOwner);
+  const canApprove = canManage && isPendingProposal;
+
   const isSantri = roleCodes.includes('SANTRI');
   const isOrangTua = roleCodes.includes('ORANG_TUA');
-  const isPersonalView = !isStaffOrTeacher && (isSantri || isOrangTua);
+  const isPersonalView =
+    isStudentTab ||
+    isParentTab ||
+    (!canManage && !isTeacherTab && (isSantri || isOrangTua));
 
   let userRoleCategory: 'SANTRI' | 'ORANG_TUA' | 'TEACHER' | 'PJ' = 'TEACHER';
   if (isPersonalView) {
-    userRoleCategory = isSantri ? 'SANTRI' : 'ORANG_TUA';
-  } else if (isManager) {
+    userRoleCategory = isParentTab || (!isStudentTab && isOrangTua && !isSantri) ? 'ORANG_TUA' : 'SANTRI';
+  } else if (canManage) {
     userRoleCategory = 'PJ';
+  }
+
+  const isCancelledSchedule = schedule.status === 'CANCELLED';
+  const isScheduleCompleted =
+    schedule.status === 'COMPLETED' || isCancelledSchedule;
+
+  const rolePermissions: ScheduleRolePermissions = {
+    manage: {
+      canManage: isInManagerOrgScope,
+      canApprove: isInManagerOrgScope && isPendingProposal,
+      canEdit: isInManagerOrgScope,
+      canDelete: isInManagerOrgScope,
+      canDelegateBadal: isInManagerOrgScope,
+      canRequestBadal: isInManagerOrgScope && !isScheduleCompleted,
+      canBroadcast: isInManagerOrgScope && !isScheduleCompleted,
+      canOpenPresensi: isInManagerOrgScope,
+    },
+    teacher: {
+      canEdit: isTeacherPendingOwner,
+      canDelete: isTeacherPendingOwner,
+      // Pengajar biasa hanya boleh mengajukan badal (/badal/ajukan); delegasi langsung khusus Wali Kelas / PJ
+      canDelegateBadal: isTeacherWaliKelas,
+      canRequestBadal: !isScheduleCompleted && isTeacherAssignedOrHomeroom,
+      canBroadcast:
+        !isScheduleCompleted && isApprovedOrDefault && isTeacherAssignedOrHomeroom,
+      canOpenPresensi: isTeacherAssignedOrHomeroom,
+      canOpenLessonPlan:
+        isApprovedOrDefault && !isCancelledSchedule && isTeacherAssignedOrHomeroom,
+      isAssignedOrHomeroom: isTeacherAssignedOrHomeroom,
+    },
+    parent: {
+      canSubmitAbsence: !isScheduleCompleted && isParentViewer,
+      canOpenPresensi: isParentViewer,
+      isParticipant: isParentViewer,
+    },
+    student: {
+      canSubmitAbsence: !isScheduleCompleted && isStudentViewer,
+      canOpenPresensi: isStudentViewer,
+      isParticipant: isStudentViewer,
+    },
+  };
+
+  let studentAbsenceUrl: string | undefined;
+  let badalRequestUrl: string | undefined;
+  let teacherLessonPlanUrl: string | undefined;
+
+  const canPotentiallyRequestStudentAbsence =
+    availableRoleIds.includes('student') && isStudentViewer;
+  const canPotentiallyRequestBadal = isInManagerOrgScope || isTeacherAssignedOrHomeroom;
+  const canPotentiallyOpenLessonPlan =
+    isApprovedOrDefault && !isCancelledSchedule && isTeacherAssignedOrHomeroom;
+
+  if (canPotentiallyOpenLessonPlan) {
+    try {
+      const lessonPlanToken = generateTeacherLessonPlanToken(schedule.id, effectiveUserId, 72);
+      teacherLessonPlanUrl = `/pengajar/sesi/${lessonPlanToken}`;
+    } catch (err) {
+      console.error('Failed to generate teacher lesson plan magic token:', err);
+    }
+  }
+
+  if (!isScheduleCompleted) {
+    if (canPotentiallyRequestStudentAbsence) {
+      try {
+        const absenceToken = generateStudentAbsenceRequestToken(
+          schedule.id,
+          userProfile.id,
+          userProfile.id,
+          'STUDENT',
+          72
+        );
+        studentAbsenceUrl = `/izin/ajukan/${absenceToken}`;
+      } catch (err) {
+        console.error('Failed to generate student absence magic token:', err);
+      }
+    }
+
+    if (canPotentiallyRequestBadal) {
+      try {
+        const badalToken = generateSubstituteRequestToken(schedule.id, effectiveUserId, 72);
+        badalRequestUrl = `/badal/ajukan/${badalToken}`;
+      } catch (err) {
+        console.error('Failed to generate badal request magic token:', err);
+      }
+    }
   }
 
   // Jika ada requestedByUserId, cari info pemohon
@@ -226,104 +510,27 @@ export default async function ScheduleDetailPage({
     });
   }
 
-  // 3. Ambil data pendukung untuk modal edit jika pengguna berhak mengedit
-  const needFormData = canManage || canEdit;
-  const [teachers, classes, materials, generations, scopedOrganizations] = await Promise.all([
-    needFormData
-      ? prisma.user.findMany({
-          where: {
-            status: 'ACTIVE',
-            roles: {
-              some: {
-                role: {
-                  in: [
-                    'PENGAJAR',
-                    'WALI_KELAS',
-                    'PJ_KELOMPOK',
-                    'PJ_DESA',
-                    'PJ_DAERAH',
-                    'ADMIN_MASTER',
-                  ],
-                },
-              },
-            },
-          },
-          select: {
-            id: true,
-            fullName: true,
-          },
-          orderBy: { fullName: 'asc' },
-        })
-      : Promise.resolve([]),
-    needFormData
-      ? prisma.class.findMany({
-          select: {
-            id: true,
-            name: true,
-            tierLevel: true,
-            organizationId: true,
-            generation: {
-              select: {
-                name: true,
-              },
-            },
-          },
-          orderBy: { name: 'asc' },
-        })
-      : Promise.resolve([]),
-    needFormData
-      ? prisma.material.findMany({
-          where: { isActive: true },
-          select: {
-            id: true,
-            title: true,
-            targetGeneration: {
-              select: {
-                id: true,
-                name: true,
-              },
-            },
-          },
-          orderBy: { title: 'asc' },
-        })
-      : Promise.resolve([]),
-    needFormData
-      ? prisma.generation.findMany({
-          select: {
-            id: true,
-            name: true,
-            code: true,
-            color: true,
-          },
-          orderBy: { minAge: 'asc' },
-        })
-      : Promise.resolve([]),
-    needFormData
-      ? (async () => {
-          const sOrgIds = await getScopedOrganizationIds(
-            roleCodes,
-            userProfile?.organizationId || null
-          );
-          return prisma.organization.findMany({
-            where: sOrgIds !== null ? { id: { in: sOrgIds } } : {},
-            select: {
-              id: true,
-              name: true,
-              type: true,
-              parentId: true,
-            },
-            orderBy: [{ type: 'asc' }, { name: 'asc' }],
-          });
-        })()
-      : Promise.resolve([]),
-  ]);
+  // 3. Ambil data pendukung untuk modal edit/badal (tidak dimuat pada mode personal Santri/Ortu)
+  const needFormData = !isPersonalView && (isInManagerOrgScope || isTeacherPendingOwner);
+  const needTeachersOnly = !isPersonalView && !needFormData && isTeacherWaliKelas;
+  const { teachers, classes, materials, generations, scopedOrganizations } =
+    await fetchJadwalFormData({
+      needFormData,
+      needTeachersOnly,
+      roleCodes,
+      userOrgId: userProfile.organizationId || null,
+      userId: effectiveUserId,
+      fallbackScheduleOrgId: schedule.organizationId,
+    });
 
-  // 4. Hitung capaian & progres kurikulum materi
+  // 4. Hitung peserta santri per kelas lalu saring kelas kosong pada sesi gabungan
   const rawTargetClasses: Array<{
     id: string;
     name: string;
+    tierLevel: string;
     organizationId: string;
     generationId: string;
+    generationName: string | null;
   }> = [];
 
   if (schedule.targetClasses && schedule.targetClasses.length > 0) {
@@ -332,8 +539,10 @@ export default async function ScheduleDetailPage({
         rawTargetClasses.push({
           id: tc.class.id,
           name: tc.class.name,
+          tierLevel: tc.class.tierLevel,
           organizationId: tc.class.organizationId,
           generationId: tc.class.generationId,
+          generationName: tc.class.generation?.name || null,
         });
       }
     });
@@ -341,100 +550,14 @@ export default async function ScheduleDetailPage({
     rawTargetClasses.push({
       id: schedule.class.id,
       name: schedule.class.name,
+      tierLevel: schedule.class.tierLevel,
       organizationId: schedule.class.organizationId,
       generationId: schedule.class.generationId,
+      generationName: schedule.class.generation?.name || null,
     });
   }
 
-  // Resolusi target materi kurikulum bulanan sesuai bulan kalender sesi pengajian ini (zona waktu WIB)
-  const sessionWibDate = new Date(schedule.startTime.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
-  const sessionYear = sessionWibDate.getFullYear();
-  const sessionMonth = sessionWibDate.getMonth() + 1;
-
-  const scheduleGenIds = new Set<string>();
-  if (schedule.targetGenerations && schedule.targetGenerations.length > 0) {
-    schedule.targetGenerations.forEach((tg) => scheduleGenIds.add(tg.generationId));
-  }
-  rawTargetClasses.forEach((cls) => {
-    if (cls.generationId) scheduleGenIds.add(cls.generationId);
-  });
-  if (schedule.class?.generationId) {
-    scheduleGenIds.add(schedule.class.generationId);
-  }
-
-  const monthlyTargets = await prisma.materialMonthlyTarget.findMany({
-    where: {
-      ...(scheduleGenIds.size > 0 ? { generationId: { in: Array.from(scheduleGenIds) } } : {}),
-      year: sessionYear,
-      month: sessionMonth,
-      isActive: true,
-      OR: [
-        { organizationId: null },
-        { tierLevel: 'DAERAH' },
-        ...(schedule.organizationId ? [{ organizationId: schedule.organizationId }] : []),
-      ],
-    },
-    include: {
-      material: {
-        include: {
-          targetGeneration: {
-            select: { id: true, name: true, code: true },
-          },
-          checklistItems: {
-            select: {
-              id: true,
-              itemTitle: true,
-              description: true,
-              completionTierLevel: true,
-              pointsWeight: true,
-              orderIndex: true,
-            },
-            orderBy: { orderIndex: 'asc' },
-          },
-        },
-      },
-    },
-    orderBy: { orderIndex: 'asc' },
-  });
-
-  const existingMaterialIds = new Set(
-    (schedule.scheduleMaterials || []).map((sm: any) => sm.material?.id).filter(Boolean)
-  );
-
-  const monthlyTargetItems = monthlyTargets
-    .filter((mt) => !existingMaterialIds.has(mt.material.id))
-    .map((mt, idx) => ({
-      id: `monthly-${mt.id}`,
-      slotIndex: (schedule.scheduleMaterials?.length || 0) + idx,
-      materialId: mt.materialId,
-      scheduleId: schedule.id,
-      isMonthlyTarget: true,
-      material: mt.material,
-    }));
-
-  const allScheduleMaterials = [
-    ...(schedule.scheduleMaterials || []).map((sm) => ({
-      ...sm,
-      isMonthlyTarget: false,
-    })),
-    ...monthlyTargetItems,
-  ];
-
-  const augmentedSchedule = {
-    ...schedule,
-    scheduleMaterials: allScheduleMaterials,
-  };
-
-  // Ambil materi kurikulum dari jadwal (termasuk materi target bulanan otomatis)
-  const scheduleMaterialsList = allScheduleMaterials
-    .map((sm) => sm.material)
-    .filter(Boolean);
-
-  const allChecklistItemIds = scheduleMaterialsList.flatMap(
-    (m) => m.checklistItems?.map((c: any) => c.id) || []
-  );
-
-  // Hitung seluruh santri sasaran jadwal (untuk ringkasan presensi & agregat materi)
+  // Hitung seluruh santri sasaran jadwal sebelum resolusi materi jenjang & presensi
   let allTargetStudentIds: string[] = [];
   const classStudentsMap = new Map<string, string[]>();
 
@@ -517,6 +640,120 @@ export default async function ScheduleDetailPage({
     }
   }
 
+  // Untuk jadwal gabungan kelas, saring kelas yang tidak memiliki peserta santri aktif
+  const isCombinedClassSchedule = rawTargetClasses.length > 1;
+  const activeTargetClasses = isCombinedClassSchedule
+    ? rawTargetClasses.filter((cls) => (classStudentsMap.get(cls.id)?.length || 0) > 0)
+    : rawTargetClasses;
+
+  const filteredTargetClasses: FilteredTargetClassItem[] = activeTargetClasses.map((cls) => ({
+    classId: cls.id,
+    className: cls.name,
+    tierLevel: cls.tierLevel,
+    generationId: cls.generationId,
+    generationName: cls.generationName,
+    totalStudents: (classStudentsMap.get(cls.id) || []).length,
+  }));
+
+  // Resolusi target materi kurikulum bulanan sesuai bulan kalender sesi pengajian ini (zona waktu WIB)
+  const sessionWibDate = new Date(schedule.startTime.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
+  const sessionYear = sessionWibDate.getFullYear();
+  const sessionMonth = sessionWibDate.getMonth() + 1;
+
+  const scheduleGenIds = new Set<string>();
+  if (isCombinedClassSchedule) {
+    activeTargetClasses.forEach((cls) => {
+      if (cls.generationId) scheduleGenIds.add(cls.generationId);
+    });
+  } else {
+    if (schedule.targetGenerations && schedule.targetGenerations.length > 0) {
+      schedule.targetGenerations.forEach((tg) => scheduleGenIds.add(tg.generationId));
+    }
+    activeTargetClasses.forEach((cls) => {
+      if (cls.generationId) scheduleGenIds.add(cls.generationId);
+    });
+    if (schedule.class?.generationId) {
+      scheduleGenIds.add(schedule.class.generationId);
+    }
+  }
+
+  const filteredExplicitMaterials = isCombinedClassSchedule
+    ? (schedule.scheduleMaterials || []).filter((sm: any) => {
+        const matGenId = sm.material?.targetGeneration?.id || sm.material?.targetGenerationId;
+        return Boolean(matGenId && scheduleGenIds.has(matGenId));
+      })
+    : schedule.scheduleMaterials || [];
+
+  const shouldFetchMonthlyTargets = !isCombinedClassSchedule || scheduleGenIds.size > 0;
+  const monthlyTargets = shouldFetchMonthlyTargets
+    ? await prisma.materialMonthlyTarget.findMany({
+        where: {
+          ...(scheduleGenIds.size > 0 ? { generationId: { in: Array.from(scheduleGenIds) } } : {}),
+          year: sessionYear,
+          month: sessionMonth,
+          isActive: true,
+          OR: [
+            { organizationId: null },
+            { tierLevel: 'DAERAH' },
+            ...(schedule.organizationId ? [{ organizationId: schedule.organizationId }] : []),
+          ],
+        },
+        include: {
+          material: {
+            include: {
+              targetGeneration: {
+                select: { id: true, name: true, code: true },
+              },
+              checklistItems: {
+                select: {
+                  id: true,
+                  itemTitle: true,
+                  description: true,
+                  completionTierLevel: true,
+                  pointsWeight: true,
+                  orderIndex: true,
+                },
+                orderBy: { orderIndex: 'asc' },
+              },
+            },
+          },
+        },
+        orderBy: { orderIndex: 'asc' },
+      })
+    : [];
+
+  const existingMaterialIds = new Set(
+    filteredExplicitMaterials.map((sm: any) => sm.material?.id).filter(Boolean)
+  );
+
+  const monthlyTargetItems = monthlyTargets
+    .filter((mt) => !existingMaterialIds.has(mt.material.id))
+    .map((mt, idx) => ({
+      id: `monthly-${mt.id}`,
+      slotIndex: filteredExplicitMaterials.length + idx,
+      materialId: mt.materialId,
+      scheduleId: schedule.id,
+      isMonthlyTarget: true,
+      material: mt.material,
+    }));
+
+  const displayScheduleMaterials = [
+    ...filteredExplicitMaterials.map((sm) => ({
+      ...sm,
+      isMonthlyTarget: false,
+    })),
+    ...monthlyTargetItems,
+  ];
+
+  // Ambil materi kurikulum tersaring dari jadwal (termasuk materi target bulanan aktif)
+  const scheduleMaterialsList = displayScheduleMaterials
+    .map((sm) => sm.material)
+    .filter(Boolean);
+
+  const allChecklistItemIds = scheduleMaterialsList.flatMap(
+    (m) => m.checklistItems?.map((c: any) => c.id) || []
+  );
+
   let progressData: ScheduleProgressData;
 
   if (isPersonalView) {
@@ -525,41 +762,60 @@ export default async function ScheduleDetailPage({
       id: string;
       fullName: string;
       avatarUrl?: string | null;
+      generationId?: string | null;
+      generationName?: string | null;
+      absenceRequestUrl?: string;
     }> = [];
 
-    if (isSantri) {
+    if (isStudentTab || (!isParentTab && isSantri)) {
       personalStudents.push({
         id: userProfile.id,
         fullName: userProfile.fullName,
         avatarUrl: userProfile.avatarUrl,
+        generationId: userProfile.generationId || null,
+        generationName: userProfile.generation?.name || null,
+        absenceRequestUrl: studentAbsenceUrl,
       });
     }
 
-    if (isOrangTua && userProfile.children && userProfile.children.length > 0) {
+    if ((isParentTab || isOrangTua) && userProfile.children && userProfile.children.length > 0) {
       const childStudents = userProfile.children
         .map((c) => c.student)
         .filter(Boolean);
 
-      let relevantChildren = childStudents;
-      if (rawTargetClasses.length > 0) {
-        const matched = childStudents.filter((cs) =>
-          rawTargetClasses.some(
-            (tc) => tc.organizationId === cs.organizationId && tc.generationId === cs.generationId
-          )
-        );
-        if (matched.length > 0) relevantChildren = matched;
-      } else if (schedule.targetScope === 'GENERASI' && schedule.targetGenerations?.length > 0) {
-        const genIds = new Set(schedule.targetGenerations.map((tg: any) => tg.generation.id));
-        const matched = childStudents.filter((cs) => cs.generationId && genIds.has(cs.generationId));
-        if (matched.length > 0) relevantChildren = matched;
-      }
+      const matchingChildren = childStudents.filter((cs) =>
+        doesParticipantMatchSchedule(
+          cs.organizationId,
+          cs.organization?.parentId,
+          cs.organization?.parent?.parentId,
+          cs.generationId
+        )
+      );
 
-      for (const cs of relevantChildren) {
+      for (const cs of matchingChildren) {
         if (!personalStudents.some((p) => p.id === cs.id)) {
+          let childAbsenceUrl: string | undefined;
+          if (!isScheduleCompleted && isParentViewer) {
+            try {
+              const childToken = generateStudentAbsenceRequestToken(
+                schedule.id,
+                cs.id,
+                userProfile.id,
+                'PARENT',
+                72
+              );
+              childAbsenceUrl = `/izin/ajukan/${childToken}`;
+            } catch {
+              // Abaikan jika gagal membentuk token tambahan anak
+            }
+          }
           personalStudents.push({
             id: cs.id,
             fullName: cs.fullName,
             avatarUrl: cs.avatarUrl,
+            generationId: cs.generationId || null,
+            generationName: cs.generation?.name || null,
+            absenceRequestUrl: childAbsenceUrl,
           });
         }
       }
@@ -570,6 +826,9 @@ export default async function ScheduleDetailPage({
         id: userProfile.id,
         fullName: userProfile.fullName,
         avatarUrl: userProfile.avatarUrl,
+        generationId: userProfile.generationId || null,
+        generationName: userProfile.generation?.name || null,
+        absenceRequestUrl: studentAbsenceUrl,
       });
     }
 
@@ -657,6 +916,9 @@ export default async function ScheduleDetailPage({
         studentId: st.id,
         studentName: st.fullName,
         avatarUrl: st.avatarUrl,
+        generationId: st.generationId || null,
+        generationName: st.generationName || null,
+        absenceRequestUrl: st.absenceRequestUrl,
         materialsProgress,
       };
     });
@@ -808,11 +1070,12 @@ export default async function ScheduleDetailPage({
 
     const combinedProgress = computeMaterialsProgress(allTargetStudentIds);
 
-    const classesBreakdown: ClassProgressBreakdown[] = rawTargetClasses.map((cls) => {
+    const classesBreakdown: ClassProgressBreakdown[] = activeTargetClasses.map((cls) => {
       const classStudentIds = classStudentsMap.get(cls.id) || [];
       return {
         classId: cls.id,
         className: cls.name,
+        generationId: cls.generationId,
         totalStudents: classStudentIds.length,
         materialsProgress: computeMaterialsProgress(classStudentIds),
       };
@@ -825,10 +1088,10 @@ export default async function ScheduleDetailPage({
       combined: {
         totalStudents: allTargetStudentIds.length,
         scopeLabel:
-          rawTargetClasses.length > 1
+          activeTargetClasses.length > 1
             ? `Seluruh Peserta Gabungan (${allTargetStudentIds.length} Santri)`
-            : rawTargetClasses.length === 1
-              ? rawTargetClasses[0].name
+            : activeTargetClasses.length === 1
+              ? activeTargetClasses[0].name
               : 'Seluruh Santri',
         materialsProgress: combinedProgress,
       },
@@ -839,7 +1102,15 @@ export default async function ScheduleDetailPage({
 
   return (
     <ScheduleDetailView
-      schedule={augmentedSchedule as any}
+      schedule={schedule as any}
+      displayMaterials={displayScheduleMaterials}
+      filteredTargetClasses={filteredTargetClasses}
+      studentAbsenceUrl={studentAbsenceUrl}
+      badalRequestUrl={badalRequestUrl}
+      teacherLessonPlanUrl={teacherLessonPlanUrl}
+      studentGenerationId={userProfile.generationId || null}
+      studentGenerationName={userProfile.generation?.name || null}
+      rolePermissions={rolePermissions}
       canManage={canManage}
       canDelegateBadal={canDelegateBadal}
       canEdit={canEdit}
@@ -855,6 +1126,8 @@ export default async function ScheduleDetailPage({
       currentUserOrgId={userProfile.organizationId}
       userTierLevel={userTierLevel}
       roleCodes={roleCodes}
+      allRoleCodes={allRoleCodes}
+      initialActiveRole={activeRole}
       progressData={progressData}
     />
   );

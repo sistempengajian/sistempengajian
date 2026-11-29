@@ -10,6 +10,15 @@ import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import { getEffectiveAuthUser } from '@/lib/auth';
 import { formatZodError } from '@/lib/security-utils';
 import {
+  formatWibTimeInput,
+  formatWibConflictWindow,
+  formatWibDateInput,
+  parseWibDateTimeToUtcIso,
+  expandManualRecurrenceDatesWib,
+  formatRecurringRuleString,
+  type MonthlyWeekOrdinal,
+} from '@/lib/schedule-wib';
+import {
   notifyScheduleChangeIfHariH,
   broadcastScheduleReminder,
   checkScheduleChangeNotificationEligibility,
@@ -29,8 +38,21 @@ const confirmNotificationSchema = z.object({
   changeDescription: z.string().min(1, 'Deskripsi perubahan wajib diisi.'),
 });
 
+const monthlyOrdinalSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal('LAST'),
+]);
+
+const repeatModeSchema = z.enum(['NONE', 'WEEKLY', 'MONTHLY']);
+
+const MAX_MANUAL_RECURRING_SESSIONS = 48;
+
 const createScheduleSchema = z.object({
   title: z.string({ required_error: 'Judul wajib diisi.' }).min(1, 'Judul wajib diisi.').max(150),
+  scheduleType: z.nativeEnum(ScheduleType).default(ScheduleType.REGULAR_ROUTINE),
   venuePlaceName: z.string({ required_error: 'Tempat wajib diisi.' }).min(1, 'Tempat wajib diisi.').max(150),
   venueType: z.string().default('MASJID'),
   startTime: z.string({ required_error: 'Waktu mulai wajib diisi.' }),
@@ -42,11 +64,16 @@ const createScheduleSchema = z.object({
   notes: z.string().max(1000).optional().nullable(),
   isRecurringWeekly: z.boolean().default(false),
   recurringWeeks: z.number().int().min(1).max(12).default(4),
+  repeatMode: repeatModeSchema.optional(),
+  repeatDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  monthlyWeeks: z.array(monthlyOrdinalSchema).max(5).optional(),
+  recurringMonths: z.number().int().min(1).max(12).default(6),
 });
 
 const updateScheduleSchema = z.object({
   scheduleId: z.string().uuid('ID jadwal tidak valid.'),
   title: z.string({ required_error: 'Judul wajib diisi.' }).min(1, 'Judul wajib diisi.').max(150),
+  scheduleType: z.nativeEnum(ScheduleType).default(ScheduleType.REGULAR_ROUTINE),
   venuePlaceName: z.string({ required_error: 'Tempat wajib diisi.' }).min(1, 'Tempat wajib diisi.').max(150),
   venueType: z.string().default('MASJID'),
   startTime: z.string({ required_error: 'Waktu mulai wajib diisi.' }),
@@ -57,6 +84,68 @@ const updateScheduleSchema = z.object({
   status: z.nativeEnum(ScheduleStatus).default(ScheduleStatus.SCHEDULED),
   notes: z.string().max(1000).optional().nullable(),
 });
+
+const checkConflictSchema = z.object({
+  excludeScheduleId: z.string().uuid().optional().nullable().or(z.literal('')),
+  organizationId: z.string().uuid().optional().nullable().or(z.literal('')),
+  startTime: z.string().min(1),
+  endTime: z.string().min(1),
+  primaryTeacherId: z.string().uuid().optional().nullable().or(z.literal('')),
+  selectedClassIds: z.array(z.string().uuid()).default([]),
+  venuePlaceName: z.string().optional().nullable(),
+  isRecurringWeekly: z.boolean().default(false),
+  recurringWeeks: z.number().int().min(1).max(12).default(1),
+  repeatMode: repeatModeSchema.optional(),
+  repeatDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  monthlyWeeks: z.array(monthlyOrdinalSchema).max(5).optional(),
+  recurringMonths: z.number().int().min(1).max(12).default(6),
+});
+
+function resolveManualRecurrenceInput(params: {
+  startDate: Date;
+  isRecurringWeekly?: boolean;
+  recurringWeeks?: number;
+  repeatMode?: 'NONE' | 'WEEKLY' | 'MONTHLY';
+  repeatDays?: number[];
+  monthlyWeeks?: MonthlyWeekOrdinal[];
+  recurringMonths?: number;
+}) {
+  const mode = params.repeatMode ?? (params.isRecurringWeekly ? 'WEEKLY' : 'NONE');
+  return {
+    repeatMode: mode,
+    startDateStr: formatWibDateInput(params.startDate),
+    repeatDays: params.repeatDays,
+    recurringWeeks: params.recurringWeeks,
+    monthlyWeeks: params.monthlyWeeks,
+    recurringMonths: params.recurringMonths,
+  };
+}
+
+function buildManualRecurrenceWindows(params: {
+  startDate: Date;
+  endDate: Date;
+  recurrence: ReturnType<typeof resolveManualRecurrenceInput>;
+}): Array<{ start: Date; end: Date }> {
+  const { startDate, endDate, recurrence } = params;
+  const startTimeWib = formatWibTimeInput(startDate);
+  const durationMs = endDate.getTime() - startDate.getTime();
+  const dates = expandManualRecurrenceDatesWib(recurrence, MAX_MANUAL_RECURRING_SESSIONS);
+
+  return dates.map((cal) => {
+    const s = new Date(parseWibDateTimeToUtcIso(cal.dateString, startTimeWib));
+    return {
+      start: s,
+      end: new Date(s.getTime() + durationMs),
+    };
+  });
+}
+
+export type ScheduleConflictItem = {
+  scheduleId: string;
+  title: string;
+  timeLabel: string;
+  reasons: string[];
+};
 
 function parseArrayField(formData: FormData, fieldName: string): string[] {
   const val = formData.get(fieldName) as string;
@@ -72,12 +161,334 @@ function parseArrayField(formData: FormData, fieldName: string): string[] {
   return Array.from(new Set(val.split(',').map((s) => s.trim()).filter(Boolean)));
 }
 
-export async function createSchedule(formData: FormData) {
+const MANAGER_ROLE_CODES: UserRole[] = [
+  'PJ_DAERAH',
+  'ADMIN_MASTER',
+  'PJ_DESA',
+  'PJ_KELOMPOK',
+];
+
+function hasManagerRole(roleCodes: UserRole[]): boolean {
+  return roleCodes.some((r) => MANAGER_ROLE_CODES.includes(r));
+}
+
+async function isScheduleOrgInScope(
+  roleCodes: UserRole[],
+  userOrgId: string | null | undefined,
+  scheduleOrgId: string
+): Promise<boolean> {
+  const scopedOrgIds = await getScopedOrganizationIds(roleCodes, userOrgId || null);
+  return scopedOrgIds === null || scopedOrgIds.includes(scheduleOrgId);
+}
+
+/**
+ * Validasi relasi target sasaran, guru pengampu, dan materi jadwal secara konsisten
+ * pada proses Create maupun Update, sekaligus membersihkan relasi residu lintas scope.
+ */
+async function validateAndNormalizeScheduleRelations({
+  isManager,
+  scheduleType,
+  targetScope,
+  targetOrganizationId,
+  scopedOrgIds,
+  primaryTeacherId,
+  substituteTeacherId,
+  selectedClassIds,
+  selectedGenerationIds,
+  selectedMaterialIds,
+}: {
+  isManager: boolean;
+  scheduleType: ScheduleType;
+  targetScope: RollingTargetScope;
+  targetOrganizationId: string;
+  scopedOrgIds: string[] | null;
+  primaryTeacherId: string;
+  substituteTeacherId?: string | null;
+  selectedClassIds: string[];
+  selectedGenerationIds: string[];
+  selectedMaterialIds: string[];
+}): Promise<
+  | { error: string }
+  | {
+      finalClassIds: string[];
+      finalGenerationIds: string[];
+      finalMaterialIds: string[];
+      resolvedScheduleType: ScheduleType;
+    }
+> {
+  if (!isManager && scheduleType === ScheduleType.EVENT_AKBAR) {
+    return {
+      error:
+        'Pengajuan jadwal oleh Pengajar hanya mendukung jenis Pengajian Rutin atau Private / Remedial.',
+    };
+  }
+
+  // Validasi keberadaan Ustadz utama & Badal (bila diisi)
+  const teacherIdsToVerify = substituteTeacherId
+    ? Array.from(new Set([primaryTeacherId, substituteTeacherId]))
+    : [primaryTeacherId];
+  const activeTeachersCount = await prisma.user.count({
+    where: { id: { in: teacherIdsToVerify }, status: 'ACTIVE' },
+  });
+  if (activeTeachersCount !== teacherIdsToVerify.length) {
+    return { error: 'Ustadz utama atau Ustadz Badal yang dipilih sudah tidak aktif / tidak ditemukan.' };
+  }
+
+  let finalClassIds: string[] = [];
+  let finalGenerationIds: string[] = [];
+
+  if (targetScope === RollingTargetScope.KELAS) {
+    if (selectedClassIds.length === 0) {
+      return { error: 'Pilih minimal satu kelas sasaran.' };
+    }
+
+    const [targetOrgTree, classes] = await Promise.all([
+      prisma.organization.findUnique({
+        where: { id: targetOrganizationId },
+        select: {
+          id: true,
+          children: {
+            select: {
+              id: true,
+              children: { select: { id: true } },
+            },
+          },
+        },
+      }),
+      prisma.class.findMany({
+        where: { id: { in: selectedClassIds } },
+        select: { id: true, organizationId: true },
+      }),
+    ]);
+
+    if (classes.length !== selectedClassIds.length) {
+      return { error: 'Sebagian kelas sasaran tidak ditemukan di sistem.' };
+    }
+
+    const allowedTargetOrgIds = new Set<string>([targetOrganizationId]);
+    if (targetOrgTree) {
+      for (const child of targetOrgTree.children) {
+        allowedTargetOrgIds.add(child.id);
+        for (const grandchild of child.children) {
+          allowedTargetOrgIds.add(grandchild.id);
+        }
+      }
+    }
+
+    const hasOutOfScopeClass = classes.some(
+      (c) =>
+        (scopedOrgIds !== null && !scopedOrgIds.includes(c.organizationId)) ||
+        !allowedTargetOrgIds.has(c.organizationId)
+    );
+    if (hasOutOfScopeClass) {
+      return {
+        error:
+          'Ada kelas sasaran yang tidak berada di bawah unit wilayah terpilih.',
+      };
+    }
+
+    finalClassIds = selectedClassIds;
+  } else if (targetScope === RollingTargetScope.GENERASI) {
+    if (selectedGenerationIds.length === 0) {
+      return { error: 'Pilih minimal satu jenjang santri sasaran.' };
+    }
+    const existingGenCount = await prisma.generation.count({
+      where: { id: { in: selectedGenerationIds } },
+    });
+    if (existingGenCount !== selectedGenerationIds.length) {
+      return { error: 'Sebagian jenjang santri yang dipilih tidak ditemukan.' };
+    }
+    finalGenerationIds = selectedGenerationIds;
+  }
+
+  if (selectedMaterialIds.length > 0) {
+    const validMaterialsCount = await prisma.material.count({
+      where: { id: { in: selectedMaterialIds } },
+    });
+    if (validMaterialsCount !== selectedMaterialIds.length) {
+      return { error: 'Sebagian materi yang dipilih tidak valid atau sudah dihapus.' };
+    }
+  }
+
+  return {
+    finalClassIds,
+    finalGenerationIds,
+    finalMaterialIds: selectedMaterialIds,
+    resolvedScheduleType: scheduleType,
+  };
+}
+
+/**
+ * Memeriksa potensi bentrok jadwal (Ustadz utama, kelas sasaran, dan lokasi tempat dalam organisasi yang sama).
+ * Bersifat informatif (non-blokir) agar pengguna tetap bisa mengonfirmasi bila sesi memang dijalankan paralel.
+ */
+export async function checkScheduleConflictsAction(input: z.input<typeof checkConflictSchema>): Promise<{
+  error?: string;
+  conflicts: ScheduleConflictItem[];
+}> {
   const { authUser: user, dbUser: userProfile } = await getEffectiveAuthUser();
+  if (!user || !userProfile) {
+    return { error: 'Sesi pengguna tidak valid.', conflicts: [] };
+  }
+
+  const parsed = checkConflictSchema.safeParse(input);
+  if (!parsed.success) {
+    return { conflicts: [] };
+  }
+
+  const {
+    excludeScheduleId,
+    organizationId,
+    startTime,
+    endTime,
+    primaryTeacherId,
+    selectedClassIds,
+    venuePlaceName,
+    isRecurringWeekly,
+    recurringWeeks,
+    repeatMode,
+    repeatDays,
+    monthlyWeeks,
+    recurringMonths,
+  } = parsed.data;
+
+  const startDate = new Date(startTime);
+  const endDate = new Date(endTime);
+  if (isNaN(startDate.getTime()) || isNaN(endDate.getTime()) || endDate <= startDate) {
+    return { conflicts: [] };
+  }
+
+  const recurrence = resolveManualRecurrenceInput({
+    startDate,
+    isRecurringWeekly,
+    recurringWeeks,
+    repeatMode,
+    repeatDays,
+    monthlyWeeks,
+    recurringMonths,
+  });
+  const windows = buildManualRecurrenceWindows({
+    startDate,
+    endDate,
+    recurrence,
+  });
+  if (windows.length === 0) {
+    return { conflicts: [] };
+  }
+
+  const dimensionFilters: any[] = [];
+  const cleanTeacherId = primaryTeacherId || null;
+  if (cleanTeacherId) {
+    dimensionFilters.push({
+      teachers: {
+        some: {
+          teacherId: cleanTeacherId,
+          isSubstitute: false,
+        },
+      },
+    });
+  }
+  if (selectedClassIds.length > 0) {
+    dimensionFilters.push({
+      OR: [
+        { classId: { in: selectedClassIds } },
+        { targetClasses: { some: { classId: { in: selectedClassIds } } } },
+      ],
+    });
+  }
+  const cleanVenue = venuePlaceName?.trim() || '';
+  const cleanOrgId = organizationId || userProfile.organizationId || null;
+  if (cleanVenue.length >= 3 && cleanOrgId) {
+    dimensionFilters.push({
+      organizationId: cleanOrgId,
+      venuePlaceName: { equals: cleanVenue, mode: 'insensitive' },
+    });
+  }
+
+  if (dimensionFilters.length === 0) {
+    return { conflicts: [] };
+  }
+
+  const candidates = await prisma.schedule.findMany({
+    where: {
+      ...(excludeScheduleId ? { id: { not: excludeScheduleId } } : {}),
+      status: { in: [ScheduleStatus.SCHEDULED, ScheduleStatus.ACTIVE] },
+      OR: [
+        { approvalStatus: null },
+        { approvalStatus: { not: ApprovalStatus.REJECTED } },
+      ],
+      AND: [
+        {
+          OR: windows.map((w) => ({
+            startTime: { lt: w.end },
+            endTime: { gt: w.start },
+          })),
+        },
+        { OR: dimensionFilters },
+      ],
+    },
+    take: 8,
+    orderBy: { startTime: 'asc' },
+    select: {
+      id: true,
+      title: true,
+      startTime: true,
+      endTime: true,
+      organizationId: true,
+      venuePlaceName: true,
+      classId: true,
+      teachers: {
+        select: { teacherId: true, isSubstitute: true },
+      },
+      targetClasses: {
+        select: { classId: true },
+      },
+    },
+  });
+
+  const conflicts: ScheduleConflictItem[] = candidates.map((row) => {
+    const reasons: string[] = [];
+    if (
+      cleanTeacherId &&
+      row.teachers.some((t) => t.teacherId === cleanTeacherId && !t.isSubstitute)
+    ) {
+      reasons.push('Ustadz pengampu bentrok');
+    }
+    const rowClassSet = new Set<string>([
+      ...(row.classId ? [row.classId] : []),
+      ...row.targetClasses.map((tc) => tc.classId),
+    ]);
+    if (selectedClassIds.some((cId) => rowClassSet.has(cId))) {
+      reasons.push('Kelas sasaran sama');
+    }
+    if (
+      cleanVenue.length >= 3 &&
+      cleanOrgId &&
+      row.organizationId === cleanOrgId &&
+      row.venuePlaceName.trim().toLowerCase() === cleanVenue.toLowerCase()
+    ) {
+      reasons.push('Lokasi sama');
+    }
+
+    return {
+      scheduleId: row.id,
+      title: row.title,
+      timeLabel: formatWibConflictWindow(row.startTime, row.endTime),
+      reasons: reasons.length > 0 ? reasons : ['Waktu beririsan'],
+    };
+  });
+
+  return { conflicts };
+}
+
+export async function createSchedule(formData: FormData) {
+  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
   if (!user || !userProfile) {
     return { error: 'Anda harus masuk untuk membuat jadwal.' };
   }
+
+  const actorUserId = effectiveUserId || userProfile.id;
 
   let selectedTeacherIds = parseArrayField(formData, 'selectedTeacherIds');
   let primaryTeacherId = (formData.get('primaryTeacherId') as string)?.trim();
@@ -90,6 +501,8 @@ export async function createSchedule(formData: FormData) {
 
   const rawInput = {
     title: (formData.get('title') as string)?.trim(),
+    scheduleType: ((formData.get('scheduleType') as string)?.trim() ||
+      ScheduleType.REGULAR_ROUTINE) as ScheduleType,
     venuePlaceName: (formData.get('venuePlaceName') as string)?.trim(),
     venueType: (formData.get('venueType') as string) || 'MASJID',
     startTime: formData.get('startTime') as string,
@@ -101,6 +514,28 @@ export async function createSchedule(formData: FormData) {
     notes: (formData.get('notes') as string)?.trim() || null,
     isRecurringWeekly: formData.get('isRecurringWeekly') === 'true',
     recurringWeeks: parseInt((formData.get('recurringWeeks') as string) || '4', 10),
+    repeatMode: (formData.get('repeatMode') as 'NONE' | 'WEEKLY' | 'MONTHLY' | null) || undefined,
+    repeatDays: (() => {
+      const raw = formData.get('repeatDays') as string | null;
+      if (!raw) return undefined;
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.map(Number) : undefined;
+      } catch {
+        return undefined;
+      }
+    })(),
+    monthlyWeeks: (() => {
+      const raw = formData.get('monthlyWeeks') as string | null;
+      if (!raw) return undefined;
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : undefined;
+      } catch {
+        return undefined;
+      }
+    })(),
+    recurringMonths: parseInt((formData.get('recurringMonths') as string) || '6', 10),
   };
 
   const validation = createScheduleSchema.safeParse(rawInput);
@@ -110,6 +545,7 @@ export async function createSchedule(formData: FormData) {
 
   const {
     title,
+    scheduleType: requestedScheduleType,
     venuePlaceName,
     venueType,
     startTime: startTimeStr,
@@ -119,15 +555,16 @@ export async function createSchedule(formData: FormData) {
     notes,
     isRecurringWeekly,
     recurringWeeks,
+    repeatMode,
+    repeatDays,
+    monthlyWeeks,
+    recurringMonths,
   } = validation.data;
 
   // Target Scope & Target Items
   const selectedClassIds = parseArrayField(formData, 'selectedClassIds');
   const selectedGenerationIds = parseArrayField(formData, 'selectedGenerationIds');
   const selectedMaterialIds = parseArrayField(formData, 'selectedMaterialIds').slice(0, 3); // Maks. 3 materi
-
-  // Jenis kegiatan default REGULAR_ROUTINE
-  const scheduleType = ScheduleType.REGULAR_ROUTINE;
 
   const startDate = new Date(startTimeStr);
   const endDate = new Date(endTimeStr);
@@ -176,24 +613,70 @@ export async function createSchedule(formData: FormData) {
 
   const tierLevel = (targetOrg.type as TierLevel) || TierLevel.KELOMPOK;
 
+  const relationCheck = await validateAndNormalizeScheduleRelations({
+    isManager,
+    scheduleType: requestedScheduleType,
+    targetScope,
+    targetOrganizationId,
+    scopedOrgIds,
+    primaryTeacherId,
+    substituteTeacherId,
+    selectedClassIds,
+    selectedGenerationIds,
+    selectedMaterialIds,
+  });
+  if ('error' in relationCheck) {
+    return { error: relationCheck.error };
+  }
+  const {
+    finalClassIds,
+    finalGenerationIds,
+    finalMaterialIds,
+    resolvedScheduleType,
+  } = relationCheck;
+
   // Konfigurasi status persetujuan berdasarkan peran pembuat:
   // - PJ Wilayah: langsung APPROVED
   // - Pengajar / Wali Kelas: status PENDING untuk diverifikasi oleh PJ Wilayah
   const approvalStatus = isManager ? ApprovalStatus.APPROVED : ApprovalStatus.PENDING;
-  const requestedByUserId = isManager ? null : user.id;
+  const requestedByUserId = isManager ? null : actorUserId;
   const requesterType = isManager ? null : isWaliKelas ? 'WALI_KELAS' : 'PENGAJAR';
-  const approvedByPjId = isManager ? user.id : null;
+  const approvedByPjId = isManager ? actorUserId : null;
 
   try {
-    const weeksToGenerate = isRecurringWeekly ? Math.min(Math.max(recurringWeeks, 1), 12) : 1;
-    const durationMs = endDate.getTime() - startDate.getTime();
+    const recurrenceInput = resolveManualRecurrenceInput({
+      startDate,
+      isRecurringWeekly,
+      recurringWeeks,
+      repeatMode,
+      repeatDays,
+      monthlyWeeks,
+      recurringMonths,
+    });
+    const sessionWindows = buildManualRecurrenceWindows({
+      startDate,
+      endDate,
+      recurrence: recurrenceInput,
+    });
+    if (sessionWindows.length === 0) {
+      return {
+        error:
+          'Tidak ada tanggal yang cocok dengan kombinasi hari dan pola pekan yang dipilih.',
+      };
+    }
+
+    const recurringRuleStr = formatRecurringRuleString(
+      recurrenceInput,
+      sessionWindows.length
+    );
 
     const createdIds: string[] = [];
 
-    await prisma.$transaction(async (tx) => {
-      for (let i = 0; i < weeksToGenerate; i++) {
-        const sessionStart = new Date(startDate.getTime() + i * 7 * 24 * 60 * 60 * 1000);
-        const sessionEnd = new Date(sessionStart.getTime() + durationMs);
+    await prisma.$transaction(
+      async (tx) => {
+        for (const window of sessionWindows) {
+          const sessionStart = window.start;
+          const sessionEnd = window.end;
 
         // Susun daftar guru pengampu
         const teacherCreations: { teacherId: string; isPrimary: boolean; isSubstitute: boolean }[] = [];
@@ -205,8 +688,8 @@ export async function createSchedule(formData: FormData) {
           });
         }
 
-        // Tambahkan badal jika ada
-        if (substituteTeacherId && !selectedTeacherIds.includes(substituteTeacherId)) {
+        // Tambahkan badal jika ada (hanya Manager yang boleh delegasikan Badal langsung)
+        if (isManager && substituteTeacherId && !selectedTeacherIds.includes(substituteTeacherId)) {
           teacherCreations.push({
             teacherId: substituteTeacherId,
             isPrimary: false,
@@ -217,16 +700,16 @@ export async function createSchedule(formData: FormData) {
         const sch = await tx.schedule.create({
           data: {
             title,
-            scheduleType,
+            scheduleType: resolvedScheduleType,
             tierLevel,
             targetScope,
             organizationId: targetOrganizationId,
-            classId: selectedClassIds[0] || undefined,
+            classId: finalClassIds[0] || undefined,
             venuePlaceName,
             venueType,
             startTime: sessionStart,
             endTime: sessionEnd,
-            recurringRule: isRecurringWeekly ? 'FREQ=WEEKLY;INTERVAL=1' : undefined,
+            recurringRule: recurringRuleStr,
             status: ScheduleStatus.SCHEDULED,
             notes,
             approvalStatus,
@@ -240,9 +723,9 @@ export async function createSchedule(formData: FormData) {
         });
 
         // Simpan relasi multi-kelas jika target scope KELAS
-        if (targetScope === RollingTargetScope.KELAS && selectedClassIds.length > 0) {
+        if (finalClassIds.length > 0) {
           await tx.scheduleClass.createMany({
-            data: selectedClassIds.map((cId) => ({
+            data: finalClassIds.map((cId) => ({
               scheduleId: sch.id,
               classId: cId,
             })),
@@ -251,9 +734,9 @@ export async function createSchedule(formData: FormData) {
         }
 
         // Simpan relasi multi-jenjang jika target scope GENERASI
-        if (targetScope === RollingTargetScope.GENERASI && selectedGenerationIds.length > 0) {
+        if (finalGenerationIds.length > 0) {
           await tx.scheduleGeneration.createMany({
-            data: selectedGenerationIds.map((gId) => ({
+            data: finalGenerationIds.map((gId) => ({
               scheduleId: sch.id,
               generationId: gId,
             })),
@@ -262,9 +745,9 @@ export async function createSchedule(formData: FormData) {
         }
 
         // Simpan relasi materi pengajian (maks 3)
-        if (selectedMaterialIds.length > 0) {
+        if (finalMaterialIds.length > 0) {
           await tx.scheduleMaterial.createMany({
-            data: selectedMaterialIds.map((mId, idx) => ({
+            data: finalMaterialIds.map((mId, idx) => ({
               scheduleId: sch.id,
               materialId: mId,
               slotIndex: idx,
@@ -275,7 +758,8 @@ export async function createSchedule(formData: FormData) {
 
         createdIds.push(sch.id);
       }
-    });
+    },
+    { maxWait: 15000, timeout: 45000 });
 
     revalidatePath('/jadwal');
     revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
@@ -286,7 +770,7 @@ export async function createSchedule(formData: FormData) {
       message: !isManager
         ? 'Pengajuan jadwal pengajian berhasil dikirim. Menunggu peninjauan dan persetujuan PJ Wilayah.'
         : createdIds.length > 1
-          ? `Berhasil membuat ${createdIds.length} sesi pengajian rutin mingguan.`
+          ? `Berhasil membuat ${createdIds.length} sesi jadwal pengajian.`
           : 'Berhasil membuat jadwal pengajian baru.',
     };
   } catch (err: any) {
@@ -296,11 +780,13 @@ export async function createSchedule(formData: FormData) {
 }
 
 export async function updateSchedule(formData: FormData) {
-  const { authUser: user, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
   if (!user || !userProfile) {
     return { error: 'Anda harus masuk untuk mengedit jadwal.' };
   }
+
+  const actorUserId = effectiveUserId || userProfile.id;
 
   let selectedTeacherIds = parseArrayField(formData, 'selectedTeacherIds');
   let primaryTeacherId = (formData.get('primaryTeacherId') as string)?.trim();
@@ -314,6 +800,8 @@ export async function updateSchedule(formData: FormData) {
   const rawInput = {
     scheduleId: (formData.get('scheduleId') as string)?.trim(),
     title: (formData.get('title') as string)?.trim(),
+    scheduleType: ((formData.get('scheduleType') as string)?.trim() ||
+      ScheduleType.REGULAR_ROUTINE) as ScheduleType,
     venuePlaceName: (formData.get('venuePlaceName') as string)?.trim(),
     venueType: (formData.get('venueType') as string) || 'MASJID',
     startTime: formData.get('startTime') as string,
@@ -333,6 +821,7 @@ export async function updateSchedule(formData: FormData) {
   const {
     scheduleId,
     title,
+    scheduleType: requestedScheduleType,
     venuePlaceName,
     venueType,
     startTime: startTimeStr,
@@ -375,12 +864,11 @@ export async function updateSchedule(formData: FormData) {
   }
 
   const roleCodes = (userProfile?.roles.map((r) => r.role) || []) as UserRole[];
-  const isManager = roleCodes.some((r) => ['PJ_DAERAH', 'ADMIN_MASTER', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r));
+  const isManager = hasManagerRole(roleCodes);
 
-  // Validasi pembatasan akses Pengajar / Wali Kelas:
-  // Hanya PJ yang boleh mengedit jadwal resmi. Pengajar hanya boleh mengedit pengajuan miliknya yang masih PENDING.
+  // Validasi pembatasan akses Pengajar / Wali Kelas & scope organisasi PJ
   if (!isManager) {
-    const isOwner = existingSchedule.requestedByUserId === user.id;
+    const isOwner = existingSchedule.requestedByUserId === actorUserId;
     const isPending = existingSchedule.approvalStatus === ApprovalStatus.PENDING;
     if (!isOwner || !isPending) {
       return {
@@ -392,10 +880,38 @@ export async function updateSchedule(formData: FormData) {
 
   const scopedOrgIds = await getScopedOrganizationIds(roleCodes, userProfile?.organizationId || null);
 
+  if (isManager && scopedOrgIds !== null && !scopedOrgIds.includes(existingSchedule.organizationId)) {
+    return { error: 'Anda tidak memiliki hak akses untuk mengedit jadwal pada unit wilayah ini.' };
+  }
+
   let targetOrganizationId = (formData.get('organizationId') as string)?.trim();
   if (targetOrganizationId && scopedOrgIds !== null && !scopedOrgIds.includes(targetOrganizationId)) {
     return { error: 'Anda tidak memiliki hak akses untuk memindahkan jadwal ke unit wilayah tersebut.' };
   }
+
+  const effectiveOrgId = targetOrganizationId || existingSchedule.organizationId;
+
+  const relationCheck = await validateAndNormalizeScheduleRelations({
+    isManager,
+    scheduleType: requestedScheduleType,
+    targetScope,
+    targetOrganizationId: effectiveOrgId,
+    scopedOrgIds,
+    primaryTeacherId,
+    substituteTeacherId,
+    selectedClassIds,
+    selectedGenerationIds,
+    selectedMaterialIds,
+  });
+  if ('error' in relationCheck) {
+    return { error: relationCheck.error };
+  }
+  const {
+    finalClassIds,
+    finalGenerationIds,
+    finalMaterialIds,
+    resolvedScheduleType,
+  } = relationCheck;
 
   try {
     await prisma.$transaction(async (tx) => {
@@ -419,9 +935,10 @@ export async function updateSchedule(formData: FormData) {
         where: { id: scheduleId },
         data: {
           title,
+          scheduleType: resolvedScheduleType,
           ...updateOrgData,
           targetScope,
-          classId: selectedClassIds[0] || null,
+          classId: finalClassIds[0] || null,
           venuePlaceName,
           venueType,
           startTime: startDate,
@@ -435,9 +952,9 @@ export async function updateSchedule(formData: FormData) {
       await tx.scheduleClass.deleteMany({
         where: { scheduleId },
       });
-      if (targetScope === RollingTargetScope.KELAS && selectedClassIds.length > 0) {
+      if (finalClassIds.length > 0) {
         await tx.scheduleClass.createMany({
-          data: selectedClassIds.map((cId) => ({
+          data: finalClassIds.map((cId) => ({
             scheduleId,
             classId: cId,
           })),
@@ -449,9 +966,9 @@ export async function updateSchedule(formData: FormData) {
       await tx.scheduleGeneration.deleteMany({
         where: { scheduleId },
       });
-      if (targetScope === RollingTargetScope.GENERASI && selectedGenerationIds.length > 0) {
+      if (finalGenerationIds.length > 0) {
         await tx.scheduleGeneration.createMany({
-          data: selectedGenerationIds.map((gId) => ({
+          data: finalGenerationIds.map((gId) => ({
             scheduleId,
             generationId: gId,
           })),
@@ -463,9 +980,9 @@ export async function updateSchedule(formData: FormData) {
       await tx.scheduleMaterial.deleteMany({
         where: { scheduleId },
       });
-      if (selectedMaterialIds.length > 0) {
+      if (finalMaterialIds.length > 0) {
         await tx.scheduleMaterial.createMany({
-          data: selectedMaterialIds.map((mId, idx) => ({
+          data: finalMaterialIds.map((mId, idx) => ({
             scheduleId,
             materialId: mId,
             slotIndex: idx,
@@ -489,7 +1006,7 @@ export async function updateSchedule(formData: FormData) {
         });
       }
 
-      if (substituteTeacherId && !selectedTeacherIds.includes(substituteTeacherId)) {
+      if (isManager && substituteTeacherId && !selectedTeacherIds.includes(substituteTeacherId)) {
         teacherCreations.push({
           scheduleId,
           teacherId: substituteTeacherId,
@@ -520,7 +1037,7 @@ export async function updateSchedule(formData: FormData) {
     );
 
     if (eligibility.isEligible) {
-      const changeDesc = `Pembaruan jadwal: Waktu ${startDate.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} - ${endDate.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB di ${venuePlaceName}.${notes ? ` Catatan: ${notes}` : ''}`;
+      const changeDesc = `Pembaruan jadwal: Waktu ${formatWibTimeInput(startDate)} - ${formatWibTimeInput(endDate)} WIB di ${venuePlaceName}.${notes ? ` Catatan: ${notes}` : ''}`;
 
       const notificationData = await getScheduleChangeNotificationPreview({
         scheduleId,
@@ -551,11 +1068,13 @@ export async function updateSchedule(formData: FormData) {
 }
 
 export async function deleteSchedule(scheduleId: string) {
-  const { authUser: user, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
   if (!user || !userProfile) {
     return { error: 'Anda harus masuk untuk menghapus jadwal.' };
   }
+
+  const actorUserId = effectiveUserId || userProfile.id;
 
   const parsedScheduleId = scheduleIdSchema.safeParse(scheduleId);
   if (!parsedScheduleId.success) {
@@ -579,17 +1098,27 @@ export async function deleteSchedule(scheduleId: string) {
   }
 
   const roleCodes = (userProfile?.roles.map((r) => r.role) || []) as UserRole[];
-  const isManager = roleCodes.some((r) => ['PJ_DAERAH', 'ADMIN_MASTER', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r));
+  const isManager = hasManagerRole(roleCodes);
 
-  // Validasi pembatasan akses Pengajar / Wali Kelas:
-  // Hanya PJ yang boleh menghapus jadwal wilayah. Pengajar hanya boleh membatalkan pengajuan miliknya yang masih PENDING.
+  // Validasi pembatasan akses Pengajar / Wali Kelas & scope wilayah PJ:
   if (!isManager) {
-    const isOwner = existingSchedule.requestedByUserId === user.id;
+    const isOwner = existingSchedule.requestedByUserId === actorUserId;
     const isPending = existingSchedule.approvalStatus === ApprovalStatus.PENDING;
     if (!isOwner || !isPending) {
       return {
         error:
           'Anda tidak memiliki izin untuk menghapus jadwal pengajian resmi wilayah. Pengajar hanya dapat membatalkan pengajuan jadwal miliknya yang masih berstatus menunggu persetujuan.',
+      };
+    }
+  } else {
+    const inScope = await isScheduleOrgInScope(
+      roleCodes,
+      userProfile.organizationId,
+      existingSchedule.organizationId
+    );
+    if (!inScope) {
+      return {
+        error: 'Anda tidak memiliki hak akses untuk menghapus jadwal di unit wilayah ini.',
       };
     }
   }
@@ -606,8 +1135,10 @@ export async function deleteSchedule(scheduleId: string) {
 
     if (attendanceCount > 0) {
       return {
+        code: 'HAS_ATTENDANCE' as const,
+        attendanceCount,
         error:
-          'Jadwal ini sudah memiliki riwayat presensi santri. Untuk menjaga integritas data absensi, silakan ubah status sesi menjadi DIBATALKAN alih-alih menghapusnya.',
+          'Jadwal ini sudah memiliki riwayat presensi santri. Untuk menjaga integritas data absensi, silakan ubah status sesi menjadi Diliburkan alih-alih menghapusnya.',
       };
     }
 
@@ -646,26 +1177,35 @@ export async function updateScheduleStatus(scheduleId: string, status: ScheduleS
   const validatedStatus = parsedStatus.data;
 
   const roleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
-  const isManager = roleCodes.some((r) => ['PJ_DAERAH', 'ADMIN_MASTER', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r));
+  const isManager = hasManagerRole(roleCodes);
 
-  // Hanya PJ Wilayah yang boleh mengubah status sesi
+  // Hanya PJ Wilayah dalam scope organisasi terkait yang boleh mengubah status sesi
   if (!isManager) {
     return { error: 'Hanya PJ Wilayah yang berwenang mengubah status sesi pengajian.' };
   }
 
   try {
     const existing = await prisma.schedule.findUnique({
-      where: { id: scheduleId },
-      select: { id: true, startTime: true, status: true, title: true },
+      where: { id: validatedScheduleId },
+      select: { id: true, organizationId: true, startTime: true, status: true, title: true },
     });
 
     if (!existing) {
       return { error: 'Jadwal tidak ditemukan.' };
     }
 
+    const inScope = await isScheduleOrgInScope(
+      roleCodes,
+      userProfile.organizationId,
+      existing.organizationId
+    );
+    if (!inScope) {
+      return { error: 'Anda tidak memiliki wewenang untuk mengubah status jadwal di unit wilayah ini.' };
+    }
+
     await prisma.schedule.update({
-      where: { id: scheduleId },
-      data: { status },
+      where: { id: validatedScheduleId },
+      data: { status: validatedStatus },
     });
 
     // Jika sesi pengajian ditandai selesai atau dibatalkan, nonaktifkan seluruh sesi presensi terkait
@@ -742,15 +1282,30 @@ export async function confirmAndDispatchScheduleChangeNotification(params: {
   const { scheduleId, changeDescription } = validation.data;
 
   const roleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
-  const isManager = roleCodes.some((r) =>
-    ['PJ_DAERAH', 'ADMIN_MASTER', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r)
-  );
+  const isManager = hasManagerRole(roleCodes);
 
   if (!isManager) {
     return {
       error:
         'Hanya Pengurus Wilayah yang berwenang mengirimkan notifikasi siaran pembaruan jadwal.',
     };
+  }
+
+  const targetSchedule = await prisma.schedule.findUnique({
+    where: { id: scheduleId },
+    select: { id: true, organizationId: true },
+  });
+  if (!targetSchedule) {
+    return { error: 'Jadwal tidak ditemukan.' };
+  }
+
+  const inScope = await isScheduleOrgInScope(
+    roleCodes,
+    userProfile.organizationId,
+    targetSchedule.organizationId
+  );
+  if (!inScope) {
+    return { error: 'Anda tidak memiliki wewenang mengirim siaran untuk jadwal di unit wilayah ini.' };
   }
 
   try {
@@ -772,13 +1327,42 @@ export async function confirmAndDispatchScheduleChangeNotification(params: {
 }
 
 // Delegasi Badal Pengajar (Substitute Teacher)
-// Boleh dilakukan oleh PJ Wilayah ATAU Ustadz Pengampu / Wali Kelas pada sesi terkait
+// Hanya boleh dilakukan oleh PJ Wilayah terkait ATAU Ustadz yang merangkap sebagai Wali Kelas pada sesi terkait
+async function canDelegateBadalForSchedule(
+  roleCodes: UserRole[],
+  userOrgId: string | null | undefined,
+  actorUserId: string,
+  schedule: {
+    organizationId: string;
+    teachers: { teacherId: string }[];
+    class: { homeroomTeacherId: string | null } | null;
+    targetClasses: { class: { homeroomTeacherId: string | null } | null }[];
+  }
+): Promise<boolean> {
+  const isManager = hasManagerRole(roleCodes);
+  const managerInScope = isManager
+    ? await isScheduleOrgInScope(roleCodes, userOrgId, schedule.organizationId)
+    : false;
+  if (managerInScope) return true;
+
+  const isHomeroomTeacher =
+    schedule.class?.homeroomTeacherId === actorUserId ||
+    schedule.targetClasses.some((tc) => tc.class?.homeroomTeacherId === actorUserId);
+  if (isHomeroomTeacher) return true;
+
+  const isAssignedTeacher = schedule.teachers.some((t) => t.teacherId === actorUserId);
+  const isWaliKelasRole = roleCodes.includes('WALI_KELAS');
+  return isAssignedTeacher && isWaliKelasRole;
+}
+
 export async function assignSubstituteTeacher(scheduleId: string, substituteTeacherId: string) {
-  const { authUser: user, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
   if (!user || !userProfile) {
     return { error: 'Anda harus masuk untuk mendelegasikan badal.' };
   }
+
+  const actorUserId = effectiveUserId || userProfile.id;
 
   const parsedScheduleId = scheduleIdSchema.safeParse(scheduleId);
   if (!parsedScheduleId.success) {
@@ -807,16 +1391,17 @@ export async function assignSubstituteTeacher(scheduleId: string, substituteTeac
   }
 
   const roleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
-  const isManager = roleCodes.some((r) => ['PJ_DAERAH', 'ADMIN_MASTER', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r));
-  const isAssignedTeacher = schedule.teachers.some((t) => t.teacherId === user.id);
-  const isHomeroomTeacher =
-    schedule.class?.homeroomTeacherId === user.id ||
-    schedule.targetClasses.some((tc) => tc.class?.homeroomTeacherId === user.id);
+  const canDelegate = await canDelegateBadalForSchedule(
+    roleCodes,
+    userProfile.organizationId,
+    actorUserId,
+    schedule
+  );
 
-  if (!isManager && !isAssignedTeacher && !isHomeroomTeacher) {
+  if (!canDelegate) {
     return {
       error:
-        'Anda tidak memiliki wewenang untuk mendelegasikan badal pada sesi ini. Fitur ini hanya untuk pengajar pengampu sesi, wali kelas binaan, atau pengurus wilayah.',
+        'Pengajar non-wali kelas hanya dapat melakukan pengajuan badal melalui halaman Ajukan Badal. Delegasi badal langsung khusus untuk Wali Kelas atau Pengurus Wilayah terkait.',
     };
   }
 
@@ -866,13 +1451,15 @@ export async function assignSubstituteTeacher(scheduleId: string, substituteTeac
 }
 
 // Batalkan atau Cabut Badal Pengajar
-// Boleh dilakukan oleh PJ Wilayah ATAU Ustadz Pengampu / Wali Kelas pada sesi terkait
+// Hanya boleh dilakukan oleh PJ Wilayah terkait ATAU Ustadz yang merangkap sebagai Wali Kelas pada sesi terkait
 export async function removeSubstituteTeacher(scheduleId: string) {
-  const { authUser: user, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
   if (!user || !userProfile) {
     return { error: 'Anda harus masuk untuk mencabut badal.' };
   }
+
+  const actorUserId = effectiveUserId || userProfile.id;
 
   const parsedScheduleId = scheduleIdSchema.safeParse(scheduleId);
   if (!parsedScheduleId.success) {
@@ -895,16 +1482,17 @@ export async function removeSubstituteTeacher(scheduleId: string) {
   }
 
   const roleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
-  const isManager = roleCodes.some((r) => ['PJ_DAERAH', 'ADMIN_MASTER', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r));
-  const isAssignedTeacher = schedule.teachers.some((t) => t.teacherId === user.id);
-  const isHomeroomTeacher =
-    schedule.class?.homeroomTeacherId === user.id ||
-    schedule.targetClasses.some((tc) => tc.class?.homeroomTeacherId === user.id);
+  const canDelegate = await canDelegateBadalForSchedule(
+    roleCodes,
+    userProfile.organizationId,
+    actorUserId,
+    schedule
+  );
 
-  if (!isManager && !isAssignedTeacher && !isHomeroomTeacher) {
+  if (!canDelegate) {
     return {
       error:
-        'Anda tidak memiliki wewenang untuk mencabut badal pada sesi ini. Fitur ini hanya untuk pengajar pengampu sesi, wali kelas binaan, atau pengurus wilayah.',
+        'Anda tidak memiliki wewenang untuk mencabut delegasi badal pada sesi ini. Fitur ini hanya untuk Wali Kelas atau Pengurus Wilayah terkait.',
     };
   }
 
@@ -928,11 +1516,13 @@ export async function removeSubstituteTeacher(scheduleId: string) {
 
 // Persetujuan Pengajuan Jadwal oleh PJ Wilayah
 export async function approveScheduleProposal(scheduleId: string, notes?: string) {
-  const { authUser: user, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
   if (!user || !userProfile) {
     return { error: 'Anda harus masuk untuk menyetujui pengajuan jadwal.' };
   }
+
+  const actorUserId = effectiveUserId || userProfile.id;
 
   const parsedScheduleId = scheduleIdSchema.safeParse(scheduleId);
   if (!parsedScheduleId.success) {
@@ -948,7 +1538,7 @@ export async function approveScheduleProposal(scheduleId: string, notes?: string
   const validatedNotes = parsedNotes.data;
 
   const roleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
-  const isManager = roleCodes.some((r) => ['PJ_DAERAH', 'ADMIN_MASTER', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r));
+  const isManager = hasManagerRole(roleCodes);
 
   if (!isManager) {
     return { error: 'Hanya PJ Wilayah yang berwenang menyetujui pengajuan jadwal.' };
@@ -980,7 +1570,7 @@ export async function approveScheduleProposal(scheduleId: string, notes?: string
       where: { id: validatedScheduleId },
       data: {
         approvalStatus: ApprovalStatus.APPROVED,
-        approvedByPjId: user.id,
+        approvedByPjId: actorUserId,
         notes: updatedNotes,
       },
     });
@@ -998,11 +1588,13 @@ export async function approveScheduleProposal(scheduleId: string, notes?: string
 
 // Penolakan Pengajuan Jadwal oleh PJ Wilayah
 export async function rejectScheduleProposal(scheduleId: string, rejectionReason: string) {
-  const { authUser: user, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
   if (!user || !userProfile) {
     return { error: 'Anda harus masuk untuk menolak pengajuan jadwal.' };
   }
+
+  const actorUserId = effectiveUserId || userProfile.id;
 
   const parsedScheduleId = scheduleIdSchema.safeParse(scheduleId);
   if (!parsedScheduleId.success) {
@@ -1018,7 +1610,7 @@ export async function rejectScheduleProposal(scheduleId: string, rejectionReason
   const validatedReason = parsedReason.data;
 
   const roleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
-  const isManager = roleCodes.some((r) => ['PJ_DAERAH', 'ADMIN_MASTER', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r));
+  const isManager = hasManagerRole(roleCodes);
 
   if (!isManager) {
     return { error: 'Hanya PJ Wilayah yang berwenang menolak pengajuan jadwal.' };
@@ -1049,7 +1641,7 @@ export async function rejectScheduleProposal(scheduleId: string, rejectionReason
       where: { id: validatedScheduleId },
       data: {
         approvalStatus: ApprovalStatus.REJECTED,
-        approvedByPjId: user.id,
+        approvedByPjId: actorUserId,
         notes: updatedNotes,
       },
     });
@@ -1066,14 +1658,16 @@ export async function rejectScheduleProposal(scheduleId: string, rejectionReason
 }
 
 /**
- * Server Action: Siaran / Broadcast Pengingat WhatsApp On-Demand oleh PJ / Pengajar
+ * Server Action: Siaran / Broadcast Pengingat WhatsApp On-Demand oleh PJ Wilayah atau Pengampu Sesi
  */
 export async function broadcastScheduleReminderAction(scheduleId: string) {
-  const { authUser: user, dbUser: userProfile } = await getEffectiveAuthUser();
+  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
 
   if (!user || !userProfile) {
     return { error: 'Anda harus masuk untuk mengirimkan siaran pengingat.' };
   }
+
+  const actorUserId = effectiveUserId || userProfile.id;
 
   const parsedScheduleId = scheduleIdSchema.safeParse(scheduleId);
   if (!parsedScheduleId.success) {
@@ -1082,12 +1676,46 @@ export async function broadcastScheduleReminderAction(scheduleId: string) {
 
   const validatedScheduleId = parsedScheduleId.data;
 
-  const roleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
-  const isManager = roleCodes.some((r) => ['PJ_DAERAH', 'ADMIN_MASTER', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r));
-  const isTeacher = roleCodes.includes('PENGAJAR') || roleCodes.includes('WALI_KELAS');
+  const schedule = await prisma.schedule.findUnique({
+    where: { id: validatedScheduleId },
+    select: {
+      id: true,
+      organizationId: true,
+      approvalStatus: true,
+      teachers: { select: { teacherId: true } },
+      class: { select: { homeroomTeacherId: true } },
+      targetClasses: {
+        select: {
+          class: { select: { homeroomTeacherId: true } },
+        },
+      },
+    },
+  });
 
-  if (!isManager && !isTeacher) {
-    return { error: 'Hanya Pengurus Wilayah atau Pengajar yang berwenang mengirim siaran pengingat WhatsApp.' };
+  if (!schedule) {
+    return { error: 'Jadwal pengajian tidak ditemukan.' };
+  }
+
+  const roleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
+  const isManager = hasManagerRole(roleCodes);
+  const managerInScope = isManager
+    ? await isScheduleOrgInScope(roleCodes, userProfile.organizationId, schedule.organizationId)
+    : false;
+  const isTeacher = roleCodes.includes('PENGAJAR') || roleCodes.includes('WALI_KELAS');
+  const isAssignedTeacher = schedule.teachers.some((t) => t.teacherId === actorUserId);
+  const isHomeroomTeacher =
+    schedule.class?.homeroomTeacherId === actorUserId ||
+    schedule.targetClasses.some((tc) => tc.class?.homeroomTeacherId === actorUserId);
+  const isApprovedOrDefault = !schedule.approvalStatus || schedule.approvalStatus === 'APPROVED';
+
+  const canBroadcastAsTeacher =
+    isTeacher && isApprovedOrDefault && (isAssignedTeacher || isHomeroomTeacher);
+
+  if (!managerInScope && !canBroadcastAsTeacher) {
+    return {
+      error:
+        'Hanya PJ wilayah yang mencakup sesi ini atau Ustadz pengampu/wali kelas sesi terkait yang berwenang mengirim siaran pengingat WhatsApp.',
+    };
   }
 
   try {

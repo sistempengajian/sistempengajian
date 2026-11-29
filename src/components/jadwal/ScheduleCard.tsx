@@ -17,6 +17,8 @@ import {
   BookOpen,
   CircleUser,
   Sparkles,
+  Copy,
+  ChevronRight,
   X,
 } from 'lucide-react';
 import { ScheduleStatus, ScheduleType, TierLevel } from '@prisma/client';
@@ -115,6 +117,7 @@ interface ScheduleCardProps {
   activeRole?: 'manage' | 'teacher' | 'parent' | 'student';
   roleKey?: RoleTheme['roleKey'];
   onEdit: (schedule: ScheduleItem) => void;
+  onDuplicate?: (schedule: ScheduleItem) => void;
   onDelete: (scheduleId: string) => void;
 }
 
@@ -158,14 +161,17 @@ const TIER_BADGE_MAP: Record<TierLevel, { label: string; className: string }> = 
 function ScheduleCard({
   schedule,
   canManage,
+  canPropose = false,
   currentUserId = null,
   activeRole,
   roleKey = 'SANTRI',
   onEdit,
+  onDuplicate,
   onDelete,
 }: ScheduleCardProps) {
   const [, startTransition] = useTransition();
   const [showStatusMenu, setShowStatusMenu] = useState(false);
+  const statusMenuRef = useRef<HTMLDivElement>(null);
   const [isTooltipOpen, setIsTooltipOpen] = useState(false);
   const [notificationModalData, setNotificationModalData] = useState<ScheduleNotificationData | null>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
@@ -179,7 +185,7 @@ function ScheduleCard({
 
   // Tutup tooltip & status menu saat klik di luar atau tekan Escape
   useEffect(() => {
-    if (!isTooltipOpen && !isTeacherTooltipOpen) return;
+    if (!isTooltipOpen && !isTeacherTooltipOpen && !showStatusMenu) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (tooltipRef.current && !tooltipRef.current.contains(e.target as Node)) {
         setIsTooltipOpen(false);
@@ -187,11 +193,15 @@ function ScheduleCard({
       if (teacherTooltipRef.current && !teacherTooltipRef.current.contains(e.target as Node)) {
         setIsTeacherTooltipOpen(false);
       }
+      if (statusMenuRef.current && !statusMenuRef.current.contains(e.target as Node)) {
+        setShowStatusMenu(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsTooltipOpen(false);
         setIsTeacherTooltipOpen(false);
+        setShowStatusMenu(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -200,7 +210,7 @@ function ScheduleCard({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isTooltipOpen, isTeacherTooltipOpen]);
+  }, [isTooltipOpen, isTeacherTooltipOpen, showStatusMenu]);
 
   const start = new Date(schedule.startTime);
   const end = new Date(schedule.endTime);
@@ -227,8 +237,10 @@ function ScheduleCard({
     schedule.requestedByUserId === currentUserId && schedule.approvalStatus === 'PENDING';
   const canEdit = canManage || isOwnPendingProposal;
   const canDelete = canManage || isOwnPendingProposal;
+  const canDuplicate = Boolean(onDuplicate && (canManage || canPropose));
   const isApproved = schedule.approvalStatus === 'APPROVED' || !schedule.approvalStatus;
   const canChangeStatus = canManage && isApproved;
+  const showMoreMenu = canChangeStatus || canDuplicate;
 
   // Kontekstual QR action:
   // - Orang Tua: disembunyikan (fokus Detail / menu Presensi Anak)
@@ -400,7 +412,7 @@ function ScheduleCard({
           )}
         </div>
 
-        {(canEdit || canDelete || canChangeStatus) && (
+        {(canEdit || canDelete || showMoreMenu) && (
           <div className="flex items-center gap-0.5 shrink-0 relative">
             {canEdit && (
               <button
@@ -424,67 +436,89 @@ function ScheduleCard({
                 <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </button>
             )}
-            {canChangeStatus && (
-              <div className="relative">
+            {showMoreMenu && (
+              <div ref={statusMenuRef} className="relative">
                 <button
                   type="button"
                   onClick={() => setShowStatusMenu(!showStatusMenu)}
                   className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                  title="Ubah Status Sesi"
-                  aria-label="Ubah Status Sesi"
+                  title="Opsi & Status Sesi"
+                  aria-label="Opsi & Status Sesi"
                 >
                   <MoreVertical className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 </button>
 
                 {showStatusMenu && (
-                  <div className="absolute right-0 top-full mt-1 z-20 w-44 p-1 bg-white rounded-xl shadow-lg border border-slate-200 text-xs space-y-0.5 animate-in fade-in">
-                    <div className="px-2.5 py-1 text-xs font-bold text-slate-500 uppercase tracking-wider">
-                      Ubah Status Sesi
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleStatusChange(ScheduleStatus.SCHEDULED)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg font-medium transition-colors ${
-                        schedule.status === 'SCHEDULED'
-                          ? 'bg-amber-50 text-amber-800 font-bold'
-                          : 'hover:bg-slate-50 text-slate-700'
-                      }`}
-                    >
-                      Terjadwal
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleStatusChange(ScheduleStatus.ACTIVE)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg font-medium transition-colors ${
-                        schedule.status === 'ACTIVE'
-                          ? 'bg-emerald-50 text-emerald-800 font-bold'
-                          : 'hover:bg-slate-50 text-slate-700'
-                      }`}
-                    >
-                      Sedang Berlangsung
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleStatusChange(ScheduleStatus.COMPLETED)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg font-medium transition-colors ${
-                        schedule.status === 'COMPLETED'
-                          ? 'bg-indigo-50 text-indigo-800 font-bold'
-                          : 'hover:bg-slate-50 text-slate-700'
-                      }`}
-                    >
-                      Selesai
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleStatusChange(ScheduleStatus.CANCELLED)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg font-medium text-rose-600 transition-colors ${
-                        schedule.status === 'CANCELLED'
-                          ? 'bg-rose-50 font-bold'
-                          : 'hover:bg-rose-50/50'
-                      }`}
-                    >
-                      Diliburkan
-                    </button>
+                  <div className="absolute right-0 top-full mt-1 z-20 w-48 p-1 bg-white rounded-xl shadow-lg border border-slate-200 text-xs space-y-0.5 animate-in fade-in">
+                    {canDuplicate && onDuplicate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowStatusMenu(false);
+                          onDuplicate(schedule);
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span>Duplikat Jadwal</span>
+                      </button>
+                    )}
+
+                    {canDuplicate && canChangeStatus && (
+                      <div className="my-1 border-t border-slate-100" />
+                    )}
+
+                    {canChangeStatus && (
+                      <>
+                        <div className="px-2.5 py-1 text-xs font-bold text-slate-500 uppercase tracking-wider">
+                          Ubah Status Sesi
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleStatusChange(ScheduleStatus.SCHEDULED)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+                            schedule.status === 'SCHEDULED'
+                              ? 'bg-amber-50 text-amber-800 font-bold'
+                              : 'hover:bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          Terjadwal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStatusChange(ScheduleStatus.ACTIVE)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+                            schedule.status === 'ACTIVE'
+                              ? 'bg-emerald-50 text-emerald-800 font-bold'
+                              : 'hover:bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          Sedang Berlangsung
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStatusChange(ScheduleStatus.COMPLETED)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+                            schedule.status === 'COMPLETED'
+                              ? 'bg-indigo-50 text-indigo-800 font-bold'
+                              : 'hover:bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          Selesai
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStatusChange(ScheduleStatus.CANCELLED)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg font-medium text-rose-600 transition-colors cursor-pointer ${
+                            schedule.status === 'CANCELLED'
+                              ? 'bg-rose-50 font-bold'
+                              : 'hover:bg-rose-50/50'
+                          }`}
+                        >
+                          Diliburkan
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -493,48 +527,57 @@ function ScheduleCard({
         )}
       </div>
 
-      {/* 2. Clickable Main Body: Judul + Metadata Grid 2x2 Kompak */}
+      {/* 2. Clickable Main Body: Judul + Metadata Grid 2x2 Kompak + Label Detail Kanan */}
       <Link
         href={`/jadwal/${schedule.id}`}
         prefetch={true}
-        className="block group/body space-y-2 rounded-xl focus:outline-none"
+        className="flex items-center justify-between gap-3 group/body rounded-xl focus:outline-none"
       >
-        <h3 className="font-bold text-sm sm:text-base text-slate-900 group-hover/body:text-emerald-800 transition-colors leading-snug tracking-tight truncate">
-          {isCombined ? `Gabungan ${schedule.title}` : schedule.title}
-        </h3>
+        <div className="min-w-0 flex-1 space-y-2">
+          <h3 className="font-bold text-sm sm:text-base text-slate-900 group-hover/body:text-emerald-800 transition-colors leading-snug tracking-tight truncate">
+            {isCombined ? `Gabungan ${schedule.title}` : schedule.title}
+          </h3>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-1.5 gap-x-3 text-xs text-slate-700">
-          <div className="flex items-center gap-2 font-semibold text-slate-800 min-w-0">
-            <Clock className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
-            <span className="truncate tabular-nums">
-              {startTimeText} – {endTimeText} WIB
-            </span>
-          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-1.5 gap-x-3 text-xs text-slate-700">
+            <div className="flex items-center gap-2 font-semibold text-slate-800 min-w-0">
+              <Clock className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
+              <span className="truncate tabular-nums">
+                {startTimeText} – {endTimeText} WIB
+              </span>
+            </div>
 
-          <div className="flex items-center gap-2 font-medium text-slate-700 min-w-0">
-            <MapPin className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
-            <span className="truncate">{schedule.venuePlaceName}</span>
-          </div>
+            <div className="flex items-center gap-2 font-medium text-slate-700 min-w-0">
+              <MapPin className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
+              <span className="truncate">{schedule.venuePlaceName}</span>
+            </div>
 
-          <div className="flex items-center gap-2 font-medium text-slate-700 min-w-0">
-            <Users className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
-            <span className="truncate">{resolveTargetLabel()}</span>
-          </div>
+            <div className="flex items-center gap-2 font-medium text-slate-700 min-w-0">
+              <Users className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
+              <span className="truncate">{resolveTargetLabel()}</span>
+            </div>
 
-          <div className="flex items-center gap-2 font-medium text-slate-600 min-w-0">
-            {materialsCount > 0 ? (
-              <>
-                <BookOpen className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
-                <span className="truncate">+{materialsCount} Materi Tambahan</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
-                <span className="truncate">Target Bulanan</span>
-              </>
-            )}
+            <div className="flex items-center gap-2 font-medium text-slate-600 min-w-0">
+              {materialsCount > 0 ? (
+                <>
+                  <BookOpen className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
+                  <span className="truncate">+{materialsCount} Materi Tambahan</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className={`w-3.5 h-3.5 shrink-0 ${iconAccent}`} />
+                  <span className="truncate">Target Bulanan</span>
+                </>
+              )}
+            </div>
           </div>
         </div>
+
+        <span
+          className={`shrink-0 inline-flex items-center gap-0.5 text-xs font-semibold ${iconAccent} opacity-85 group-hover/body:opacity-100 transition-all`}
+        >
+          <span>Lihat detail</span>
+          <ChevronRight className="w-3.5 h-3.5 transition-transform group-hover/body:translate-x-0.5" />
+        </span>
       </Link>
 
       {/* 3. Footer Row: Tim Pengajar 1-Baris Ringkas & Aksi QR Kontekstual */}

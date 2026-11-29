@@ -42,6 +42,7 @@ interface SessionListSheetProps {
   onOpenCreateModal: () => void;
   onOpenFilterSheet: () => void;
   onEditSchedule: (schedule: ScheduleItem) => void;
+  onDuplicateSchedule?: (schedule: ScheduleItem) => void;
   onDeleteSchedule: (scheduleId: string) => void;
   hasOverlayAbove?: boolean;
 }
@@ -99,6 +100,7 @@ export default function SessionListSheet({
   onOpenCreateModal,
   onOpenFilterSheet,
   onEditSchedule,
+  onDuplicateSchedule,
   onDeleteSchedule,
   hasOverlayAbove = false,
 }: SessionListSheetProps) {
@@ -665,6 +667,7 @@ export default function SessionListSheet({
           activeRole={activeRole}
           roleKey={roleKey}
           onEdit={onEditSchedule}
+          onDuplicate={onDuplicateSchedule}
           onDelete={onDeleteSchedule}
         />
       ))}

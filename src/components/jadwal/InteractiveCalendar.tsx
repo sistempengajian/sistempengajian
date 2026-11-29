@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useTransition, useMemo, useEffect, useRef, useCallback } from 'react';
+import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import {
@@ -13,11 +14,13 @@ import {
   Search,
   SlidersHorizontal,
   CalendarCheck,
+  QrCode,
   X,
 } from 'lucide-react';
-import { TierLevel } from '@prisma/client';
-import { deleteSchedule } from '@/app/(protected)/jadwal/actions';
+import { TierLevel, ScheduleStatus } from '@prisma/client';
+import { deleteSchedule, updateScheduleStatus } from '@/app/(protected)/jadwal/actions';
 import ScheduleCard, { ScheduleItem } from './ScheduleCard';
+import type { ScheduleNotificationData } from './ScheduleChangeNotificationModal';
 import JadwalFilterSheet from './JadwalFilterSheet';
 import SessionListSheet from './SessionListSheet';
 import {
@@ -32,12 +35,8 @@ import { getRoleRollingTheme, getRoleTheme, type RoleTheme } from '@/lib/theme';
 const ScheduleFormModal = dynamic(() => import('./ScheduleFormModal'), {
   ssr: false,
 });
-const RollingScheduleGeneratorModal = dynamic(
-  () => import('./rolling-jadwal/RollingScheduleGeneratorModal'),
-  { ssr: false }
-);
-const RollingWorkflowModal = dynamic(
-  () => import('./rolling-jadwal/RollingWorkflowModal'),
+const ScheduleChangeNotificationModal = dynamic(
+  () => import('./ScheduleChangeNotificationModal'),
   { ssr: false }
 );
 import { useToast } from '@/components/ui/Toast';
@@ -46,6 +45,7 @@ import { useConfirm } from '@/components/ui/ConfirmModal';
 export interface AvailableTeacher {
   id: string;
   fullName: string;
+  organizationId?: string | null;
 }
 
 export interface AvailableClass {
@@ -53,7 +53,11 @@ export interface AvailableClass {
   name: string;
   tierLevel: TierLevel;
   organizationId?: string;
+  organizationName?: string | null;
+  generationId?: string | null;
+  studentCount?: number;
   generation?: {
+    id?: string;
     name: string;
   } | null;
 }
@@ -200,8 +204,9 @@ export default function InteractiveCalendar({
   // Modal & Mobile FAB Anchor States
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [scheduleToEdit, setScheduleToEdit] = useState<ScheduleItem | null>(null);
-  const [isRollingWorkflowOpen, setIsRollingWorkflowOpen] = useState(false);
-  const [isRollingModalOpen, setIsRollingModalOpen] = useState(false);
+  const [scheduleToDuplicate, setScheduleToDuplicate] = useState<ScheduleItem | null>(null);
+  const [notificationModalData, setNotificationModalData] =
+    useState<ScheduleNotificationData | null>(null);
   const topActionsRef = useRef<HTMLDivElement>(null);
   const [, startTransition] = useTransition();
   const toast = useToast();
@@ -209,11 +214,9 @@ export default function InteractiveCalendar({
   toastRef.current = toast;
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
 
-  // Prefetch sub-halaman rolling agar saat user mengklik menu atau tombol, transisi instan
+  // Prefetch Program Rolling Hub agar transisi 1-pintu dari kalender instan
   useEffect(() => {
     if (canManage) {
-      router.prefetch('/jadwal/rolling-materi');
-      router.prefetch('/jadwal/rolling-pengajar');
       router.prefetch('/jadwal/rolling-pengajian');
       router.prefetch('/jadwal/rolling-jadwal');
     }
@@ -320,6 +323,7 @@ export default function InteractiveCalendar({
 
   const handleOpenCreateModal = useCallback((specificDay?: number) => {
     setScheduleToEdit(null);
+    setScheduleToDuplicate(null);
     if (specificDay) {
       setSelectedDay(specificDay);
     }
@@ -328,6 +332,7 @@ export default function InteractiveCalendar({
 
   const handleOpenCreateForSelectedDay = useCallback(() => {
     setScheduleToEdit(null);
+    setScheduleToDuplicate(null);
     setIsModalOpen(true);
   }, []);
 
@@ -336,7 +341,14 @@ export default function InteractiveCalendar({
   }, [handleOpenCreateModal]);
 
   const handleOpenEditModal = useCallback((schedule: ScheduleItem) => {
+    setScheduleToDuplicate(null);
     setScheduleToEdit(schedule);
+    setIsModalOpen(true);
+  }, []);
+
+  const handleOpenDuplicateModal = useCallback((schedule: ScheduleItem) => {
+    setScheduleToEdit(null);
+    setScheduleToDuplicate(schedule);
     setIsModalOpen(true);
   }, []);
 
@@ -354,16 +366,47 @@ export default function InteractiveCalendar({
           confirmText: 'Ya, Hapus',
         },
         async () => {
-          startTransition(async () => {
-            const res = await deleteSchedule(scheduleId);
-            if (res.error) {
-              toastRef.current.error(res.error);
-            }
-          });
+          const res = await deleteSchedule(scheduleId);
+          if ('code' in res && res.code === 'HAS_ATTENDANCE' && canManage) {
+            setTimeout(() => {
+              openConfirm(
+                {
+                  title: 'Sesi Sudah Ada Presensi',
+                  description:
+                    'Jadwal ini tidak dapat dihapus permanen karena sudah memiliki data absensi santri. Ubah status sesi menjadi DILIBURKAN saja?',
+                  variant: 'warning',
+                  confirmText: 'Ya, Liburkan Sesi',
+                },
+                async () => {
+                  const statusRes = await updateScheduleStatus(
+                    scheduleId,
+                    ScheduleStatus.CANCELLED
+                  );
+                  if (statusRes.error) {
+                    toastRef.current.error(statusRes.error);
+                  } else if (statusRes.needsConfirmation && statusRes.notificationData) {
+                    setNotificationModalData(statusRes.notificationData);
+                    router.refresh();
+                  } else {
+                    toastRef.current.success('Status jadwal diubah menjadi Diliburkan.');
+                    router.refresh();
+                  }
+                }
+              );
+            }, 380);
+            return;
+          }
+
+          if (res.error) {
+            toastRef.current.error(res.error);
+          } else {
+            toastRef.current.success(res.message || 'Jadwal berhasil dihapus.');
+            router.refresh();
+          }
         }
       );
     },
-    [openConfirm]
+    [openConfirm, canManage, router]
   );
 
   const monthNames = [
@@ -499,14 +542,24 @@ export default function InteractiveCalendar({
         {(canManage || canPropose) && (
           <div className="grid grid-cols-2 md:flex items-center gap-2 shrink-0 w-full md:w-auto">
             {canManage && (
-              <button
-                type="button"
-                onClick={() => setIsRollingWorkflowOpen(true)}
-                className={`min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 bg-gradient-to-r ${rollingTheme.buttonGradient} text-white rounded-xl text-xs font-bold transition-all active:scale-95 shadow-sm ${rollingTheme.buttonShadow} border ${rollingTheme.buttonBorder} cursor-pointer shrink-0`}
-              >
-                <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span className="truncate">Rolling</span>
-              </button>
+              <>
+                <Link
+                  href="/presensi?role=manage"
+                  prefetch={true}
+                  className={`col-span-2 md:col-span-1 min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold border transition-all active:scale-95 cursor-pointer shrink-0 ${accent.softPill}`}
+                >
+                  <QrCode className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Monitor Presensi</span>
+                </Link>
+                <Link
+                  href="/jadwal/rolling-pengajian"
+                  prefetch={true}
+                  className={`min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 bg-gradient-to-r ${rollingTheme.buttonGradient} text-white rounded-xl text-xs font-bold transition-all active:scale-95 shadow-sm ${rollingTheme.buttonShadow} border ${rollingTheme.buttonBorder} cursor-pointer shrink-0`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span className="truncate">Rolling</span>
+                </Link>
+              </>
             )}
 
             <button
@@ -694,13 +747,9 @@ export default function InteractiveCalendar({
           onOpenCreateModal={handleOpenCreateForSelectedDay}
           onOpenFilterSheet={handleOpenFilterModal}
           onEditSchedule={handleOpenEditModal}
+          onDuplicateSchedule={handleOpenDuplicateModal}
           onDeleteSchedule={handleDeleteSchedule}
-          hasOverlayAbove={
-            isFilterSheetOpen ||
-            isModalOpen ||
-            isRollingWorkflowOpen ||
-            isRollingModalOpen
-          }
+          hasOverlayAbove={isFilterSheetOpen || isModalOpen}
         />
       </div>
       )}
@@ -758,6 +807,7 @@ export default function InteractiveCalendar({
                       activeRole={activeRole}
                       roleKey={resolvedTheme.roleKey}
                       onEdit={handleOpenEditModal}
+                      onDuplicate={handleOpenDuplicateModal}
                       onDelete={handleDeleteSchedule}
                     />
                   ))}
@@ -794,13 +844,7 @@ export default function InteractiveCalendar({
       {(canManage || canPropose) && (
         <FloatingCreateScheduleFab
           anchorRef={topActionsRef}
-          hidden={
-            isSessionSheetExpanded ||
-            isFilterSheetOpen ||
-            isModalOpen ||
-            isRollingWorkflowOpen ||
-            isRollingModalOpen
-          }
+          hidden={isSessionSheetExpanded || isFilterSheetOpen || isModalOpen}
           canManage={canManage}
           buttonClassName={accent.buttonPrimary}
           onClick={handleOpenCreateDefault}
@@ -820,26 +864,19 @@ export default function InteractiveCalendar({
         accent={accent}
       />
 
-      {/* Modal Alur 4 Tahap Rolling Jadwal (Full Screen) */}
-      {isRollingWorkflowOpen && (
-        <RollingWorkflowModal
-          isOpen={isRollingWorkflowOpen}
-          onClose={() => setIsRollingWorkflowOpen(false)}
-          onOpenGenerator={() => setIsRollingModalOpen(true)}
-          roleCodes={roleCodes}
-        />
-      )}
-
-      {/* Modal Form Tambah / Edit Jadwal */}
+      {/* Modal Form Tambah / Edit / Duplikat Jadwal */}
       {isModalOpen && (
         <ScheduleFormModal
           isOpen={isModalOpen}
           onClose={() => {
             setIsModalOpen(false);
             setScheduleToEdit(null);
+            setScheduleToDuplicate(null);
           }}
           scheduleToEdit={scheduleToEdit}
+          duplicateFrom={scheduleToDuplicate}
           isProposalMode={!canManage && canPropose}
+          currentUserId={currentUserId}
           availableTeachers={availableTeachers}
           availableClasses={availableClasses}
           availableMaterials={availableMaterials}
@@ -855,13 +892,18 @@ export default function InteractiveCalendar({
         />
       )}
 
-      {/* Modal Generator Jadwal Rolling */}
-      {isRollingModalOpen && (
-        <RollingScheduleGeneratorModal
-          isOpen={isRollingModalOpen}
-          onClose={() => setIsRollingModalOpen(false)}
-          onSuccess={() => setIsRollingModalOpen(false)}
-          roleCodes={roleCodes}
+      {notificationModalData && (
+        <ScheduleChangeNotificationModal
+          isOpen={Boolean(notificationModalData)}
+          data={notificationModalData}
+          onClose={() => {
+            setNotificationModalData(null);
+            router.refresh();
+          }}
+          onSuccess={() => {
+            setNotificationModalData(null);
+            router.refresh();
+          }}
         />
       )}
 

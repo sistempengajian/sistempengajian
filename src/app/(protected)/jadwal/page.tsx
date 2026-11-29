@@ -6,6 +6,7 @@ import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import { UserRole } from '@prisma/client';
 import { requireProtectedAuth } from '@/lib/auth';
 import { resolveGlobalActiveRole } from '@/lib/role-context-server';
+import { fetchJadwalFormData } from './lib/jadwal-form-data';
 
 export const metadata = {
   title: 'Jadwal Pengajian | Sistem Pengajian Terstruktur',
@@ -511,107 +512,36 @@ export default async function JadwalPage({
   const needFormData = anyCanManage || anyCanPropose;
 
   // 9. Fetch schedules untuk setiap role dalam availableRoles serta data form secara paralel
-  const [scheduleResults, teachers, classes, materials, generations, scopedOrganizations] =
-    await Promise.all([
-      Promise.all(
-        availableRoles.map(async (roleItem) => {
-          const config = roleConfigs[roleItem.id];
-          const rawSchedules = await prisma.schedule.findMany({
-            where: config.scheduleWhere,
-            include: SCHEDULE_INCLUDE,
-            orderBy: { startTime: 'asc' },
-          });
-          const enriched = enrichSchedules(rawSchedules, roleItem.id, config.parentChildrenInfo);
-          return {
-            roleId: roleItem.id,
-            schedules: enriched,
-            canManage: config.canManage,
-            canPropose: config.canPropose,
-            userTierLevel: config.userTierLevel,
-            headerTitle: config.headerTitle,
-            headerSubtitle: config.headerSubtitle,
-          };
-        })
-      ),
-      needFormData
-        ? prisma.user.findMany({
-            where: {
-              status: 'ACTIVE',
-              roles: {
-                some: {
-                  role: { in: ['PENGAJAR', 'WALI_KELAS', 'PJ_KELOMPOK', 'PJ_DESA', 'PJ_DAERAH', 'ADMIN_MASTER'] },
-                },
-              },
-            },
-            select: {
-              id: true,
-              fullName: true,
-            },
-            orderBy: { fullName: 'asc' },
-          })
-        : Promise.resolve([]),
-      needFormData
-        ? prisma.class.findMany({
-            where:
-              scopedOrgIds !== null
-                ? { organizationId: { in: scopedOrgIds } }
-                : userProfile?.organizationId
-                ? { organizationId: userProfile.organizationId }
-                : {},
-            select: {
-              id: true,
-              name: true,
-              tierLevel: true,
-              organizationId: true,
-              generation: {
-                select: {
-                  name: true,
-                },
-              },
-            },
-            orderBy: { name: 'asc' },
-          })
-        : Promise.resolve([]),
-      needFormData
-        ? prisma.material.findMany({
-            where: { isActive: true },
-            select: {
-              id: true,
-              title: true,
-              targetGeneration: {
-                select: {
-                  id: true,
-                  name: true,
-                },
-              },
-            },
-            orderBy: { title: 'asc' },
-          })
-        : Promise.resolve([]),
-      needFormData
-        ? prisma.generation.findMany({
-            select: {
-              id: true,
-              name: true,
-              code: true,
-              color: true,
-            },
-            orderBy: { minAge: 'asc' },
-          })
-        : Promise.resolve([]),
-      needFormData
-        ? prisma.organization.findMany({
-            where: scopedOrgIds !== null ? { id: { in: scopedOrgIds } } : {},
-            select: {
-              id: true,
-              name: true,
-              type: true,
-              parentId: true,
-            },
-            orderBy: [{ type: 'asc' }, { name: 'asc' }],
-          })
-        : Promise.resolve([]),
-    ]);
+  const [scheduleResults, formData] = await Promise.all([
+    Promise.all(
+      availableRoles.map(async (roleItem) => {
+        const config = roleConfigs[roleItem.id];
+        const rawSchedules = await prisma.schedule.findMany({
+          where: config.scheduleWhere,
+          include: SCHEDULE_INCLUDE,
+          orderBy: { startTime: 'asc' },
+        });
+        const enriched = enrichSchedules(rawSchedules, roleItem.id, config.parentChildrenInfo);
+        return {
+          roleId: roleItem.id,
+          schedules: enriched,
+          canManage: config.canManage,
+          canPropose: config.canPropose,
+          userTierLevel: config.userTierLevel,
+          headerTitle: config.headerTitle,
+          headerSubtitle: config.headerSubtitle,
+        };
+      })
+    ),
+    fetchJadwalFormData({
+      needFormData,
+      roleCodes,
+      userOrgId: userProfile?.organizationId || null,
+      userId: effectiveUserId,
+      precomputedManagerScopedOrgIds: scopedOrgIds,
+    }),
+  ]);
+  const { teachers, classes, materials, generations, scopedOrganizations } = formData;
 
   const roleDataMap: Record<string, RoleConfigData> = {};
   for (const res of scheduleResults) {

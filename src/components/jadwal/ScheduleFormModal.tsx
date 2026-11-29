@@ -9,15 +9,40 @@ import {
   X,
   Calendar as CalendarIcon,
   Clock,
-  Sparkles,
   Repeat,
   Building2,
-  CheckCircle2,
   AlertCircle,
-  Send,
+  AlertTriangle,
+  Plus,
+  Copy,
+  FileText,
 } from 'lucide-react';
-import { TierLevel, ScheduleStatus, RollingTargetScope } from '@prisma/client';
-import { createSchedule, updateSchedule } from '@/app/(protected)/jadwal/actions';
+import {
+  TierLevel,
+  ScheduleStatus,
+  ScheduleType,
+  RollingTargetScope,
+} from '@prisma/client';
+import {
+  createSchedule,
+  updateSchedule,
+  checkScheduleConflictsAction,
+  type ScheduleConflictItem,
+} from '@/app/(protected)/jadwal/actions';
+import {
+  WIB_TIMEZONE,
+  formatWibDateInput,
+  formatWibTimeInput,
+  parseWibDateTime,
+  parseWibDateTimeToUtcIso,
+  parseCalendarDateInTz,
+  addDaysToWibDateStr,
+  addMinutesToWibTime,
+  getWibDurationMinutes,
+  getDefaultMonthlyOrdinalForDateStr,
+  expandManualRecurrenceDatesWib,
+  type MonthlyWeekOrdinal,
+} from '@/lib/schedule-wib';
 import type { ScheduleItem } from './ScheduleCard';
 import type { ScheduleNotificationData } from './ScheduleChangeNotificationModal';
 import type {
@@ -30,6 +55,12 @@ import type {
 import ScheduleTargetSection from './form/ScheduleTargetSection';
 import ScheduleMaterialsSection from './form/ScheduleMaterialsSection';
 import ScheduleTeachersSection from './form/ScheduleTeachersSection';
+import {
+  FIELD_INPUT_CLASS,
+  FIELD_SELECT_CLASS,
+  FIELD_LABEL_CLASS,
+  resolveScheduleFormAccent,
+} from './form/scheduleFormTheme';
 
 const ScheduleChangeNotificationModal = dynamic(
   () => import('./ScheduleChangeNotificationModal'),
@@ -40,7 +71,9 @@ interface ScheduleFormModalProps {
   isOpen: boolean;
   onClose: () => void;
   scheduleToEdit?: ScheduleItem | null;
+  duplicateFrom?: ScheduleItem | null;
   isProposalMode?: boolean;
+  currentUserId?: string | null;
   availableTeachers: AvailableTeacher[];
   availableClasses: AvailableClass[];
   availableMaterials?: AvailableMaterial[];
@@ -53,11 +86,68 @@ interface ScheduleFormModalProps {
   onSuccess: () => void;
 }
 
+const DURATION_PRESETS = [60, 90, 120] as const;
+const RECURRING_WEEK_PRESETS = [2, 4, 8, 12] as const;
+const RECURRING_MONTH_PRESETS = [3, 6, 12] as const;
+const DAY_SHORT_LABELS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', "Jum'", 'Sab'] as const;
+const MONTHLY_WEEK_OPTIONS: Array<{ value: MonthlyWeekOrdinal; label: string }> = [
+  { value: 1, label: 'Ke-1' },
+  { value: 2, label: 'Ke-2' },
+  { value: 3, label: 'Ke-3' },
+  { value: 4, label: 'Ke-4' },
+  { value: 'LAST', label: 'Terakhir' },
+];
+
+const MANAGER_SESSION_TYPES: Array<{ value: ScheduleType; label: string }> = [
+  { value: ScheduleType.REGULAR_ROUTINE, label: 'Rutin' },
+  { value: ScheduleType.EVENT_AKBAR, label: 'Event Akbar' },
+  { value: ScheduleType.PRIVATE_REMEDIAL, label: 'Private' },
+];
+
+const PROPOSAL_SESSION_TYPES: Array<{ value: ScheduleType; label: string }> = [
+  { value: ScheduleType.REGULAR_ROUTINE, label: 'Pengajian Rutin' },
+  { value: ScheduleType.PRIVATE_REMEDIAL, label: 'Private' },
+];
+
+const STATUS_OPTIONS: Array<{ value: ScheduleStatus; label: string }> = [
+  { value: ScheduleStatus.SCHEDULED, label: 'Terjadwal' },
+  { value: ScheduleStatus.ACTIVE, label: 'Berlangsung' },
+  { value: ScheduleStatus.COMPLETED, label: 'Selesai' },
+  { value: ScheduleStatus.CANCELLED, label: 'Diliburkan' },
+];
+
+function computeAllowedOrgSet(
+  rootOrgId: string,
+  orgs: ScopedOrganization[]
+): Set<string> | null {
+  if (!rootOrgId) return null;
+  const set = new Set<string>([rootOrgId]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const org of orgs) {
+      if (org.parentId && set.has(org.parentId) && !set.has(org.id)) {
+        set.add(org.id);
+        added = true;
+      }
+    }
+  }
+  return set;
+}
+
+function getTierDisplayLabel(tier: TierLevel): string {
+  if (tier === 'DAERAH') return 'Daerah';
+  if (tier === 'DESA') return 'Desa';
+  return 'Kelompok';
+}
+
 export default function ScheduleFormModal({
   isOpen,
   onClose,
   scheduleToEdit,
+  duplicateFrom,
   isProposalMode = false,
+  currentUserId = null,
   availableTeachers = [],
   availableClasses = [],
   availableMaterials = [],
@@ -65,13 +155,28 @@ export default function ScheduleFormModal({
   scopedOrganizations = [],
   currentUserOrgId = null,
   userTierLevel,
+  roleCodes = [],
   defaultDate,
   onSuccess,
 }: ScheduleFormModalProps) {
   const isEditMode = Boolean(scheduleToEdit);
+  const isDuplicateMode = !isEditMode && Boolean(duplicateFrom);
+  const sourceItem = scheduleToEdit || duplicateFrom || null;
+
+  const accent = useMemo(
+    () => resolveScheduleFormAccent(roleCodes, isProposalMode),
+    [roleCodes, isProposalMode]
+  );
+
+  const sessionTypeOptions = isProposalMode
+    ? PROPOSAL_SESSION_TYPES
+    : MANAGER_SESSION_TYPES;
 
   // Form states
   const [title, setTitle] = useState('');
+  const [scheduleType, setScheduleType] = useState<ScheduleType>(
+    ScheduleType.REGULAR_ROUTINE
+  );
   const [tierLevel, setTierLevel] = useState<TierLevel>(TierLevel.KELOMPOK);
   const [organizationId, setOrganizationId] = useState<string>('');
 
@@ -79,25 +184,25 @@ export default function ScheduleFormModal({
   const [targetScope, setTargetScope] = useState<RollingTargetScope>(
     RollingTargetScope.WILAYAH_UMUM
   );
-  const [primaryClassId, setPrimaryClassId] = useState<string>('');
-  const [isCombinedSession, setIsCombinedSession] = useState<boolean>(false);
-  const [additionalClassIds, setAdditionalClassIds] = useState<string[]>([]);
-  const [selectedGenerationId, setSelectedGenerationId] = useState<string>('');
-  const [classSearchQuery, setClassSearchQuery] = useState('');
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
+  const [selectedGenerationIds, setSelectedGenerationIds] = useState<string[]>([]);
 
-  // Materi Kajian State (Maks. 3)
+  // Materi Kajian (Maks. 3)
   const [selectedMaterialIds, setSelectedMaterialIds] = useState<string[]>([]);
 
   // Waktu & Tempat
   const [dateStr, setDateStr] = useState('');
   const [startTimeStr, setStartTimeStr] = useState('19:30');
   const [endTimeStr, setEndTimeStr] = useState('21:00');
-  const [isRecurringWeekly, setIsRecurringWeekly] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<'NONE' | 'WEEKLY' | 'MONTHLY'>('NONE');
+  const [repeatDays, setRepeatDays] = useState<number[]>([]);
   const [recurringWeeks, setRecurringWeeks] = useState(4);
+  const [monthlyWeeks, setMonthlyWeeks] = useState<MonthlyWeekOrdinal[]>([1]);
+  const [recurringMonths, setRecurringMonths] = useState(6);
   const [venuePlaceName, setVenuePlaceName] = useState('');
   const [venueType, setVenueType] = useState('MASJID');
 
-  // Pengajar (Multi-Pengajar) & Badal
+  // Pengajar & Badal
   const [selectedTeacherIds, setSelectedTeacherIds] = useState<string[]>([]);
   const [primaryTeacherId, setPrimaryTeacherId] = useState<string>('');
   const [substituteTeacherId, setSubstituteTeacherId] = useState<string>('');
@@ -105,39 +210,16 @@ export default function ScheduleFormModal({
   // Status & Catatan
   const [status, setStatus] = useState<ScheduleStatus>(ScheduleStatus.SCHEDULED);
   const [notes, setNotes] = useState('');
+  const [showNotesField, setShowNotesField] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [conflictReview, setConflictReview] = useState<{
+    sig: string;
+    items: ScheduleConflictItem[];
+  } | null>(null);
   const [notificationModalData, setNotificationModalData] =
     useState<ScheduleNotificationData | null>(null);
   const [isPending, startTransition] = useTransition();
-
-  const isPjKelompokOnly = userTierLevel === 'KELOMPOK';
-  const canChooseDaerah = userTierLevel === 'DAERAH';
-  const canChooseDesa =
-    userTierLevel === 'DAERAH' || userTierLevel === 'DESA';
-
-  const filteredOrganizations = useMemo(() => {
-    if (scopedOrganizations.length === 0) return [];
-    return scopedOrganizations.filter((o) => o.type === tierLevel);
-  }, [scopedOrganizations, tierLevel]);
-
-  const filteredClasses = useMemo(() => {
-    let classes = availableClasses;
-    if (organizationId) {
-      const orgClasses = availableClasses.filter(
-        (c) => c.organizationId === organizationId
-      );
-      if (orgClasses.length > 0) classes = orgClasses;
-    }
-    if (!classSearchQuery.trim()) return classes;
-    return classes.filter(
-      (c) =>
-        c.name.toLowerCase().includes(classSearchQuery.toLowerCase()) ||
-        c.generation?.name
-          .toLowerCase()
-          .includes(classSearchQuery.toLowerCase())
-    );
-  }, [availableClasses, organizationId, classSearchQuery]);
 
   const sheetRef = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(false);
@@ -154,79 +236,225 @@ export default function ScheduleFormModal({
     isPending ? undefined : onClose
   );
 
+  // Tier yang tersedia berdasarkan cakupan organisasi aktual pengguna
+  const availableTiers = useMemo(() => {
+    const order: TierLevel[] = ['DAERAH', 'DESA', 'KELOMPOK'];
+    const present = new Set(scopedOrganizations.map((o) => o.type));
+    const allowed = order.filter((t) => present.has(t));
+    if (allowed.length > 0) return allowed;
+    if (userTierLevel) return [userTierLevel as TierLevel];
+    return [TierLevel.KELOMPOK];
+  }, [scopedOrganizations, userTierLevel]);
+
+  const filteredOrganizations = useMemo(() => {
+    if (scopedOrganizations.length === 0) return [];
+    const byTier = scopedOrganizations.filter((o) => o.type === tierLevel);
+    return byTier.length > 0 ? byTier : scopedOrganizations;
+  }, [scopedOrganizations, tierLevel]);
+
+  const allowedOrgIdsForSelectedOrg = useMemo(
+    () => computeAllowedOrgSet(organizationId, scopedOrganizations),
+    [organizationId, scopedOrganizations]
+  );
+
+  const filteredClasses = useMemo(() => {
+    if (!allowedOrgIdsForSelectedOrg) return availableClasses;
+    return availableClasses.filter(
+      (c) => c.organizationId && allowedOrgIdsForSelectedOrg.has(c.organizationId)
+    );
+  }, [availableClasses, allowedOrgIdsForSelectedOrg]);
+
+  const scopedTeachers = useMemo(() => {
+    if (!allowedOrgIdsForSelectedOrg) return availableTeachers;
+    return availableTeachers.filter(
+      (t) => t.organizationId && allowedOrgIdsForSelectedOrg.has(t.organizationId)
+    );
+  }, [availableTeachers, allowedOrgIdsForSelectedOrg]);
+
+  const selectedOrgObj = useMemo(
+    () => scopedOrganizations.find((o) => o.id === organizationId) || null,
+    [scopedOrganizations, organizationId]
+  );
+
+  const preferredGenerationIds = useMemo(() => {
+    if (targetScope === RollingTargetScope.GENERASI) {
+      return selectedGenerationIds;
+    }
+    if (targetScope === RollingTargetScope.KELAS && selectedClassIds.length > 0) {
+      const genIds = availableClasses
+        .filter((c) => selectedClassIds.includes(c.id))
+        .map((c) => c.generationId || c.generation?.id)
+        .filter((id): id is string => Boolean(id));
+      return Array.from(new Set(genIds));
+    }
+    return [];
+  }, [targetScope, selectedGenerationIds, selectedClassIds, availableClasses]);
+
+  const recurringPreviewDates = useMemo(() => {
+    if (isEditMode || repeatMode === 'NONE' || !dateStr) return [];
+    return expandManualRecurrenceDatesWib(
+      {
+        repeatMode,
+        startDateStr: dateStr,
+        repeatDays,
+        recurringWeeks,
+        monthlyWeeks,
+        recurringMonths,
+      },
+      48
+    );
+  }, [
+    isEditMode,
+    repeatMode,
+    dateStr,
+    repeatDays,
+    recurringWeeks,
+    monthlyWeeks,
+    recurringMonths,
+  ]);
+
+  const conflictSignature = useMemo(() => {
+    const activeClasses =
+      targetScope === RollingTargetScope.KELAS
+        ? [...selectedClassIds].sort().join(',')
+        : '';
+    return [
+      scheduleToEdit?.id || '',
+      organizationId,
+      dateStr,
+      startTimeStr,
+      endTimeStr,
+      primaryTeacherId,
+      activeClasses,
+      venuePlaceName.trim().toLowerCase(),
+      repeatMode,
+      [...repeatDays].sort().join(','),
+      recurringWeeks,
+      [...monthlyWeeks].sort().join(','),
+      recurringMonths,
+    ].join('|');
+  }, [
+    scheduleToEdit?.id,
+    organizationId,
+    dateStr,
+    startTimeStr,
+    endTimeStr,
+    primaryTeacherId,
+    targetScope,
+    selectedClassIds,
+    venuePlaceName,
+    repeatMode,
+    repeatDays,
+    recurringWeeks,
+    monthlyWeeks,
+    recurringMonths,
+  ]);
+
+  const activeConflicts =
+    conflictReview && conflictReview.sig === conflictSignature
+      ? conflictReview.items
+      : [];
+
+  const durationMinutes = useMemo(() => {
+    if (!dateStr || !startTimeStr || !endTimeStr) return 0;
+    const s = parseWibDateTime(dateStr, startTimeStr);
+    const e = parseWibDateTime(dateStr, endTimeStr);
+    return getWibDurationMinutes(s, e);
+  }, [dateStr, startTimeStr, endTimeStr]);
+
+  const summaryText = useMemo(() => {
+    const parts: string[] = [];
+    if (targetScope === RollingTargetScope.KELAS) {
+      parts.push(
+        selectedClassIds.length > 0
+          ? `${selectedClassIds.length} Kelas`
+          : 'Pilih kelas'
+      );
+    } else if (targetScope === RollingTargetScope.GENERASI) {
+      parts.push(
+        selectedGenerationIds.length > 0
+          ? `${selectedGenerationIds.length} Jenjang`
+          : 'Pilih jenjang'
+      );
+    } else {
+      parts.push('Umum');
+    }
+    parts.push(`${selectedTeacherIds.length} Pengampu`);
+    if (durationMinutes > 0) parts.push(`${durationMinutes} mnt`);
+    return parts.join(' · ');
+  }, [
+    targetScope,
+    selectedClassIds.length,
+    selectedGenerationIds.length,
+    selectedTeacherIds.length,
+    durationMinutes,
+  ]);
+
+  // Inisialisasi state saat modal dibuka
   useEffect(() => {
     if (!isOpen) return;
 
-    if (scheduleToEdit) {
-      setTitle(scheduleToEdit.title || '');
+    if (sourceItem) {
+      setTitle(sourceItem.title || '');
 
-      const schTier = scheduleToEdit.tierLevel || TierLevel.KELOMPOK;
+      const srcType = sourceItem.scheduleType || ScheduleType.REGULAR_ROUTINE;
+      setScheduleType(
+        isProposalMode && srcType === ScheduleType.EVENT_AKBAR
+          ? ScheduleType.REGULAR_ROUTINE
+          : srcType
+      );
+
+      const schTier = sourceItem.tierLevel || TierLevel.KELOMPOK;
       setTierLevel(schTier);
 
       const schOrgId =
-        scheduleToEdit.organization?.id ||
-        scheduleToEdit.organizationId ||
+        sourceItem.organization?.id ||
+        sourceItem.organizationId ||
         currentUserOrgId ||
         '';
       setOrganizationId(schOrgId);
 
-      if (scheduleToEdit.targetScope) {
-        setTargetScope(scheduleToEdit.targetScope as RollingTargetScope);
+      // Target Scope & Relations
+      if (sourceItem.targetScope) {
+        setTargetScope(sourceItem.targetScope as RollingTargetScope);
       } else if (
-        scheduleToEdit.targetGenerations &&
-        scheduleToEdit.targetGenerations.length > 0
+        sourceItem.targetGenerations &&
+        sourceItem.targetGenerations.length > 0
       ) {
         setTargetScope(RollingTargetScope.GENERASI);
       } else if (
-        scheduleToEdit.targetClasses &&
-        scheduleToEdit.targetClasses.length > 0
+        (sourceItem.targetClasses && sourceItem.targetClasses.length > 0) ||
+        sourceItem.class?.id
       ) {
-        setTargetScope(RollingTargetScope.KELAS);
-      } else if (scheduleToEdit.class?.id) {
         setTargetScope(RollingTargetScope.KELAS);
       } else {
         setTargetScope(RollingTargetScope.WILAYAH_UMUM);
       }
 
-      if (
-        scheduleToEdit.targetClasses &&
-        scheduleToEdit.targetClasses.length > 0
-      ) {
-        const cIds = scheduleToEdit.targetClasses.map((tc) => tc.class.id);
-        setPrimaryClassId(cIds[0] || '');
-        if (cIds.length > 1) {
-          setIsCombinedSession(true);
-          setAdditionalClassIds(cIds.slice(1));
-        } else {
-          setIsCombinedSession(false);
-          setAdditionalClassIds([]);
-        }
-      } else if (scheduleToEdit.class?.id) {
-        setPrimaryClassId(scheduleToEdit.class.id);
-        setIsCombinedSession(false);
-        setAdditionalClassIds([]);
+      if (sourceItem.targetClasses && sourceItem.targetClasses.length > 0) {
+        setSelectedClassIds(sourceItem.targetClasses.map((tc) => tc.class.id));
+      } else if (sourceItem.class?.id) {
+        setSelectedClassIds([sourceItem.class.id]);
       } else {
-        setPrimaryClassId('');
-        setIsCombinedSession(false);
-        setAdditionalClassIds([]);
+        setSelectedClassIds([]);
       }
 
       if (
-        scheduleToEdit.targetGenerations &&
-        scheduleToEdit.targetGenerations.length > 0
+        sourceItem.targetGenerations &&
+        sourceItem.targetGenerations.length > 0
       ) {
-        setSelectedGenerationId(
-          scheduleToEdit.targetGenerations[0].generation.id
+        setSelectedGenerationIds(
+          sourceItem.targetGenerations.map((tg) => tg.generation.id)
         );
       } else {
-        setSelectedGenerationId('');
+        setSelectedGenerationIds([]);
       }
 
       if (
-        scheduleToEdit.scheduleMaterials &&
-        scheduleToEdit.scheduleMaterials.length > 0
+        sourceItem.scheduleMaterials &&
+        sourceItem.scheduleMaterials.length > 0
       ) {
-        const sortedMat = [...scheduleToEdit.scheduleMaterials].sort(
+        const sortedMat = [...sourceItem.scheduleMaterials].sort(
           (a, b) => a.slotIndex - b.slotIndex
         );
         setSelectedMaterialIds(sortedMat.map((sm) => sm.material.id));
@@ -234,84 +462,111 @@ export default function ScheduleFormModal({
         setSelectedMaterialIds([]);
       }
 
-      setVenuePlaceName(scheduleToEdit.venuePlaceName || '');
-      setVenueType(scheduleToEdit.venueType || 'MASJID');
-      setStatus(scheduleToEdit.status || ScheduleStatus.SCHEDULED);
-      setNotes(scheduleToEdit.notes || '');
-
-      const start = new Date(scheduleToEdit.startTime);
-      const end = new Date(scheduleToEdit.endTime);
-
-      const yyyy = start.getFullYear();
-      const mm = String(start.getMonth() + 1).padStart(2, '0');
-      const dd = String(start.getDate()).padStart(2, '0');
-      setDateStr(`${yyyy}-${mm}-${dd}`);
-
-      setStartTimeStr(
-        `${String(start.getHours()).padStart(2, '0')}:${String(
-          start.getMinutes()
-        ).padStart(2, '0')}`
+      setVenuePlaceName(sourceItem.venuePlaceName || '');
+      setVenueType(sourceItem.venueType || 'MASJID');
+      setStatus(
+        isDuplicateMode
+          ? ScheduleStatus.SCHEDULED
+          : sourceItem.status || ScheduleStatus.SCHEDULED
       );
-      setEndTimeStr(
-        `${String(end.getHours()).padStart(2, '0')}:${String(
-          end.getMinutes()
-        ).padStart(2, '0')}`
-      );
+      const srcNotes = sourceItem.notes || '';
+      setNotes(srcNotes);
+      setShowNotesField(Boolean(srcNotes.trim()));
 
-      const nonSubTeachers = scheduleToEdit.teachers
+      // Tanggal & Jam standar WIB
+      const startWibDate = formatWibDateInput(sourceItem.startTime);
+      let resolvedInitDateStr = startWibDate;
+      if (isDuplicateMode) {
+        const nextWeek = addDaysToWibDateStr(startWibDate, 7);
+        const todayWib = formatWibDateInput(new Date());
+        resolvedInitDateStr = nextWeek >= todayWib ? nextWeek : todayWib;
+      }
+      setDateStr(resolvedInitDateStr);
+
+      setStartTimeStr(formatWibTimeInput(sourceItem.startTime));
+      setEndTimeStr(formatWibTimeInput(sourceItem.endTime));
+
+      const nonSubTeachers = sourceItem.teachers
         .filter((t) => !t.isSubstitute)
         .map((t) => t.teacher.id);
       setSelectedTeacherIds(nonSubTeachers);
 
-      const primary = scheduleToEdit.teachers.find((t) => t.isPrimary)?.teacher;
+      const primary = sourceItem.teachers.find((t) => t.isPrimary)?.teacher;
       setPrimaryTeacherId(primary?.id || nonSubTeachers[0] || '');
 
-      const substitute = scheduleToEdit.teachers.find(
+      const substitute = sourceItem.teachers.find(
         (t) => t.isSubstitute
       )?.teacher;
-      setSubstituteTeacherId(substitute?.id || '');
+      setSubstituteTeacherId(
+        isDuplicateMode || isProposalMode ? '' : substitute?.id || ''
+      );
 
-      setIsRecurringWeekly(false);
+      const calInit = parseCalendarDateInTz(resolvedInitDateStr, WIB_TIMEZONE);
+      setRepeatMode('NONE');
+      setRepeatDays([calInit.dayOfWeek]);
+      setRecurringWeeks(4);
+      setMonthlyWeeks([getDefaultMonthlyOrdinalForDateStr(resolvedInitDateStr)]);
+      setRecurringMonths(6);
     } else {
       setTitle('');
+      setScheduleType(ScheduleType.REGULAR_ROUTINE);
 
-      const initialTier = (userTierLevel as TierLevel) || TierLevel.KELOMPOK;
+      const initialTier = availableTiers.includes(userTierLevel as TierLevel)
+        ? (userTierLevel as TierLevel)
+        : availableTiers[availableTiers.length - 1] || TierLevel.KELOMPOK;
       setTierLevel(initialTier);
 
       const matchingOrgs = scopedOrganizations.filter(
         (o) => o.type === initialTier
       );
-      if (matchingOrgs.length > 0) {
-        setOrganizationId(matchingOrgs[0].id);
-      } else if (currentUserOrgId) {
-        setOrganizationId(currentUserOrgId);
-      } else {
-        setOrganizationId('');
-      }
+      const initialOrgId =
+        currentUserOrgId &&
+        scopedOrganizations.some((o) => o.id === currentUserOrgId && o.type === initialTier)
+          ? currentUserOrgId
+          : matchingOrgs.length > 0
+            ? matchingOrgs[0].id
+            : currentUserOrgId || scopedOrganizations[0]?.id || '';
+      setOrganizationId(initialOrgId);
 
       setTargetScope(RollingTargetScope.WILAYAH_UMUM);
-      setPrimaryClassId('');
-      setIsCombinedSession(false);
-      setAdditionalClassIds([]);
-      setSelectedGenerationId('');
+      setSelectedClassIds([]);
+      setSelectedGenerationIds([]);
       setSelectedMaterialIds([]);
 
       const baseDate = defaultDate || new Date();
-      const yyyy = baseDate.getFullYear();
-      const mm = String(baseDate.getMonth() + 1).padStart(2, '0');
-      const dd = String(baseDate.getDate()).padStart(2, '0');
-      setDateStr(`${yyyy}-${mm}-${dd}`);
-
+      const baseWibStr = formatWibDateInput(baseDate);
+      const calBase = parseCalendarDateInTz(baseWibStr, WIB_TIMEZONE);
+      setDateStr(baseWibStr);
       setStartTimeStr('19:30');
       setEndTimeStr('21:00');
-      setIsRecurringWeekly(false);
+      setRepeatMode('NONE');
+      setRepeatDays([calBase.dayOfWeek]);
       setRecurringWeeks(4);
-      setVenuePlaceName('Masjid Al-Barokah');
+      setMonthlyWeeks([getDefaultMonthlyOrdinalForDateStr(baseWibStr)]);
+      setRecurringMonths(6);
+      setVenuePlaceName('');
       setVenueType('MASJID');
 
-      if (availableTeachers.length > 0) {
-        setSelectedTeacherIds([availableTeachers[0].id]);
-        setPrimaryTeacherId(availableTeachers[0].id);
+      // Default Ustadz pengampu:
+      // - Mode Pengajuan Pengajar: otomatis diri sendiri bila terdaftar
+      // - Mode Manager: pilih otomatis hanya jika unit hanya punya 1 pengajar
+      const allowedSet = computeAllowedOrgSet(initialOrgId, scopedOrganizations);
+      const orgTeachers = allowedSet
+        ? availableTeachers.filter(
+            (t) => t.organizationId && allowedSet.has(t.organizationId)
+          )
+        : availableTeachers;
+
+      if (
+        isProposalMode &&
+        currentUserId &&
+        availableTeachers.some((t) => t.id === currentUserId)
+      ) {
+        setSelectedTeacherIds([currentUserId]);
+        setPrimaryTeacherId(currentUserId);
+      } else if (!isProposalMode && orgTeachers.length === 1) {
+        setSelectedTeacherIds([orgTeachers[0].id]);
+        setPrimaryTeacherId(orgTeachers[0].id);
       } else {
         setSelectedTeacherIds([]);
         setPrimaryTeacherId('');
@@ -320,32 +575,57 @@ export default function ScheduleFormModal({
 
       setStatus(ScheduleStatus.SCHEDULED);
       setNotes('');
+      setShowNotesField(false);
     }
 
     setErrorMessage(null);
-    setClassSearchQuery('');
+    setConflictReview(null);
   }, [
     isOpen,
-    scheduleToEdit,
+    sourceItem,
+    isDuplicateMode,
+    isProposalMode,
     defaultDate,
     userTierLevel,
     currentUserOrgId,
+    currentUserId,
     scopedOrganizations,
     availableTeachers,
+    availableTiers,
   ]);
+
+  const pruneClassesForOrg = (nextOrgId: string) => {
+    const allowedSet = computeAllowedOrgSet(nextOrgId, scopedOrganizations);
+    if (!allowedSet) return;
+    setSelectedClassIds((prev) =>
+      prev.filter((cId) => {
+        const cls = availableClasses.find((c) => c.id === cId);
+        return Boolean(cls?.organizationId && allowedSet.has(cls.organizationId));
+      })
+    );
+  };
 
   const handleTierChange = (newTier: TierLevel) => {
     setTierLevel(newTier);
     const orgs = scopedOrganizations.filter((o) => o.type === newTier);
-    setOrganizationId(orgs.length > 0 ? orgs[0].id : '');
+    const nextOrgId = orgs.length > 0 ? orgs[0].id : '';
+    setOrganizationId(nextOrgId);
+    if (nextOrgId) pruneClassesForOrg(nextOrgId);
   };
 
-  const toggleAdditionalClass = (classId: string) => {
-    setAdditionalClassIds((prev) =>
-      prev.includes(classId)
-        ? prev.filter((id) => id !== classId)
-        : [...prev, classId]
-    );
+  const handleOrganizationChange = (nextOrgId: string) => {
+    setOrganizationId(nextOrgId);
+    pruneClassesForOrg(nextOrgId);
+  };
+
+  const handleApplyDurationPreset = (minutes: number) => {
+    const activeDate = dateStr || formatWibDateInput(new Date());
+    const result = addMinutesToWibTime(activeDate, startTimeStr || '19:30', minutes);
+    if (result.dateStr !== activeDate) {
+      setEndTimeStr('23:59');
+    } else {
+      setEndTimeStr(result.timeStr);
+    }
   };
 
   const handleAddTeacher = (teacherId: string) => {
@@ -359,9 +639,7 @@ export default function ScheduleFormModal({
 
   const handleRemoveTeacher = (teacherId: string) => {
     if (selectedTeacherIds.length <= 1) {
-      setErrorMessage(
-        'Minimal harus ada satu Ustadz pengajar yang ditugaskan.'
-      );
+      setErrorMessage('Minimal harus ada 1 Ustadz pengajar utama.');
       return;
     }
     const next = selectedTeacherIds.filter((id) => id !== teacherId);
@@ -374,9 +652,7 @@ export default function ScheduleFormModal({
   const handleAddMaterial = (materialId: string) => {
     if (!materialId || selectedMaterialIds.includes(materialId)) return;
     if (selectedMaterialIds.length >= 3) {
-      setErrorMessage(
-        'Maksimal materi pengajian yang dapat dijadwalkan adalah 3 materi.'
-      );
+      setErrorMessage('Maksimal 3 materi tambahan yang dapat dipilih.');
       return;
     }
     setSelectedMaterialIds((prev) => [...prev, materialId]);
@@ -386,92 +662,166 @@ export default function ScheduleFormModal({
     setSelectedMaterialIds((prev) => prev.filter((id) => id !== materialId));
   };
 
-  if (!isOpen) return null;
+  const handleDateStrChange = (nextDateStr: string) => {
+    setDateStr(nextDateStr);
+    if (!nextDateStr) return;
+    const cal = parseCalendarDateInTz(nextDateStr, WIB_TIMEZONE);
+    if (repeatDays.length <= 1) {
+      setRepeatDays([cal.dayOfWeek]);
+    }
+    if (monthlyWeeks.length <= 1) {
+      setMonthlyWeeks([getDefaultMonthlyOrdinalForDateStr(nextDateStr)]);
+    }
+  };
+
+  const handleToggleRecurring = (checked: boolean) => {
+    if (!checked) {
+      setRepeatMode('NONE');
+      return;
+    }
+    const anchor = dateStr || formatWibDateInput(new Date());
+    const cal = parseCalendarDateInTz(anchor, WIB_TIMEZONE);
+    if (repeatDays.length === 0) {
+      setRepeatDays([cal.dayOfWeek]);
+    }
+    if (monthlyWeeks.length === 0) {
+      setMonthlyWeeks([getDefaultMonthlyOrdinalForDateStr(anchor)]);
+    }
+    setRepeatMode('WEEKLY');
+  };
+
+  if (!isOpen || !mounted) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMessage(null);
 
     if (!title.trim()) {
       setErrorMessage('Judul sesi pengajian wajib diisi.');
       return;
     }
     if (!venuePlaceName.trim()) {
-      setErrorMessage('Nama tempat / masjid pelaksanaan wajib diisi.');
+      setErrorMessage('Tempat pelaksanaan wajib diisi.');
       return;
     }
     if (!dateStr || !startTimeStr || !endTimeStr) {
-      setErrorMessage('Tanggal dan rentang waktu pelaksanaan wajib ditentukan.');
+      setErrorMessage('Tanggal dan rentang waktu wajib diisi.');
       return;
     }
+
+    const startDateTime = parseWibDateTime(dateStr, startTimeStr);
+    const endDateTime = parseWibDateTime(dateStr, endTimeStr);
+    if (
+      Number.isNaN(startDateTime.getTime()) ||
+      Number.isNaN(endDateTime.getTime()) ||
+      endDateTime <= startDateTime
+    ) {
+      setErrorMessage('Waktu selesai harus lebih lambat dari waktu mulai.');
+      return;
+    }
+
+    if (!isEditMode && repeatMode !== 'NONE') {
+      if (repeatDays.length === 0) {
+        setErrorMessage('Pilih minimal 1 hari pelaksanaan untuk jadwal berulang.');
+        return;
+      }
+      if (repeatMode === 'MONTHLY' && monthlyWeeks.length === 0) {
+        setErrorMessage('Pilih minimal 1 pekan dalam bulan (mis. Ke-1).');
+        return;
+      }
+      if (recurringPreviewDates.length === 0) {
+        setErrorMessage(
+          'Tidak ada tanggal yang cocok dalam rentang pola perulangan ini.'
+        );
+        return;
+      }
+    }
+
     if (selectedTeacherIds.length === 0 || !primaryTeacherId) {
       setErrorMessage('Minimal 1 Ustadz pengajar utama wajib dipilih.');
       return;
     }
 
-    const finalClassIds = primaryClassId
-      ? isCombinedSession
-        ? [primaryClassId, ...additionalClassIds]
-        : [primaryClassId]
-      : [];
+    const finalClassIds =
+      targetScope === RollingTargetScope.KELAS ? selectedClassIds : [];
+    const finalGenerationIds =
+      targetScope === RollingTargetScope.GENERASI ? selectedGenerationIds : [];
 
-    if (targetScope === RollingTargetScope.KELAS && !primaryClassId) {
-      setErrorMessage(
-        'Anda memilih target Berdasarkan Kelas, silakan pilih Kelas Utama.'
-      );
+    if (targetScope === RollingTargetScope.KELAS && finalClassIds.length === 0) {
+      setErrorMessage('Pilih minimal satu kelas sasaran.');
       return;
     }
 
-    if (targetScope === RollingTargetScope.GENERASI && !selectedGenerationId) {
-      setErrorMessage(
-        'Anda memilih target Berdasarkan Jenjang Usia, silakan pilih satu jenjang usia santri.'
-      );
+    if (
+      targetScope === RollingTargetScope.GENERASI &&
+      finalGenerationIds.length === 0
+    ) {
+      setErrorMessage('Pilih minimal satu jenjang santri.');
       return;
     }
 
-    const finalGenerationIds = selectedGenerationId
-      ? [selectedGenerationId]
-      : [];
-
-    const startDateTime = new Date(`${dateStr}T${startTimeStr}:00`);
-    const endDateTime = new Date(`${dateStr}T${endTimeStr}:00`);
-
-    if (endDateTime <= startDateTime) {
-      setErrorMessage('Waktu selesai harus lebih lambat dari waktu mulai.');
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append('title', title.trim());
-    formData.append('tierLevel', tierLevel);
-    if (organizationId) formData.append('organizationId', organizationId);
-    formData.append('targetScope', targetScope);
-
-    formData.append('selectedClassIds', JSON.stringify(finalClassIds));
-    formData.append(
-      'selectedGenerationIds',
-      JSON.stringify(finalGenerationIds)
-    );
-    if (primaryClassId) {
-      formData.append('classId', primaryClassId);
-    }
-    formData.append(
-      'selectedMaterialIds',
-      JSON.stringify(selectedMaterialIds)
-    );
-    formData.append('selectedTeacherIds', JSON.stringify(selectedTeacherIds));
-    formData.append('primaryTeacherId', primaryTeacherId);
-    if (substituteTeacherId) {
-      formData.append('substituteTeacherId', substituteTeacherId);
-    }
-
-    formData.append('venuePlaceName', venuePlaceName.trim());
-    formData.append('venueType', venueType);
-    formData.append('startTime', startDateTime.toISOString());
-    formData.append('endTime', endDateTime.toISOString());
-    if (notes.trim()) formData.append('notes', notes.trim());
+    const startUtcIso = parseWibDateTimeToUtcIso(dateStr, startTimeStr);
+    const endUtcIso = parseWibDateTimeToUtcIso(dateStr, endTimeStr);
 
     startTransition(async () => {
-      setErrorMessage(null);
+      // 1. Cek bentrok jadwal non-blokir jika user belum mengonfirmasi untuk kondisi form saat ini
+      if (conflictReview?.sig !== conflictSignature) {
+        const conflictCheck = await checkScheduleConflictsAction({
+          excludeScheduleId: isEditMode && scheduleToEdit ? scheduleToEdit.id : '',
+          organizationId: organizationId || currentUserOrgId || '',
+          startTime: startUtcIso,
+          endTime: endUtcIso,
+          primaryTeacherId,
+          selectedClassIds: finalClassIds,
+          venuePlaceName: venuePlaceName.trim(),
+          isRecurringWeekly: !isEditMode && repeatMode === 'WEEKLY',
+          recurringWeeks: !isEditMode && repeatMode === 'WEEKLY' ? recurringWeeks : 1,
+          repeatMode: !isEditMode ? repeatMode : 'NONE',
+          repeatDays: !isEditMode ? repeatDays : undefined,
+          monthlyWeeks: !isEditMode ? monthlyWeeks : undefined,
+          recurringMonths: !isEditMode ? recurringMonths : 6,
+        });
+
+        if (conflictCheck.conflicts && conflictCheck.conflicts.length > 0) {
+          setConflictReview({
+            sig: conflictSignature,
+            items: conflictCheck.conflicts,
+          });
+          return;
+        }
+      }
+
+      // 2. Susun payload & simpan
+      const formData = new FormData();
+      formData.append('title', title.trim());
+      formData.append('scheduleType', scheduleType);
+      formData.append('tierLevel', tierLevel);
+      if (organizationId) formData.append('organizationId', organizationId);
+      formData.append('targetScope', targetScope);
+      formData.append('selectedClassIds', JSON.stringify(finalClassIds));
+      formData.append(
+        'selectedGenerationIds',
+        JSON.stringify(finalGenerationIds)
+      );
+      if (finalClassIds.length > 0) {
+        formData.append('classId', finalClassIds[0]);
+      }
+      formData.append(
+        'selectedMaterialIds',
+        JSON.stringify(selectedMaterialIds)
+      );
+      formData.append('selectedTeacherIds', JSON.stringify(selectedTeacherIds));
+      formData.append('primaryTeacherId', primaryTeacherId);
+      if (!isProposalMode && substituteTeacherId) {
+        formData.append('substituteTeacherId', substituteTeacherId);
+      }
+
+      formData.append('venuePlaceName', venuePlaceName.trim());
+      formData.append('venueType', venueType);
+      formData.append('startTime', startUtcIso);
+      formData.append('endTime', endUtcIso);
+      if (notes.trim()) formData.append('notes', notes.trim());
+
       if (isEditMode && scheduleToEdit) {
         formData.append('scheduleId', scheduleToEdit.id);
         formData.append('status', status);
@@ -487,9 +837,13 @@ export default function ScheduleFormModal({
       } else {
         formData.append(
           'isRecurringWeekly',
-          isRecurringWeekly ? 'true' : 'false'
+          repeatMode === 'WEEKLY' ? 'true' : 'false'
         );
         formData.append('recurringWeeks', String(recurringWeeks));
+        formData.append('repeatMode', repeatMode);
+        formData.append('repeatDays', JSON.stringify(repeatDays));
+        formData.append('monthlyWeeks', JSON.stringify(monthlyWeeks));
+        formData.append('recurringMonths', String(recurringMonths));
         const res = await createSchedule(formData);
         if (res.error) {
           setErrorMessage(res.error);
@@ -501,16 +855,26 @@ export default function ScheduleFormModal({
     });
   };
 
-  const selectedOrgObj = scopedOrganizations.find(
-    (o) => o.id === organizationId
-  );
+  const hasSingleOrgSummary =
+    availableTiers.length <= 1 && scopedOrganizations.length <= 1;
 
-  if (!isOpen || !mounted) return null;
+  const modalTitle = isEditMode
+    ? isProposalMode
+      ? 'Edit Pengajuan Jadwal'
+      : 'Edit Jadwal'
+    : isDuplicateMode
+      ? 'Duplikat Jadwal'
+      : isProposalMode
+        ? 'Ajukan Jadwal Pengajian'
+        : 'Buat Jadwal Baru';
+
+  const isConfirmingConflict = activeConflicts.length > 0;
 
   return createPortal(
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby="schedule-modal-title"
       className="!mt-0 fixed inset-0 z-[75] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 animate-in fade-in duration-200"
       onClick={(e) => {
         if (e.target === e.currentTarget && !isPending) onClose();
@@ -518,474 +882,670 @@ export default function ScheduleFormModal({
     >
       <div
         ref={sheetRef}
-        className="bg-white w-full sm:max-w-3xl h-[92dvh] sm:h-auto sm:max-h-[90vh] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200/80 flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+        tabIndex={-1}
+        className="w-full max-w-2xl lg:max-w-3xl bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200/90 flex flex-col max-h-[92dvh] sm:max-h-[88dvh] overflow-hidden outline-none animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
       >
-        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0 bg-white">
-          <div className="w-10 h-1 rounded-full bg-slate-300" />
+        {/* Header Ringkas */}
+        <div className="px-4 sm:px-6 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0 bg-white">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2
+                id="schedule-modal-title"
+                className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate"
+              >
+                {modalTitle}
+              </h2>
+              {isProposalMode && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${accent.badgeClass}`}
+                >
+                  Menunggu PJ
+                </span>
+              )}
+              {isDuplicateMode && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                  <Copy className="w-3 h-3" />
+                  Salinan
+                </span>
+              )}
+            </div>
+            {hasSingleOrgSummary && selectedOrgObj && (
+              <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1 truncate">
+                <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>
+                  {getTierDisplayLabel(selectedOrgObj.type)} · {selectedOrgObj.name}
+                </span>
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isPending}
+            aria-label="Tutup modal jadwal"
+            className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        <div className="border-b border-slate-200/80 bg-white/95 backdrop-blur-md shrink-0">
-          <div className="max-w-4xl mx-auto w-full px-4 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+        {/* Body Single-Surface (4 kelompok dengan hairline divide-y) */}
+        <form
+          id="schedule-form"
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto bg-white divide-y divide-slate-100"
+        >
+          {/* Kelompok 1: Detail Sesi & Wilayah */}
+          <div className="px-4 sm:px-6 py-4 space-y-3.5">
+            <div>
+              <label htmlFor="schedule-title" className={FIELD_LABEL_CLASS}>
+                Judul Sesi <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="schedule-title"
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Mis. Kajian Rutin Remaja"
+                className={`${FIELD_INPUT_CLASS} font-semibold ${accent.inputFocus}`}
+              />
+            </div>
+
+            {/* Jenis Sesi */}
+            <div>
+              <span className={FIELD_LABEL_CLASS}>Jenis Sesi</span>
               <div
-                className={`w-10 h-10 rounded-2xl flex items-center justify-center border shadow-2xs shrink-0 ${
-                  isProposalMode
-                    ? 'bg-amber-50 text-amber-700 border-amber-200/70'
-                    : 'bg-teal-50 text-teal-700 border-teal-200/60'
+                className={`grid gap-1.5 p-1 rounded-xl bg-slate-100/90 border border-slate-200/60 ${
+                  sessionTypeOptions.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
                 }`}
               >
-                {isProposalMode ? (
-                  <Send className="w-5 h-5" />
-                ) : (
-                  <CalendarIcon className="w-5 h-5" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-sm sm:text-lg font-bold text-slate-900 leading-snug">
-                  {isProposalMode
-                    ? isEditMode
-                      ? 'Edit Pengajuan Jadwal Pengajian'
-                      : 'Ajukan Jadwal Pengajian Baru'
-                    : isEditMode
-                      ? 'Edit Jadwal Pengajian'
-                      : 'Tambah Jadwal Pengajian Baru'}
-                </h3>
-                <p className="text-xs text-slate-600 mt-0.5 line-clamp-1">
-                  {isProposalMode
-                    ? isEditMode
-                      ? 'Perbarui rincian pengajuan sesi sebelum diverifikasi oleh PJ Wilayah'
-                      : 'Ajukan sesi pengajian baru untuk ditinjau dan disetujui oleh PJ Wilayah'
-                    : isEditMode
-                      ? 'Perbarui rincian sesi, pengajar, materi, atau sasaran peserta'
-                      : 'Buat sesi pengajian baru flat/satuan mandiri atau berulang pekanan'}
-                </p>
+                {sessionTypeOptions.map((opt) => {
+                  const active = scheduleType === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setScheduleType(opt.value)}
+                      className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        active
+                          ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                          : 'text-slate-600 hover:text-slate-800 border border-transparent'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
-              title="Tutup (Esc)"
-              aria-label="Tutup form jadwal"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 py-5 sm:py-6 bg-slate-50/50">
-          <form
-            id="schedule-form"
-            onSubmit={handleSubmit}
-            className="max-w-4xl mx-auto space-y-5"
-          >
-            {isProposalMode && (
-              <div className="p-4 bg-amber-50/90 border border-amber-200/80 rounded-2xl flex items-start gap-3 text-xs sm:text-sm text-amber-900 shadow-2xs">
-                <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold block text-amber-950">
-                    Mode Pengajuan Jadwal Pengajian
-                  </span>
-                  <span className="text-amber-800 text-xs">
-                    Jadwal yang Anda ajukan akan berstatus{' '}
-                    <strong>Menunggu Persetujuan</strong> dan belum akan tampil
-                    bagi santri maupun orang tua hingga disetujui oleh PJ Wilayah.
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {errorMessage && (
-              <div className="p-4 bg-rose-50 border border-rose-200/80 rounded-2xl flex items-start gap-2.5 text-xs sm:text-sm text-rose-800 animate-in fade-in shadow-2xs">
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                <span className="font-medium">{errorMessage}</span>
-              </div>
-            )}
-
-            {/* CARD 1: INFORMASI WILAYAH & JUDUL PENGAJIAN */}
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs space-y-4">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 uppercase tracking-wider">
-                <Sparkles className="w-4 h-4 text-teal-600" />
-                <span>1. Cakupan Wilayah &amp; Judul Sesi</span>
-              </div>
-
-              {!isPjKelompokOnly ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                      <span>Tingkat Wilayah Pengajian</span>
-                      <span className="text-xs text-slate-500 font-normal">
-                        Sesuai wewenang
-                      </span>
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      {canChooseDaerah && (
-                        <button
-                          type="button"
-                          onClick={() => handleTierChange(TierLevel.DAERAH)}
-                          className={`flex-1 py-2 px-2 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                            tierLevel === TierLevel.DAERAH
-                              ? 'bg-purple-50 border-purple-400 text-purple-900 shadow-2xs'
-                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                          }`}
-                        >
-                          Daerah
-                        </button>
-                      )}
-                      {canChooseDesa && (
-                        <button
-                          type="button"
-                          onClick={() => handleTierChange(TierLevel.DESA)}
-                          className={`flex-1 py-2 px-2 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                            tierLevel === TierLevel.DESA
-                              ? 'bg-emerald-50 border-emerald-500 text-emerald-900 shadow-2xs'
-                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                          }`}
-                        >
-                          Desa
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleTierChange(TierLevel.KELOMPOK)}
-                        className={`flex-1 py-2 px-2 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                          tierLevel === TierLevel.KELOMPOK
-                            ? 'bg-teal-50 border-teal-500 text-teal-900 shadow-2xs'
-                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                        }`}
-                      >
-                        Kelompok
-                      </button>
+            {/* Unit Wilayah (Hanya tampil jika punya >1 unit atau >1 tingkatan) */}
+            {!hasSingleOrgSummary && scopedOrganizations.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {availableTiers.length > 1 && (
+                  <div>
+                    <span className={FIELD_LABEL_CLASS}>Tingkat Wilayah</span>
+                    <div
+                      className="grid gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/60"
+                      style={{
+                        gridTemplateColumns: `repeat(${availableTiers.length}, minmax(0, 1fr))`,
+                      }}
+                    >
+                      {availableTiers.map((t) => {
+                        const active = tierLevel === t;
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => handleTierChange(t)}
+                            className={`min-h-[36px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                              active
+                                ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                                : 'text-slate-600 hover:text-slate-800 border border-transparent'
+                            }`}
+                          >
+                            {getTierDisplayLabel(t)}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
+                )}
 
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                      <span>Pilih Nama Wilayah ({tierLevel})</span>
-                      <span className="text-xs text-teal-600 font-medium">
-                        {filteredOrganizations.length} unit tersedia
-                      </span>
-                    </label>
-                    <select
-                      value={organizationId}
-                      onChange={(e) => setOrganizationId(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/30 font-medium text-slate-800"
-                      required
-                    >
-                      {filteredOrganizations.map((org) => (
-                        <option key={org.id} value={org.id}>
-                          {org.name} ({org.type})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                <div className={availableTiers.length <= 1 ? 'sm:col-span-2' : ''}>
+                  <label htmlFor="schedule-org" className={FIELD_LABEL_CLASS}>
+                    Unit Pelaksana
+                  </label>
+                  <select
+                    id="schedule-org"
+                    value={organizationId}
+                    onChange={(e) => handleOrganizationChange(e.target.value)}
+                    className={`${FIELD_SELECT_CLASS} ${accent.inputFocus}`}
+                  >
+                    {filteredOrganizations.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              ) : (
-                <div className="p-3 rounded-xl bg-teal-50/50 border border-teal-200/60 flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 text-teal-900">
-                    <Building2 className="w-4 h-4 text-teal-600 shrink-0" />
-                    <span className="font-semibold">
-                      Wilayah{' '}
-                      {selectedOrgObj?.name || 'Kelompok Binaan Anda'}
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-teal-100 text-teal-800">
-                    Kelompok
-                  </span>
-                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Kelompok 2: Waktu & Lokasi */}
+          <div className="px-4 sm:px-6 py-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <Clock className={`w-3.5 h-3.5 ${accent.iconColor}`} />
+                Waktu & Tempat
+              </span>
+              {durationMinutes > 0 && (
+                <span className="text-xs font-medium text-slate-500 tabular-nums">
+                  Durasi {durationMinutes} menit
+                </span>
               )}
+            </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">
-                  Judul Sesi Pengajian <span className="text-rose-500">*</span>
+            {/* Mobile: Date baris 1, Mulai & Selesai grid-cols-2 baris 2; Desktop: 1 baris */}
+            <div className="grid grid-cols-2 sm:grid-cols-[1.2fr_1fr_1fr] gap-2.5">
+              <div className="col-span-2 sm:col-span-1">
+                <label htmlFor="schedule-date" className={FIELD_LABEL_CLASS}>
+                  Tanggal (WIB)
+                </label>
+                <div className="relative">
+                  <input
+                    id="schedule-date"
+                    type="date"
+                    required
+                    value={dateStr}
+                    onChange={(e) => handleDateStrChange(e.target.value)}
+                    className={`${FIELD_INPUT_CLASS} ${accent.inputFocus}`}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="schedule-start" className={FIELD_LABEL_CLASS}>
+                  Mulai
                 </label>
                 <input
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Contoh: Kajian Tafsir Juz 'Amma, Halaqah Tajwid & Tahsin, Tarbiyatul Aulad..."
-                  className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/70 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 transition-all text-slate-900 font-medium"
+                  id="schedule-start"
+                  type="time"
                   required
+                  value={startTimeStr}
+                  onChange={(e) => setStartTimeStr(e.target.value)}
+                  className={`${FIELD_INPUT_CLASS} tabular-nums ${accent.inputFocus}`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="schedule-end" className={FIELD_LABEL_CLASS}>
+                  Selesai
+                </label>
+                <input
+                  id="schedule-end"
+                  type="time"
+                  required
+                  value={endTimeStr}
+                  onChange={(e) => setEndTimeStr(e.target.value)}
+                  className={`${FIELD_INPUT_CLASS} tabular-nums ${accent.inputFocus}`}
                 />
               </div>
             </div>
 
-            {/* CARD 2: TARGET PESERTA PENGAJIAN */}
-            <ScheduleTargetSection
-              targetScope={targetScope}
-              setTargetScope={setTargetScope}
-              selectedOrgObj={selectedOrgObj}
-              primaryClassId={primaryClassId}
-              setPrimaryClassId={setPrimaryClassId}
-              isCombinedSession={isCombinedSession}
-              setIsCombinedSession={setIsCombinedSession}
-              additionalClassIds={additionalClassIds}
-              setAdditionalClassIds={setAdditionalClassIds}
-              toggleAdditionalClass={toggleAdditionalClass}
-              classSearchQuery={classSearchQuery}
-              setClassSearchQuery={setClassSearchQuery}
-              filteredClasses={filteredClasses}
-              availableGenerations={availableGenerations}
-              selectedGenerationId={selectedGenerationId}
-              setSelectedGenerationId={setSelectedGenerationId}
+            {/* Preset Durasi Cepat & Opsi Jadwal Berulang */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-slate-500 mr-0.5">Durasi:</span>
+                {DURATION_PRESETS.map((mins) => {
+                  const active = durationMinutes === mins;
+                  return (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => handleApplyDurationPreset(mins)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? accent.softTag
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-white'
+                      }`}
+                    >
+                      +{mins}m
+                    </button>
+                  );
+                })}
+              </div>
+
+              {!isEditMode && (
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none min-h-[36px]">
+                  <input
+                    type="checkbox"
+                    checked={repeatMode !== 'NONE'}
+                    onChange={(e) => handleToggleRecurring(e.target.checked)}
+                    className={`w-4 h-4 rounded border-slate-300 ${accent.checkboxAccent}`}
+                  />
+                  <Repeat className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Jadwal berulang</span>
+                </label>
+              )}
+            </div>
+
+            {!isEditMode && repeatMode !== 'NONE' && (
+              <div className="p-3 rounded-xl bg-slate-50/90 border border-slate-200/80 space-y-3">
+                {/* Pola: Mingguan vs Bulanan (Pekan ke-N) */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-200/60 border border-slate-200/80">
+                  <button
+                    type="button"
+                    onClick={() => setRepeatMode('WEEKLY')}
+                    className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      repeatMode === 'WEEKLY'
+                        ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Mingguan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRepeatMode('MONTHLY')}
+                    className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      repeatMode === 'MONTHLY'
+                        ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Bulanan (Pekan ke-N)
+                  </button>
+                </div>
+
+                {/* Pilihan Hari (Multi-Hari, mis. Rab & Sab) */}
+                <div>
+                  <span className="block text-xs font-medium text-slate-600 mb-1.5">
+                    Hari Pelaksanaan
+                  </span>
+                  <div className="grid grid-cols-7 gap-1">
+                    {DAY_SHORT_LABELS.map((label, idx) => {
+                      const active = repeatDays.includes(idx);
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() =>
+                            setRepeatDays((prev) =>
+                              active
+                                ? prev.filter((d) => d !== idx)
+                                : [...prev, idx].sort()
+                            )
+                          }
+                          className={`min-h-[38px] rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                            active
+                              ? accent.activePill
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {repeatMode === 'MONTHLY' && (
+                  <div>
+                    <span className="block text-xs font-medium text-slate-600 mb-1.5">
+                      Pekan dalam Bulan Kalender
+                    </span>
+                    <div className="grid grid-cols-5 gap-1">
+                      {MONTHLY_WEEK_OPTIONS.map((opt) => {
+                        const active = monthlyWeeks.includes(opt.value);
+                        return (
+                          <button
+                            key={String(opt.value)}
+                            type="button"
+                            onClick={() =>
+                              setMonthlyWeeks((prev) =>
+                                active
+                                  ? prev.filter((w) => w !== opt.value)
+                                  : [...prev, opt.value]
+                              )
+                            }
+                            className={`min-h-[38px] px-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                              active
+                                ? accent.activePill
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Durasi Pekan / Bulan */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <span className="text-xs font-medium text-slate-600 flex items-center gap-1.5">
+                    <CalendarIcon className={`w-3.5 h-3.5 ${accent.iconColor}`} />
+                    {repeatMode === 'WEEKLY' ? 'Durasi pekan:' : 'Durasi bulan:'}
+                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {repeatMode === 'WEEKLY'
+                      ? RECURRING_WEEK_PRESETS.map((wk) => (
+                          <button
+                            key={wk}
+                            type="button"
+                            onClick={() => setRecurringWeeks(wk)}
+                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                              recurringWeeks === wk
+                                ? accent.activePill
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {wk} Pekan
+                          </button>
+                        ))
+                      : RECURRING_MONTH_PRESETS.map((mo) => (
+                          <button
+                            key={mo}
+                            type="button"
+                            onClick={() => setRecurringMonths(mo)}
+                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                              recurringMonths === mo
+                                ? accent.activePill
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {mo} Bln
+                          </button>
+                        ))}
+                  </div>
+                </div>
+
+                {/* Ringkasan Tanggal Terbentuk */}
+                <div className="pt-2 border-t border-slate-200/80 text-xs text-slate-600">
+                  {recurringPreviewDates.length > 0 ? (
+                    <span>
+                      Akan dibuat{' '}
+                      <strong className="text-slate-900">
+                        {recurringPreviewDates.length} sesi
+                      </strong>
+                      {': '}
+                      {recurringPreviewDates
+                        .slice(0, 4)
+                        .map((d) =>
+                          parseWibDateTime(d.dateString, '12:00').toLocaleDateString(
+                            'id-ID',
+                            {
+                              day: 'numeric',
+                              month: 'short',
+                              timeZone: WIB_TIMEZONE,
+                            }
+                          )
+                        )
+                        .join(', ')}
+                      {recurringPreviewDates.length > 4
+                        ? `, +${recurringPreviewDates.length - 4} lagi`
+                        : ''}
+                    </span>
+                  ) : (
+                    <span className="text-rose-600 font-medium">
+                      Pilih minimal 1 hari dan pekan untuk melihat jadwal sesi.
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Tempat & Tipe Lokasi */}
+            <div className="grid grid-cols-[2fr_1fr] gap-2.5">
+              <div>
+                <label htmlFor="schedule-venue" className={FIELD_LABEL_CLASS}>
+                  Tempat <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="schedule-venue"
+                  type="text"
+                  required
+                  value={venuePlaceName}
+                  onChange={(e) => setVenuePlaceName(e.target.value)}
+                  placeholder="Mis. Masjid Al-Barokah"
+                  className={`${FIELD_INPUT_CLASS} ${accent.inputFocus}`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="schedule-venue-type" className={FIELD_LABEL_CLASS}>
+                  Tipe
+                </label>
+                <select
+                  id="schedule-venue-type"
+                  value={venueType}
+                  onChange={(e) => setVenueType(e.target.value)}
+                  className={`${FIELD_SELECT_CLASS} ${accent.inputFocus}`}
+                >
+                  <option value="MASJID">Masjid</option>
+                  <option value="RUMAH">Rumah</option>
+                  <option value="AULA">Aula</option>
+                  <option value="ONLINE">Online</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Status Sesi (hanya Edit Mode Manager) */}
+            {isEditMode && !isProposalMode && (
+              <div>
+                <span className={FIELD_LABEL_CLASS}>Status Sesi</span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {STATUS_OPTIONS.map((opt) => {
+                    const active = status === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setStatus(opt.value)}
+                        className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                          active
+                            ? opt.value === ScheduleStatus.CANCELLED
+                              ? 'bg-rose-50 text-rose-700 border-rose-300'
+                              : accent.softTag
+                            : 'bg-slate-50/90 text-slate-600 border-slate-200/80 hover:bg-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Catatan Opsional Ringkas */}
+            {!showNotesField && !notes.trim() ? (
+              <button
+                type="button"
+                onClick={() => setShowNotesField(true)}
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Tambah catatan sesi (opsional)
+              </button>
+            ) : (
+              <div>
+                <label htmlFor="schedule-notes" className={FIELD_LABEL_CLASS}>
+                  <span className="inline-flex items-center gap-1">
+                    <FileText className="w-3.5 h-3.5 text-slate-400" />
+                    Catatan Sesi (Opsional)
+                  </span>
+                </label>
+                <textarea
+                  id="schedule-notes"
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Mis. Bawa kitab hadits & alat tulis..."
+                  className="w-full px-3.5 py-2.5 bg-slate-50/90 border border-slate-200/80 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 transition-colors resize-none"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Kelompok 3: Sasaran Peserta */}
+          <ScheduleTargetSection
+            targetScope={targetScope}
+            onChangeTargetScope={setTargetScope}
+            selectedClassIds={selectedClassIds}
+            onChangeSelectedClassIds={setSelectedClassIds}
+            filteredClasses={filteredClasses}
+            showOrganizationSubLabel={
+              selectedOrgObj?.type === 'DESA' || selectedOrgObj?.type === 'DAERAH'
+            }
+            selectedOrgName={selectedOrgObj?.name || 'unit wilayah'}
+            selectedGenerationIds={selectedGenerationIds}
+            onChangeSelectedGenerationIds={setSelectedGenerationIds}
+            availableGenerations={availableGenerations}
+            accent={accent}
+          />
+
+          {/* Kelompok 4: Pengajar & Materi Tambahan */}
+          <div className="px-4 sm:px-6 py-4 space-y-4">
+            <ScheduleTeachersSection
+              scopedTeachers={scopedTeachers}
+              allTeachers={availableTeachers}
+              selectedTeacherIds={selectedTeacherIds}
+              primaryTeacherId={primaryTeacherId}
+              onAddTeacher={handleAddTeacher}
+              onRemoveTeacher={handleRemoveTeacher}
+              onSetPrimaryTeacher={setPrimaryTeacherId}
+              substituteTeacherId={substituteTeacherId}
+              onChangeSubstituteTeacherId={setSubstituteTeacherId}
+              isProposalMode={isProposalMode}
+              accent={accent}
             />
 
-            {/* CARD 3: PILIH MATERI UMUM / TAMBAHAN SESI */}
             <ScheduleMaterialsSection
               availableMaterials={availableMaterials}
               selectedMaterialIds={selectedMaterialIds}
               onAddMaterial={handleAddMaterial}
               onRemoveMaterial={handleRemoveMaterial}
+              preferredGenerationIds={preferredGenerationIds}
+              accent={accent}
             />
+          </div>
+        </form>
 
-            {/* CARD 4: TIM PENGAJAR & BADAL */}
-            <ScheduleTeachersSection
-              availableTeachers={availableTeachers}
-              selectedTeacherIds={selectedTeacherIds}
-              primaryTeacherId={primaryTeacherId}
-              setPrimaryTeacherId={setPrimaryTeacherId}
-              substituteTeacherId={substituteTeacherId}
-              setSubstituteTeacherId={setSubstituteTeacherId}
-              onAddTeacher={handleAddTeacher}
-              onRemoveTeacher={handleRemoveTeacher}
-            />
-
-            {/* CARD 5: WAKTU, TEMPAT & PENGULANGAN */}
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs space-y-4">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 uppercase tracking-wider">
-                <Clock className="w-4 h-4 text-teal-600" />
-                <span>5. Waktu &amp; Tempat Pelaksanaan</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700">
-                    Tanggal <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    value={dateStr}
-                    onChange={(e) => setDateStr(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-800 font-medium"
-                    required
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700">
-                    Mulai (WIB) <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="time"
-                    value={startTimeStr}
-                    onChange={(e) => setStartTimeStr(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-800 font-medium"
-                    required
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700">
-                    Selesai (WIB) <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="time"
-                    value={endTimeStr}
-                    onChange={(e) => setEndTimeStr(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-800 font-medium"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                <div className="sm:col-span-2 space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700">
-                    Nama Tempat / Masjid{' '}
-                    <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={venuePlaceName}
-                    onChange={(e) => setVenuePlaceName(e.target.value)}
-                    placeholder="Contoh: Masjid Al-Barokah, Gedung Pertemuan..."
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-800 font-medium"
-                    required
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700">
-                    Tipe Tempat
-                  </label>
-                  <select
-                    value={venueType}
-                    onChange={(e) => setVenueType(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-800 font-medium"
-                  >
-                    <option value="MASJID">Masjid / Musholla</option>
-                    <option value="RUMAH">Rumah Jamaah</option>
-                    <option value="AULA">Aula / Gedung</option>
-                    <option value="ONLINE">Daring (Online)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-1.5 pt-1">
-                <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                  <span>Catatan Sesi Pengajian (Opsional)</span>
-                  <span className="text-xs text-slate-500 font-normal">
-                    Maks. 500 karakter
-                  </span>
-                </label>
-                <textarea
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  rows={3}
-                  maxLength={500}
-                  placeholder="Contoh: Membawa perlengkapan alat tulis dan mushaf Al-Qur'an, hadir tepat waktu..."
-                  className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-800 font-medium placeholder:text-slate-400 resize-none"
-                />
-              </div>
-
-              {!isEditMode && (
-                <div className="pt-2 border-t border-slate-100">
-                  <div
-                    onClick={() => setIsRecurringWeekly(!isRecurringWeekly)}
-                    className={`p-3.5 rounded-2xl border transition-all cursor-pointer flex items-start gap-3 select-none ${
-                      isRecurringWeekly
-                        ? 'bg-teal-50/60 border-teal-300 ring-1 ring-teal-400/30'
-                        : 'bg-slate-50/60 border-slate-200/80 hover:bg-slate-100/60'
-                    }`}
-                  >
-                    <div
-                      className={`w-5 h-5 rounded-lg flex items-center justify-center border mt-0.5 transition-colors ${
-                        isRecurringWeekly
-                          ? 'bg-teal-600 border-teal-600 text-white'
-                          : 'border-slate-300 bg-white'
-                      }`}
-                    >
-                      {isRecurringWeekly && (
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                      )}
-                    </div>
-
-                    <div className="space-y-1 flex-1">
-                      <div className="flex items-center gap-2">
-                        <Repeat className="w-4 h-4 text-teal-600" />
-                        <span className="text-xs font-bold text-slate-900">
-                          Ulangi Setiap Pekan (Otomatis Buat 4 Pekan ke Depan)
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 leading-relaxed">
-                        Sistem akan membuat 4 sesi mandiri per pekan pada jam dan
-                        materi yang sama.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {isEditMode && !isProposalMode && (
-              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs space-y-3">
-                <label className="text-xs font-bold text-slate-700">
-                  Status Sesi Pengajian
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setStatus(ScheduleStatus.SCHEDULED)}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      status === ScheduleStatus.SCHEDULED
-                        ? 'bg-slate-100 border-slate-400 text-slate-900 shadow-2xs'
-                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    Terjadwal
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStatus(ScheduleStatus.ACTIVE)}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      status === ScheduleStatus.ACTIVE
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-900 shadow-2xs'
-                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    Berlangsung
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStatus(ScheduleStatus.COMPLETED)}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      status === ScheduleStatus.COMPLETED
-                        ? 'bg-indigo-50 border-indigo-500 text-indigo-900 shadow-2xs'
-                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    Selesai
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStatus(ScheduleStatus.CANCELLED)}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      status === ScheduleStatus.CANCELLED
-                        ? 'bg-rose-50 border-rose-400 text-rose-800 shadow-2xs'
-                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    Diliburkan
-                  </button>
-                </div>
+        {/* Banner Error & Peringatan Konflik Non-Blokir */}
+        {(errorMessage || isConfirmingConflict) && (
+          <div className="px-4 sm:px-6 py-3 border-t border-slate-100 bg-white shrink-0 space-y-2">
+            {errorMessage && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs sm:text-sm font-medium flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{errorMessage}</span>
               </div>
             )}
-          </form>
-        </div>
 
-        <div className="border-t border-slate-200/80 bg-white/95 backdrop-blur-md shrink-0 px-4 sm:px-6 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))]">
-          <div className="max-w-4xl mx-auto flex items-center justify-end gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isPending}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200/80 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-all cursor-pointer active:scale-95 disabled:opacity-50"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              form="schedule-form"
-              disabled={isPending}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-bold transition-all cursor-pointer active:scale-95 shadow-2xs disabled:opacity-50 flex items-center gap-2"
-            >
-              {isPending ? (
-                <>
-                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+            {isConfirmingConflict && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-amber-50 border border-amber-300/80 text-amber-900 space-y-1.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 text-xs font-bold">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      Terdeteksi {activeConflicts.length} potensi bentrok jadwal.
+                      Pastikan sesi paralel ini disengaja sebelum tetap menyimpan:
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setConflictReview(null)}
+                    className="text-xs font-semibold text-amber-700 hover:text-amber-900 shrink-0 cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+                <ul className="space-y-1 pl-6 text-xs text-amber-800 max-h-24 overflow-y-auto">
+                  {activeConflicts.map((c) => (
+                    <li key={c.scheduleId} className="leading-snug">
+                      <span className="font-semibold">{c.title}</span>{' '}
+                      <span className="text-amber-700">({c.timeLabel})</span> —{' '}
+                      <span className="font-medium">{c.reasons.join(', ')}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Footer Sticky */}
+        <div className="border-t border-slate-200/80 bg-white/95 backdrop-blur-md shrink-0 px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+          <div className="flex items-center justify-between gap-3">
+            <span className="hidden sm:inline-block text-xs font-medium text-slate-500 truncate">
+              {summaryText}
+            </span>
+
+            <div className="flex items-center justify-end gap-2.5 flex-1 sm:flex-initial">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={isPending}
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                form="schedule-form"
+                disabled={isPending}
+                className={`min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer active:scale-95 shadow-2xs disabled:opacity-50 flex items-center justify-center gap-2 ${
+                  isConfirmingConflict
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : accent.primaryButton
+                }`}
+              >
+                {isPending ? (
+                  <>
+                    <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    <span>
+                      {isProposalMode ? 'Mengirim...' : 'Menyimpan...'}
+                    </span>
+                  </>
+                ) : isConfirmingConflict ? (
+                  <span>Tetap Simpan ({activeConflicts.length} Peringatan)</span>
+                ) : (
                   <span>
-                    {isProposalMode ? 'Mengirim Pengajuan...' : 'Menyimpan...'}
+                    {isProposalMode
+                      ? isEditMode
+                        ? 'Perbarui Pengajuan'
+                        : repeatMode !== 'NONE' && recurringPreviewDates.length > 1
+                          ? `Ajukan ${recurringPreviewDates.length} Sesi`
+                          : 'Kirim Pengajuan'
+                      : isEditMode
+                        ? 'Simpan Perubahan'
+                        : repeatMode !== 'NONE' && recurringPreviewDates.length > 1
+                          ? `Simpan ${recurringPreviewDates.length} Sesi`
+                          : isDuplicateMode
+                            ? 'Buat Salinan Jadwal'
+                            : 'Simpan Jadwal'}
                   </span>
-                </>
-              ) : (
-                <span>
-                  {isProposalMode
-                    ? isEditMode
-                      ? 'Perbarui Pengajuan'
-                      : 'Kirim Pengajuan Jadwal'
-                    : isEditMode
-                      ? 'Simpan Perubahan'
-                      : 'Simpan Jadwal'}
-                </span>
-              )}
-            </button>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
       {notificationModalData && (
         <ScheduleChangeNotificationModal
-          isOpen={!!notificationModalData}
+          isOpen={Boolean(notificationModalData)}
           data={notificationModalData}
           onClose={() => {
             setNotificationModalData(null);

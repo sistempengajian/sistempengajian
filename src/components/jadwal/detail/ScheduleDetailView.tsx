@@ -1,12 +1,11 @@
 'use client';
 
-import React, { useState, useTransition } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import PageContainer from '@/components/ui/PageContainer';
 import {
-  Calendar as CalendarIcon,
   Clock,
   MapPin,
   User,
@@ -17,25 +16,20 @@ import {
   CheckCircle2,
   XCircle,
   Users,
-  BookOpen,
   ArrowLeft,
   Building2,
   GraduationCap,
-  Layers,
   FileText,
-  AlertCircle,
-  Sparkles,
   ExternalLink,
   ChevronRight,
   ChevronDown,
-  Target,
-  ShieldCheck,
-  Check,
-  MessageSquare,
-  Calendar1,
   Send,
+  MoreHorizontal,
+  BookOpen,
+  Info,
+  Copy,
 } from 'lucide-react';
-import { ScheduleStatus, ScheduleType, TierLevel, RollingTargetScope } from '@prisma/client';
+import { ScheduleStatus, TierLevel } from '@prisma/client';
 import {
   assignSubstituteTeacher,
   removeSubstituteTeacher,
@@ -46,6 +40,51 @@ import {
   broadcastScheduleReminderAction,
 } from '@/app/(protected)/jadwal/actions';
 import type { ScheduleNotificationData } from '../ScheduleChangeNotificationModal';
+import type {
+  AvailableTeacher,
+  AvailableClass,
+  AvailableMaterial,
+  AvailableGeneration,
+  ScopedOrganization,
+} from '../InteractiveCalendar';
+import { useToast } from '@/components/ui/Toast';
+import { useConfirm } from '@/components/ui/ConfirmModal';
+import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
+import { getScopedRoleCodesForTab, type RoleTabId } from '@/lib/role-context';
+import { getRoleTheme } from '@/lib/theme';
+import {
+  DETAIL_ACCENT_MAP,
+  DETAIL_DATE_FORMATTER,
+  DETAIL_SHORT_DATE_FORMATTER,
+  DETAIL_TIME_FORMATTER,
+  type ScheduleChecklistItemProgress,
+  type ScheduleMaterialProgress,
+  type ClassProgressBreakdown,
+  type FilteredTargetClassItem,
+  type ScheduleRolePermissions,
+  type StudentPersonalChecklistItemProgress,
+  type StudentPersonalMaterialProgress,
+  type StudentPersonalData,
+  type ScheduleProgressData,
+} from './scheduleDetailTypes';
+import {
+  BadalDelegationModal,
+  RejectProposalModal,
+  BroadcastReminderModal,
+} from './ScheduleDetailModals';
+import ScheduleMaterialsSection from './ScheduleMaterialsSection';
+
+export type {
+  ScheduleChecklistItemProgress,
+  ScheduleMaterialProgress,
+  ClassProgressBreakdown,
+  FilteredTargetClassItem,
+  ScheduleRolePermissions,
+  StudentPersonalChecklistItemProgress,
+  StudentPersonalMaterialProgress,
+  StudentPersonalData,
+  ScheduleProgressData,
+};
 
 const ScheduleFormModal = dynamic(() => import('../ScheduleFormModal'), {
   ssr: false,
@@ -54,87 +93,17 @@ const ScheduleChangeNotificationModal = dynamic(
   () => import('../ScheduleChangeNotificationModal'),
   { ssr: false }
 );
-import {
-  AvailableTeacher,
-  AvailableClass,
-  AvailableMaterial,
-  AvailableGeneration,
-  ScopedOrganization,
-} from '../InteractiveCalendar';
-import CircularProgressBar from '@/components/kurikulum/CircularProgressBar';
-import { useToast } from '@/components/ui/Toast';
-import { useConfirm } from '@/components/ui/ConfirmModal';
-
-export interface ScheduleChecklistItemProgress {
-  checklistItemId: string;
-  totalStudents: number;
-  completedCount: number;
-  percentage: number;
-  averageScore: number;
-}
-
-export interface ScheduleMaterialProgress {
-  materialId: string;
-  totalItems: number;
-  completedItemsSum: number;
-  totalPossibleCompletions: number;
-  percentage: number;
-  averageScore: number;
-  totalStudents: number;
-  completedStudents: number;
-  checklistItemsProgress: Record<string, ScheduleChecklistItemProgress>;
-}
-
-export interface ClassProgressBreakdown {
-  classId: string;
-  className: string;
-  totalStudents: number;
-  materialsProgress: Record<string, ScheduleMaterialProgress>;
-}
-
-export interface StudentPersonalChecklistItemProgress {
-  checklistItemId: string;
-  isCompleted: boolean;
-  score: number | null;
-  teacherFeedback?: string | null;
-  feedbackTags?: string[];
-  evaluatedAt?: string | null;
-}
-
-export interface StudentPersonalMaterialProgress {
-  materialId: string;
-  totalItems: number;
-  completedItems: number;
-  percentage: number;
-  averageScore: number;
-  isCompleted: boolean;
-  checklistItems: Record<string, StudentPersonalChecklistItemProgress>;
-}
-
-export interface StudentPersonalData {
-  studentId: string;
-  studentName: string;
-  avatarUrl?: string | null;
-  materialsProgress: Record<string, StudentPersonalMaterialProgress>;
-}
-
-export interface ScheduleProgressData {
-  mode: 'COLLECTIVE' | 'PERSONAL';
-  totalTargetStudents?: number;
-  targetStudentIds?: string[];
-  combined?: {
-    totalStudents: number;
-    scopeLabel: string;
-    materialsProgress: Record<string, ScheduleMaterialProgress>;
-  };
-  classesBreakdown?: ClassProgressBreakdown[];
-  studentsPersonal?: StudentPersonalData[];
-  activeStudentId?: string;
-  userRoleCategory?: 'SANTRI' | 'ORANG_TUA' | 'TEACHER' | 'PJ';
-}
 
 interface ScheduleDetailViewProps {
   schedule: any;
+  displayMaterials?: any[];
+  filteredTargetClasses?: FilteredTargetClassItem[];
+  studentAbsenceUrl?: string;
+  badalRequestUrl?: string;
+  teacherLessonPlanUrl?: string;
+  studentGenerationId?: string | null;
+  studentGenerationName?: string | null;
+  rolePermissions?: ScheduleRolePermissions;
   canManage: boolean;
   canDelegateBadal?: boolean;
   canEdit?: boolean;
@@ -150,18 +119,86 @@ interface ScheduleDetailViewProps {
   currentUserOrgId?: string | null;
   userTierLevel?: 'DAERAH' | 'DESA' | 'KELOMPOK' | null;
   roleCodes?: string[];
+  allRoleCodes?: string[];
+  initialActiveRole?: RoleTabId;
   progressData?: ScheduleProgressData;
 }
 
+const QUICK_STATUS_OPTIONS: Array<{
+  status: ScheduleStatus;
+  label: string;
+  dotClass: string;
+}> = [
+  {
+    status: ScheduleStatus.SCHEDULED,
+    label: 'Terjadwal',
+    dotClass: 'bg-amber-500',
+  },
+  {
+    status: ScheduleStatus.ACTIVE,
+    label: 'Sedang Berlangsung',
+    dotClass: 'bg-emerald-500',
+  },
+  {
+    status: ScheduleStatus.COMPLETED,
+    label: 'Selesai',
+    dotClass: 'bg-indigo-500',
+  },
+  {
+    status: ScheduleStatus.CANCELLED,
+    label: 'Diliburkan',
+    dotClass: 'bg-rose-500',
+  },
+];
+
+const PERSONAL_ATTENDANCE_BADGE: Record<
+  string,
+  { label: string; pillClass: string; dotClass: string }
+> = {
+  HADIR: {
+    label: 'Hadir',
+    pillClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    dotClass: 'bg-emerald-500',
+  },
+  TERLAMBAT: {
+    label: 'Terlambat',
+    pillClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    dotClass: 'bg-amber-500',
+  },
+  IZIN: {
+    label: 'Izin',
+    pillClass: 'bg-sky-50 text-sky-700 border-sky-200',
+    dotClass: 'bg-sky-500',
+  },
+  SAKIT: {
+    label: 'Sakit',
+    pillClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    dotClass: 'bg-amber-500',
+  },
+  ALPA: {
+    label: 'Alpa',
+    pillClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    dotClass: 'bg-rose-500',
+  },
+};
+
 export default function ScheduleDetailView({
   schedule,
+  displayMaterials,
+  filteredTargetClasses,
+  studentAbsenceUrl,
+  badalRequestUrl,
+  teacherLessonPlanUrl,
+  studentGenerationId = null,
+  studentGenerationName = null,
+  rolePermissions,
   canManage,
   canDelegateBadal = false,
   canEdit = false,
   canDelete = false,
   canApprove = false,
   requestedByUser = null,
-  currentUserId,
+  currentUserId = undefined,
   availableTeachers = [],
   availableClasses = [],
   availableMaterials = [],
@@ -170,29 +207,209 @@ export default function ScheduleDetailView({
   currentUserOrgId = null,
   userTierLevel,
   roleCodes = [],
+  allRoleCodes = [],
+  initialActiveRole,
   progressData,
 }: ScheduleDetailViewProps) {
   const router = useRouter();
+  const activeRoleCtx = useActiveRole();
+  const currentActiveRole = activeRoleCtx?.activeRole || initialActiveRole;
+
+  const baseRoles = allRoleCodes.length > 0 ? allRoleCodes : roleCodes;
+  const effectiveRoleCodes = useMemo(
+    () =>
+      currentActiveRole && (activeRoleCtx?.availableRoles.length ?? 0) > 0
+        ? getScopedRoleCodesForTab(currentActiveRole, baseRoles)
+        : roleCodes.length > 0
+          ? roleCodes
+          : baseRoles,
+    [currentActiveRole, activeRoleCtx?.availableRoles.length, baseRoles, roleCodes]
+  );
+
+  const theme = getRoleTheme(effectiveRoleCodes);
+  const accent = DETAIL_ACCENT_MAP[theme.roleKey] || DETAIL_ACCENT_MAP.PENGAJAR;
+
+  // Guard client UI agar langsung selaras per bucket peran saat berpindah tab di FloatingRoleSwitcher (0ms tanpa privilege leak)
+  const isManageRoleTab = !currentActiveRole || currentActiveRole === 'manage';
+  const isTeacherRoleTab = currentActiveRole === 'teacher';
+  const isParentRoleTab = currentActiveRole === 'parent';
+  const isStudentRoleTab = currentActiveRole === 'student';
+
+  const effectiveCanManage = rolePermissions
+    ? isManageRoleTab && rolePermissions.manage.canManage
+    : canManage && isManageRoleTab;
+  const effectiveCanApprove = rolePermissions
+    ? isManageRoleTab && rolePermissions.manage.canApprove
+    : canApprove && isManageRoleTab;
+  const effectiveCanEdit = rolePermissions
+    ? isManageRoleTab
+      ? rolePermissions.manage.canEdit
+      : isTeacherRoleTab
+        ? rolePermissions.teacher.canEdit
+        : false
+    : canEdit && isManageRoleTab;
+  const effectiveCanDelete = rolePermissions
+    ? isManageRoleTab
+      ? rolePermissions.manage.canDelete
+      : isTeacherRoleTab
+        ? rolePermissions.teacher.canDelete
+        : false
+    : canDelete && isManageRoleTab;
+  const effectiveCanDelegateBadal = rolePermissions
+    ? isManageRoleTab
+      ? rolePermissions.manage.canDelegateBadal
+      : isTeacherRoleTab
+        ? rolePermissions.teacher.canDelegateBadal
+        : false
+    : canDelegateBadal && (isManageRoleTab || isTeacherRoleTab);
+  const effectiveCanRequestBadal = rolePermissions
+    ? isManageRoleTab
+      ? rolePermissions.manage.canRequestBadal
+      : isTeacherRoleTab
+        ? rolePermissions.teacher.canRequestBadal
+        : false
+    : effectiveCanDelegateBadal;
+  const effectiveCanBroadcast = rolePermissions
+    ? isManageRoleTab
+      ? rolePermissions.manage.canBroadcast
+      : isTeacherRoleTab
+        ? rolePermissions.teacher.canBroadcast
+        : false
+    : effectiveCanManage || effectiveCanEdit;
+
+  const isPersonal = Boolean(
+    isParentRoleTab ||
+      isStudentRoleTab ||
+      (!isManageRoleTab && !isTeacherRoleTab && progressData?.mode === 'PERSONAL')
+  );
+  const isParentMode =
+    isParentRoleTab ||
+    (!isStudentRoleTab &&
+      !isManageRoleTab &&
+      !isTeacherRoleTab &&
+      progressData?.userRoleCategory === 'ORANG_TUA');
+  const isStudentMode =
+    isStudentRoleTab ||
+    (!isParentRoleTab &&
+      !isManageRoleTab &&
+      !isTeacherRoleTab &&
+      progressData?.userRoleCategory === 'SANTRI');
+
+  const effectiveCanOpenPresensi = rolePermissions
+    ? isManageRoleTab
+      ? rolePermissions.manage.canOpenPresensi
+      : isTeacherRoleTab
+        ? rolePermissions.teacher.canOpenPresensi
+        : isParentMode
+          ? rolePermissions.parent.canOpenPresensi
+          : isStudentMode
+            ? rolePermissions.student.canOpenPresensi
+            : true
+    : true;
+  const isTeacherPreviewNonAssignee = Boolean(
+    rolePermissions &&
+      isTeacherRoleTab &&
+      !rolePermissions.teacher.isAssignedOrHomeroom
+  );
+  const isStudentPreviewNonParticipant = Boolean(
+    rolePermissions &&
+      isStudentMode &&
+      !rolePermissions.student.isParticipant
+  );
+  const isParentPreviewNonParticipant = Boolean(
+    rolePermissions &&
+      isParentMode &&
+      !rolePermissions.parent.isParticipant
+  );
+  const previewModeLabel = isTeacherPreviewNonAssignee
+    ? 'Tampilan Tinjau Pengajar Non-Pengampu'
+    : isStudentPreviewNonParticipant
+      ? 'Tampilan Tinjau Santri Non-Peserta'
+      : isParentPreviewNonParticipant
+        ? 'Tampilan Tinjau Wali Santri Non-Peserta'
+        : null;
+
+  const isRoleSwitching = Boolean(activeRoleCtx?.isRoleSwitching);
+  const isDataRoleStale =
+    Boolean(progressData) &&
+    ((isPersonal && progressData?.mode !== 'PERSONAL') ||
+      (!isPersonal && progressData?.mode === 'PERSONAL'));
+  const isSyncingRoleView = isRoleSwitching || isDataRoleStale;
+
+  const [activeTab, setActiveTab] = useState<'materi' | 'tim' | 'info'>('materi');
+  const [isStatusMenuOpen, setIsStatusMenuOpen] = useState(false);
+  const [isActionMenuOpen, setIsActionMenuOpen] = useState(false);
+  const statusMenuRef = useRef<HTMLDivElement>(null);
+  const actionMenuRef = useRef<HTMLDivElement>(null);
+
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [isDuplicateModalOpen, setIsDuplicateModalOpen] = useState(false);
   const [isBadalModalOpen, setIsBadalModalOpen] = useState(false);
   const [selectedSubstituteId, setSelectedSubstituteId] = useState('');
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectionReason, setRejectionReason] = useState('');
   const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
-  const [broadcastStatus, setBroadcastStatus] = useState<{ success?: boolean; message?: string } | null>(null);
-  const [notificationModalData, setNotificationModalData] = useState<ScheduleNotificationData | null>(null);
+  const [broadcastStatus, setBroadcastStatus] = useState<{
+    success?: boolean;
+    message?: string;
+  } | null>(null);
+  const [notificationModalData, setNotificationModalData] =
+    useState<ScheduleNotificationData | null>(null);
+  const [showAllClasses, setShowAllClasses] = useState(false);
   const [isPending, startTransition] = useTransition();
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
 
-  const isPersonal = progressData?.mode === 'PERSONAL';
+  // Reset state lokal & popover saat pengguna melakukan switch role
+  useEffect(() => {
+    setActiveTab('materi');
+    setSelectedClassFilter('ALL');
+    setIsStatusMenuOpen(false);
+    setIsActionMenuOpen(false);
+    setIsEditModalOpen(false);
+    setIsDuplicateModalOpen(false);
+    setIsBadalModalOpen(false);
+    setIsBroadcastModalOpen(false);
+    setRejectModalOpen(false);
+  }, [currentActiveRole]);
 
-  // State untuk filter personal (pilih anak jika orang tua memiliki >1 anak)
+  useEffect(() => {
+    if (!isStatusMenuOpen && !isActionMenuOpen) return;
+
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (isStatusMenuOpen && !statusMenuRef.current?.contains(target)) {
+        setIsStatusMenuOpen(false);
+      }
+      if (isActionMenuOpen && !actionMenuRef.current?.contains(target)) {
+        setIsActionMenuOpen(false);
+      }
+    };
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsStatusMenuOpen(false);
+        setIsActionMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isStatusMenuOpen, isActionMenuOpen]);
+
   const [selectedChildId, setSelectedChildId] = useState<string>(() => {
-    return progressData?.activeStudentId || progressData?.studentsPersonal?.[0]?.studentId || '';
+    return (
+      progressData?.activeStudentId ||
+      progressData?.studentsPersonal?.[0]?.studentId ||
+      ''
+    );
   });
 
-  const activePersonalStudent = React.useMemo(() => {
+  const activePersonalStudent = useMemo(() => {
     if (!progressData?.studentsPersonal) return null;
     return (
       progressData.studentsPersonal.find((s) => s.studentId === selectedChildId) ||
@@ -201,89 +418,93 @@ export default function ScheduleDetailView({
     );
   }, [progressData?.studentsPersonal, selectedChildId]);
 
-  // State filter per kelas untuk sesi gabungan (Mode Kolektif)
   const [selectedClassFilter, setSelectedClassFilter] = useState<'ALL' | string>('ALL');
 
-  const activeMaterialsProgress = React.useMemo(() => {
-    if (!progressData || isPersonal) return {};
-    if (selectedClassFilter === 'ALL') {
+  const safeSelectedClassFilter = useMemo(() => {
+    if (selectedClassFilter === 'ALL') return 'ALL';
+    const exists = progressData?.classesBreakdown?.some(
+      (c) => c.classId === selectedClassFilter
+    );
+    return exists ? selectedClassFilter : 'ALL';
+  }, [progressData?.classesBreakdown, selectedClassFilter]);
+
+  const activeMaterialsProgress = useMemo(() => {
+    if (!progressData || progressData.mode === 'PERSONAL') return {};
+    if (safeSelectedClassFilter === 'ALL') {
       return progressData.combined?.materialsProgress || {};
     }
     const foundClass = progressData.classesBreakdown?.find(
-      (c) => c.classId === selectedClassFilter
+      (c) => c.classId === safeSelectedClassFilter
     );
-    return foundClass ? foundClass.materialsProgress : progressData.combined?.materialsProgress || {};
-  }, [progressData, selectedClassFilter, isPersonal]);
+    return foundClass
+      ? foundClass.materialsProgress
+      : progressData.combined?.materialsProgress || {};
+  }, [progressData, safeSelectedClassFilter]);
 
-  const activeTotalStudents = React.useMemo(() => {
-    if (!progressData || isPersonal) return 0;
-    if (selectedClassFilter === 'ALL') {
-      return progressData.combined?.totalStudents || 0;
+  // Materi & kelas peserta yang sudah disaring dari kelas tanpa santri
+  const resolvedMaterials = useMemo(
+    () => displayMaterials ?? schedule.scheduleMaterials ?? [],
+    [displayMaterials, schedule.scheduleMaterials]
+  );
+
+  const resolvedTargetClasses: FilteredTargetClassItem[] = useMemo(() => {
+    if (filteredTargetClasses) return filteredTargetClasses;
+    if (schedule.targetClasses && schedule.targetClasses.length > 0) {
+      return schedule.targetClasses
+        .filter((tc: any) => Boolean(tc.class))
+        .map((tc: any) => ({
+          classId: tc.class.id,
+          className: tc.class.name,
+          tierLevel: tc.class.tierLevel,
+          generationId: tc.class.generationId,
+          generationName: tc.class.generation?.name || null,
+          totalStudents: 0,
+        }));
     }
-    const foundClass = progressData.classesBreakdown?.find(
-      (c) => c.classId === selectedClassFilter
-    );
-    return foundClass ? foundClass.totalStudents : progressData.combined?.totalStudents || 0;
-  }, [progressData, selectedClassFilter, isPersonal]);
-
-  // State accordion untuk Capaian Materi
-  const [expandedMaterialIds, setExpandedMaterialIds] = useState<Record<string, boolean>>(() => {
-    const initial: Record<string, boolean> = {};
-    if (schedule.scheduleMaterials && schedule.scheduleMaterials.length > 0) {
-      // Default: buka materi pertama agar capaian langsung terlihat oleh pengguna
-      const firstId = schedule.scheduleMaterials[0].material?.id || schedule.scheduleMaterials[0].id || 'mat-0';
-      initial[firstId] = true;
+    if (schedule.class) {
+      return [
+        {
+          classId: schedule.class.id,
+          className: schedule.class.name,
+          tierLevel: schedule.class.tierLevel,
+          generationId: schedule.class.generationId,
+          generationName: schedule.class.generation?.name || null,
+          totalStudents: 0,
+        },
+      ];
     }
-    return initial;
-  });
+    return [];
+  }, [filteredTargetClasses, schedule.targetClasses, schedule.class]);
 
-  const toggleMaterialAccordion = (id: string) => {
-    setExpandedMaterialIds((prev) => ({
-      ...prev,
-      [id]: !prev[id],
-    }));
-  };
-
-  const areAllMaterialsExpanded =
-    (schedule.scheduleMaterials?.length ?? 0) > 0 &&
-    schedule.scheduleMaterials.every(
-      (sm: any, idx: number) => expandedMaterialIds[sm.material?.id || sm.id || `mat-${idx}`]
-    );
-
-  const toggleAllMaterials = () => {
-    if (areAllMaterialsExpanded) {
-      setExpandedMaterialIds({});
-    } else {
-      const allOpen: Record<string, boolean> = {};
-      schedule.scheduleMaterials?.forEach((sm: any, idx: number) => {
-        const id = sm.material?.id || sm.id || `mat-${idx}`;
-        allOpen[id] = true;
-      });
-      setExpandedMaterialIds(allOpen);
-    }
-  };
+  const displayedClassCount = resolvedTargetClasses.length;
+  const hasClassTarget =
+    schedule.targetScope === 'KELAS' ||
+    (schedule.targetClasses?.length ?? 0) > 0 ||
+    Boolean(schedule.class);
 
   const start = new Date(schedule.startTime);
   const end = new Date(schedule.endTime);
   const durationMinutes = Math.round((end.getTime() - start.getTime()) / (1000 * 60));
 
   const primaryTeacherRel = schedule.teachers?.find((t: any) => t.isPrimary);
-  const coTeacherRels = schedule.teachers?.filter((t: any) => !t.isPrimary && !t.isSubstitute) || [];
-  const substituteTeacherRels = schedule.teachers?.filter((t: any) => t.isSubstitute) || [];
-  const substituteTeacherRel = substituteTeacherRels[0];
+  const coTeacherRels =
+    schedule.teachers?.filter((t: any) => !t.isPrimary && !t.isSubstitute) || [];
+  const substituteTeacherRels =
+    schedule.teachers?.filter((t: any) => t.isSubstitute) || [];
 
-  const isScheduleCompleted = schedule.status === 'COMPLETED' || schedule.status === 'CANCELLED';
-  const hasActiveSession = !isScheduleCompleted && schedule.attendanceSessions?.some((s: any) => s.isActive);
+  const isScheduleCompleted =
+    schedule.status === 'COMPLETED' || schedule.status === 'CANCELLED';
+  const hasActiveSession =
+    !isScheduleCompleted &&
+    schedule.attendanceSessions?.some((s: any) => s.isActive);
   const latestSession = schedule.attendanceSessions?.[0];
-  const isCombined = (schedule.targetClasses?.length ?? 0) > 1;
+  const isCombined = hasClassTarget ? displayedClassCount > 1 : false;
 
-  // Total santri sasaran jadwal
   const totalTargetStudents =
     progressData?.totalTargetStudents ??
     progressData?.combined?.totalStudents ??
-    (isPersonal ? (progressData?.studentsPersonal?.length || 1) : 0);
+    (isPersonal ? progressData?.studentsPersonal?.length || 1 : 0);
 
-  // Hitung ringkasan presensi jika ada catatan (filter hanya santri target jadwal jika targetStudentIds tersedia)
   const rawRecords = latestSession?.records || [];
   const targetStudentSet =
     progressData?.targetStudentIds && progressData.targetStudentIds.length > 0
@@ -293,18 +514,47 @@ export default function ScheduleDetailView({
     ? rawRecords.filter((r: any) => targetStudentSet.has(r.studentId))
     : rawRecords;
 
-  const hadirCount = attendanceRecords.filter((r: any) => r.status === 'HADIR' || r.status === 'TERLAMBAT').length;
+  const hadirCount = attendanceRecords.filter(
+    (r: any) => r.status === 'HADIR' || r.status === 'TERLAMBAT'
+  ).length;
   const izinCount = attendanceRecords.filter((r: any) => r.status === 'IZIN').length;
   const sakitCount = attendanceRecords.filter((r: any) => r.status === 'SAKIT').length;
-  const explicitAlpaCount = attendanceRecords.filter((r: any) => r.status === 'ALPA').length;
+  const explicitAlpaCount = attendanceRecords.filter(
+    (r: any) => r.status === 'ALPA'
+  ).length;
 
   const totalAccountedPresentOrExcused = hadirCount + izinCount + sakitCount;
-  // Jika ada totalTargetStudents, santri yang belum absen otomatis terhitung sebagai ALPA / Belum Absen
-  const alpaCount = totalTargetStudents > 0
-    ? Math.max(0, totalTargetStudents - totalAccountedPresentOrExcused)
-    : explicitAlpaCount;
+  const alpaCount =
+    totalTargetStudents > 0
+      ? Math.max(0, totalTargetStudents - totalAccountedPresentOrExcused)
+      : explicitAlpaCount;
+
+  const attendanceDenom = Math.max(1, totalTargetStudents);
+  const hadirPct = Math.min(100, Math.round((hadirCount / attendanceDenom) * 100));
+  const izinPct = Math.min(100 - hadirPct, Math.round((izinCount / attendanceDenom) * 100));
+  const sakitPct = Math.min(
+    100 - hadirPct - izinPct,
+    Math.round((sakitCount / attendanceDenom) * 100)
+  );
+
+  const activePersonalRecord = activePersonalStudent
+    ? rawRecords.find((r: any) => r.studentId === activePersonalStudent.studentId)
+    : null;
+  const personalBadge = activePersonalRecord?.status
+    ? PERSONAL_ATTENDANCE_BADGE[activePersonalRecord.status] || {
+        label: activePersonalRecord.status,
+        pillClass: 'bg-slate-100 text-slate-600 border-slate-200',
+        dotClass: 'bg-slate-400',
+      }
+    : {
+        label: 'Belum Absen',
+        pillClass: 'bg-slate-100 text-slate-600 border-slate-200',
+        dotClass: 'bg-slate-400',
+      };
 
   const handleStatusChange = (newStatus: ScheduleStatus) => {
+    setIsStatusMenuOpen(false);
+    if (newStatus === schedule.status) return;
     startTransition(async () => {
       const res = await updateScheduleStatus(schedule.id, newStatus);
       if (res.error) {
@@ -332,6 +582,7 @@ export default function ScheduleDetailView({
   };
 
   const handleRemoveBadal = () => {
+    setIsActionMenuOpen(false);
     openConfirm(
       {
         title: 'Cabut Delegasi Badal?',
@@ -353,22 +604,51 @@ export default function ScheduleDetailView({
   };
 
   const handleDelete = () => {
+    setIsActionMenuOpen(false);
     openConfirm(
       {
         title: 'Hapus Jadwal Pengajian?',
-        description: 'Apakah Anda yakin ingin menghapus jadwal pengajian ini? Tindakan ini tidak dapat dibatalkan.',
+        description:
+          'Apakah Anda yakin ingin menghapus jadwal pengajian ini? Tindakan ini tidak dapat dibatalkan.',
         variant: 'danger',
         confirmText: 'Ya, Hapus',
       },
       async () => {
-        startTransition(async () => {
-          const res = await deleteSchedule(schedule.id);
-          if (res.error) {
-            toast.error(res.error);
-          } else {
-            router.push('/jadwal');
-          }
-        });
+        const res = await deleteSchedule(schedule.id);
+        if ('code' in res && res.code === 'HAS_ATTENDANCE' && effectiveCanManage) {
+          setTimeout(() => {
+            openConfirm(
+              {
+                title: 'Sesi Sudah Ada Presensi',
+                description:
+                  'Jadwal ini tidak dapat dihapus permanen karena sudah memiliki data absensi santri. Ubah status sesi menjadi DILIBURKAN saja?',
+                variant: 'warning',
+                confirmText: 'Ya, Liburkan Sesi',
+              },
+              async () => {
+                const statusRes = await updateScheduleStatus(
+                  schedule.id,
+                  ScheduleStatus.CANCELLED
+                );
+                if (statusRes.error) {
+                  toast.error(statusRes.error);
+                } else if (statusRes.needsConfirmation && statusRes.notificationData) {
+                  setNotificationModalData(statusRes.notificationData);
+                  router.refresh();
+                } else {
+                  toast.success('Status jadwal diubah menjadi Diliburkan.');
+                  router.refresh();
+                }
+              }
+            );
+          }, 380);
+          return;
+        }
+        if (res.error) {
+          toast.error(res.error);
+        } else {
+          router.push('/jadwal');
+        }
       }
     );
   };
@@ -380,11 +660,15 @@ export default function ScheduleDetailView({
       if ('error' in res && res.error) {
         setBroadcastStatus({ success: false, message: res.error });
       } else if ('success' in res && !res.success) {
-        setBroadcastStatus({ success: false, message: res.message || 'Gagal mengirimkan siaran pengingat.' });
+        setBroadcastStatus({
+          success: false,
+          message: res.message || 'Gagal mengirimkan siaran pengingat.',
+        });
       } else if ('success' in res && res.success) {
         setBroadcastStatus({
           success: true,
-          message: res.message || `Berhasil mengirimkan siaran pengingat WhatsApp.`,
+          message:
+            res.message || 'Berhasil mengirimkan siaran pengingat WhatsApp.',
         });
       }
     });
@@ -394,7 +678,8 @@ export default function ScheduleDetailView({
     openConfirm(
       {
         title: 'Setujui Pengajuan Jadwal?',
-        description: 'Setujui pengajuan jadwal pengajian ini agar resmi aktif bagi seluruh santri & pengajar?',
+        description:
+          'Setujui pengajuan jadwal pengajian ini agar resmi aktif bagi seluruh santri & pengajar?',
         variant: 'info',
         confirmText: 'Ya, Setujui',
       },
@@ -422,117 +707,172 @@ export default function ScheduleDetailView({
         toast.error(res.error);
       } else {
         setRejectModalOpen(false);
+        setRejectionReason('');
         router.refresh();
       }
     });
   };
 
-  // Status badge styling
-  const getStatusBadge = (status: ScheduleStatus) => {
+  const getStatusBadgeConfig = (status: ScheduleStatus) => {
     if (schedule.approvalStatus === 'PENDING') {
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-900 border border-amber-300">
-          <Clock className="w-3.5 h-3.5 text-amber-600" />
-          Menunggu Persetujuan PJ
-        </span>
-      );
+      return {
+        label: 'Menunggu Persetujuan PJ',
+        pillClass: 'bg-amber-50 text-amber-900 border-amber-300',
+        dotClass: 'bg-amber-500',
+        pulse: false,
+      };
     }
     if (schedule.approvalStatus === 'REJECTED') {
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-900 border border-rose-300">
-          <XCircle className="w-3.5 h-3.5 text-rose-600" />
-          Pengajuan Ditolak
-        </span>
-      );
+      return {
+        label: 'Pengajuan Ditolak',
+        pillClass: 'bg-rose-50 text-rose-900 border-rose-300',
+        dotClass: 'bg-rose-500',
+        pulse: false,
+      };
     }
-
     switch (status) {
       case 'ACTIVE':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 animate-pulse">
-            <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
-            Sedang Berlangsung
-          </span>
-        );
+        return {
+          label: 'Sedang Berlangsung',
+          pillClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+          dotClass: 'bg-emerald-500',
+          pulse: true,
+        };
       case 'COMPLETED':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-            <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600" />
-            Selesai
-          </span>
-        );
+        return {
+          label: 'Selesai',
+          pillClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+          dotClass: 'bg-indigo-500',
+          pulse: false,
+        };
       case 'CANCELLED':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-            <XCircle className="w-3.5 h-3.5 text-rose-600" />
-            Diliburkan
-          </span>
-        );
+        return {
+          label: 'Diliburkan',
+          pillClass: 'bg-rose-50 text-rose-700 border-rose-200',
+          dotClass: 'bg-rose-500',
+          pulse: false,
+        };
       case 'SCHEDULED':
       default:
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-            <Clock className="w-3.5 h-3.5 text-amber-600" />
-            Terjadwal
-          </span>
-        );
+        return {
+          label: 'Terjadwal',
+          pillClass: 'bg-amber-50 text-amber-800 border-amber-200',
+          dotClass: 'bg-amber-500',
+          pulse: false,
+        };
     }
   };
 
-  const getTierBadge = (tier: TierLevel) => {
+  const getTierLabel = (tier: TierLevel) => {
     switch (tier) {
       case 'DAERAH':
-        return (
-          <span className="inline-flex items-center gap-1 text-xs font-semibold mr-1">
-            <Building2 className="w-3.5 h-3.5 text-emerald-600" />
-            Daerah
-          </span>
-        );
+        return 'Daerah';
       case 'DESA':
-        return (
-          <span className="inline-flex items-center gap-1 text-xs font-semibold mr-1">
-            <Building2 className="w-3.5 h-3.5 text-emerald-600" />
-            Desa
-          </span>
-        );
+        return 'Desa';
       case 'KELOMPOK':
       default:
-        return (
-          <span className="inline-flex items-center gap-1 text-xs font-semibold mr-1">
-            <Building2 className="w-3.5 h-3.5 text-emerald-600" />
-            Kelompok
-          </span>
-        );
+        return 'Kelompok';
     }
   };
 
+  const scheduleTypeLabel =
+    schedule.scheduleType === 'REGULAR_ROUTINE'
+      ? 'Rutin Mingguan'
+      : schedule.scheduleType === 'PRIVATE_REMEDIAL'
+        ? 'Private / Remedial'
+        : schedule.scheduleType === 'EVENT_AKBAR'
+          ? 'Event Akbar'
+          : 'Sesi Pengajian';
+
+  const primaryCtaLabel = isStudentMode
+    ? isScheduleCompleted
+      ? 'Lihat Riwayat Presensi'
+      : 'Scan Presensi QR'
+    : isParentMode
+      ? isScheduleCompleted
+        ? 'Lihat Presensi Ananda'
+        : 'Riwayat Presensi Anak'
+      : hasActiveSession
+        ? 'Cockpit Presensi (Aktif)'
+        : isScheduleCompleted
+          ? 'Lihat Data Presensi'
+          : 'Buka Presensi QR';
+
+  const isApprovedOrDefault =
+    schedule.approvalStatus === 'APPROVED' || !schedule.approvalStatus;
+  const canInteractiveStatus = effectiveCanManage && isApprovedOrDefault;
+
+  const resolvedStudentAbsenceUrl =
+    activePersonalStudent?.absenceRequestUrl || studentAbsenceUrl;
+  const canShowStudentAbsenceMagicLink =
+    isStudentMode &&
+    !isScheduleCompleted &&
+    Boolean(resolvedStudentAbsenceUrl) &&
+    (rolePermissions ? rolePermissions.student.canSubmitAbsence : true);
+  const canShowParentAbsenceButton =
+    isParentMode &&
+    !isScheduleCompleted &&
+    (rolePermissions ? rolePermissions.parent.canSubmitAbsence : true);
+  const canShowBadalMagicLink =
+    !isPersonal &&
+    !isScheduleCompleted &&
+    Boolean(badalRequestUrl) &&
+    effectiveCanRequestBadal;
+  const canShowTeacherLessonPlan =
+    !isPersonal &&
+    isTeacherRoleTab &&
+    !previewModeLabel &&
+    Boolean(teacherLessonPlanUrl) &&
+    (rolePermissions ? rolePermissions.teacher.canOpenLessonPlan : true);
+
+  const showBroadcastBtn =
+    !isPersonal && !isScheduleCompleted && effectiveCanBroadcast;
+  const effectiveCanDuplicate = effectiveCanManage || effectiveCanEdit;
+  const hasOverflowActions =
+    showBroadcastBtn ||
+    effectiveCanEdit ||
+    effectiveCanDuplicate ||
+    effectiveCanDelegateBadal ||
+    canShowBadalMagicLink ||
+    effectiveCanDelete;
+
+  const fullTitle =
+    isCombined && !schedule.title.toLowerCase().includes('gabungan')
+      ? `${schedule.title} Gabungan`
+      : schedule.title;
+
+  const teacherNamesText =
+    schedule.teachers
+      ?.map((t: any) => t.teacher?.fullName)
+      .filter(Boolean)
+      .join(', ') || '';
+
+  const statusConfig = getStatusBadgeConfig(schedule.status);
+
+  const targetSummaryText = hasClassTarget
+    ? `${totalTargetStudents} Santri · ${displayedClassCount} Kelas`
+    : schedule.targetScope === 'GENERASI'
+      ? `${totalTargetStudents} Santri · ${schedule.targetGenerations?.length || 0} Jenjang`
+      : `${totalTargetStudents} Santri · ${schedule.organization?.name || 'Se-wilayah'}`;
+
   return (
-    <PageContainer variant="medium" className="space-y-6 animate-fade-in pb-16">
-      {/* 1. Top Navigation & Breadcrumbs */}
-      <div className="flex flex-col items-start justify-between gap-3">
-        <div>
-          <Link
-            href="/jadwal"
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-100/80 border border-slate-200/80 transition-all active:scale-95 shadow-2xs"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Kembali ke Jadwal</span>
-          </Link>
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
-          <Link href="/jadwal" className="hover:text-teal-700 transition-colors">
-            Jadwal
-          </Link>
-          <ChevronRight className="w-3.5 h-3.5" />
-          <span className="text-slate-700 font-semibold truncate max-w-[200px]">
-            {schedule.title}
-          </span>
-        </div>
+    <PageContainer variant="medium" className="space-y-4 animate-fade-in">
+      {/* 1. Minimal Single-Line Breadcrumb Topbar */}
+      <div className="flex items-center gap-2 text-xs pr-12 sm:pr-0 min-w-0">
+        <Link
+          href="/jadwal"
+          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-slate-700 hover:text-slate-900 bg-white/90 backdrop-blur-md hover:bg-white border border-white/90 transition-all active:scale-95 shadow-[0_6px_16px_-6px_rgba(15,23,42,0.10)] shrink-0"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Jadwal</span>
+        </Link>
+        <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+        <span className="text-slate-800 font-semibold truncate">{fullTitle}</span>
       </div>
 
-      {/* Approval Status Banner */}
+      {/* Approval Status Banner (when PENDING or REJECTED) */}
       {schedule.approvalStatus === 'PENDING' && (
-        <div className="p-4 sm:p-5 rounded-3xl bg-amber-50/90 border border-amber-200/80 shadow-2xs space-y-3">
+        <div className="p-4 sm:p-5 rounded-3xl bg-amber-50/95 border border-amber-200/80 shadow-xs space-y-3">
           <div className="flex items-start justify-between gap-3 flex-wrap sm:flex-nowrap">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 border border-amber-200">
@@ -540,29 +880,31 @@ export default function ScheduleDetailView({
               </div>
               <div className="space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm sm:text-base font-bold text-amber-950">
+                  <h2 className="text-sm sm:text-base font-bold text-amber-950">
                     Pengajuan Jadwal / Sesi Pengajian
-                  </h3>
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-200/80 text-amber-900 border border-amber-300">
+                  </h2>
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-200/80 text-amber-900 border border-amber-300">
                     Menunggu Persetujuan PJ
                   </span>
                 </div>
                 <p className="text-xs text-amber-800 leading-relaxed">
                   {requestedByUser
-                    ? `Diajukan oleh ${requestedByUser.fullName} (${schedule.requesterType === 'WALI_KELAS' ? 'Wali Kelas' : 'Pengajar'}). `
+                    ? `Diajukan oleh ${requestedByUser.fullName} (${
+                        schedule.requesterType === 'WALI_KELAS' ? 'Wali Kelas' : 'Pengajar'
+                      }). `
                     : 'Jadwal ini diajukan oleh Pengajar / Wali Kelas dan sedang menunggu peninjauan. '}
                   Sesi ini belum muncul pada kalender santri &amp; orang tua hingga disahkan oleh Pengurus Wilayah.
                 </p>
               </div>
             </div>
 
-            {canApprove && (
+            {effectiveCanApprove && (
               <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end pt-1 sm:pt-0">
                 <button
                   type="button"
                   onClick={handleApprove}
                   disabled={isPending}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-all shadow-xs active:scale-95 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-all shadow-xs active:scale-95 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>Setujui Jadwal</span>
@@ -571,7 +913,7 @@ export default function ScheduleDetailView({
                   type="button"
                   onClick={() => setRejectModalOpen(true)}
                   disabled={isPending}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-all shadow-xs active:scale-95 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-all shadow-xs active:scale-95 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                 >
                   <XCircle className="w-4 h-4" />
                   <span>Tolak Pengajuan</span>
@@ -583,17 +925,17 @@ export default function ScheduleDetailView({
       )}
 
       {schedule.approvalStatus === 'REJECTED' && (
-        <div className="p-4 sm:p-5 rounded-3xl bg-rose-50/90 border border-rose-200/80 shadow-2xs flex items-start gap-3">
+        <div className="p-4 sm:p-5 rounded-3xl bg-rose-50/95 border border-rose-200/80 shadow-xs flex items-start gap-3">
           <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-800 flex items-center justify-center shrink-0 border border-rose-200">
             <XCircle className="w-5 h-5 text-rose-700" />
           </div>
           <div className="space-y-1">
-            <h3 className="text-sm font-bold text-rose-950">Pengajuan Jadwal Ditolak</h3>
+            <h2 className="text-sm font-bold text-rose-950">Pengajuan Jadwal Ditolak</h2>
             <p className="text-xs text-rose-800 leading-relaxed">
               Pengajuan sesi ini ditolak oleh Pengurus Wilayah. Silakan tinjau catatan berikut:
             </p>
             {schedule.notes && (
-              <p className="text-xs font-medium text-rose-800 whitespace-pre-wrap bg-white/80 p-3 rounded-xl border border-rose-200/80 mt-1.5">
+              <p className="text-xs font-medium text-rose-800 whitespace-pre-wrap bg-white/85 p-3 rounded-xl border border-rose-200/80 mt-1.5">
                 {schedule.notes}
               </p>
             )}
@@ -601,1214 +943,862 @@ export default function ScheduleDetailView({
         </div>
       )}
 
-      {/* 2. Hero Header Card */}
-      <div className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-7 shadow-xs space-y-5 relative overflow-hidden">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-          <div className="space-y-2 flex-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              {getStatusBadge(schedule.status)}
-            </div>
-
-            <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 tracking-tight leading-snug">
-              {schedule.title}
-              {isCombined && (
-                <span className="ml-1">
-                  Gabungan
-                </span>
-              )}
-            </h1>
-            <div className="flex flex-col gap-1">
-              <p className="flex items-center gap-1 flex-wrap items-center text-xs font-semibold">
-                <Calendar1 className="w-3.5 h-3.5 text-emerald-600" />
-                <span>
-                  {schedule.scheduleType === 'REGULAR_ROUTINE' ? 'Rutin Mingguan' : 'Sesi Pengajian'}</span>
-              </p>
-              <div className='flex flex-wrap'>
-                {getTierBadge(schedule.tierLevel)}
-                {schedule.organization?.name && (
-                  <span className="inline-flex items-center text-xs font-semibold">
-                    <span>{schedule.organization.name}</span>
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Action Toolbar */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto shrink-0 pt-2 sm:pt-0">
-            {/* Tombol Cockpit Presensi QR */}
-            <Link
-              href={`/presensi?scheduleId=${schedule.id}`}
-              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shadow-2xs active:scale-95 w-full sm:w-auto ${hasActiveSession
-                ? 'bg-emerald-600 hover:bg-emerald-500 text-white ring-2 ring-emerald-400/40 animate-pulse'
-                : isScheduleCompleted
-                ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200/80'
-                : 'bg-teal-600 hover:bg-teal-700 text-white'
-                }`}
-            >
-              <QrCode className="w-4 h-4 shrink-0" />
-              <span>
-                {hasActiveSession
-                  ? 'Cockpit Presensi (Aktif)'
-                  : isScheduleCompleted
-                  ? 'Lihat Data Presensi'
-                  : 'Buka Presensi QR'}
-              </span>
-            </Link>
-
-            {/* Tombol Ajukan Surat Izin Mandiri (Orang Tua) */}
-            {progressData?.userRoleCategory === 'ORANG_TUA' && !isScheduleCompleted && (
-              <Link
-                href={`/presensi?tab=leave&scheduleId=${schedule.id}`}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold bg-amber-500 hover:bg-amber-600 text-white transition-all shadow-2xs active:scale-95 w-full sm:w-auto"
-              >
-                <FileText className="w-4 h-4 shrink-0" />
-                <span>Ajukan Surat Izin</span>
-              </Link>
-            )}
-
-            {(canEdit || canDelete) && (
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                {/* Tombol Broadcast Pengingat WhatsApp */}
-                {(canManage || canEdit) && !isScheduleCompleted && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBroadcastStatus(null);
-                      setIsBroadcastModalOpen(true);
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-200/80 transition-all cursor-pointer active:scale-95 shadow-2xs"
-                    title="Kirim Siaran Pengingat WhatsApp"
-                  >
-                    <Send className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Kirim Pengingat WA</span>
-                  </button>
-                )}
-
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() => setIsEditModalOpen(true)}
-                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-semibold text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200/80 transition-all cursor-pointer active:scale-95 shadow-2xs"
-                  >
-                    <Edit3 className="w-4 h-4 text-teal-600 shrink-0" />
-                    <span>Edit</span>
-                  </button>
-                )}
-
-                {canDelete && (
-                  <button
-                    type="button"
-                    onClick={handleDelete}
-                    disabled={isPending}
-                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm font-semibold text-rose-600 hover:text-rose-700 bg-rose-50/70 hover:bg-rose-100/70 border border-rose-200 transition-all cursor-pointer active:scale-95 shadow-2xs disabled:opacity-50"
-                    title="Hapus Jadwal"
-                  >
-                    <Trash2 className="w-4 h-4 shrink-0" />
-                    <span>Hapus</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Quick Status Bar for Managers */}
-        {canManage && (schedule.approvalStatus === 'APPROVED' || !schedule.approvalStatus) && (
-          <div className="pt-3.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
-                <span>Status Sesi Cepat:</span>
-              </span>
-              {isPending && (
-                <span className="text-xs font-medium text-teal-600 sm:hidden animate-pulse">
-                  Memperbarui...
-                </span>
-              )}
-            </div>
-
-            {/* 4 Tombol Status: grid 2x2 pada layar kecil, 4 baris horizontal pada layar desktop */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2 w-full sm:w-auto">
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={() => handleStatusChange(ScheduleStatus.SCHEDULED)}
-                className={`px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${schedule.status === 'SCHEDULED'
-                  ? 'bg-amber-50 border-amber-300 text-amber-800 shadow-2xs ring-1 ring-amber-300/60'
-                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-              >
-                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                <span>Terjadwal</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={() => handleStatusChange(ScheduleStatus.ACTIVE)}
-                className={`px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${schedule.status === 'ACTIVE'
-                  ? 'bg-emerald-50 border-emerald-400 text-emerald-800 shadow-2xs ring-1 ring-emerald-400/60'
-                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-              >
-                <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0 animate-pulse" />
-                <span>Berlangsung</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={() => handleStatusChange(ScheduleStatus.COMPLETED)}
-                className={`px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${schedule.status === 'COMPLETED'
-                  ? 'bg-indigo-50 border-indigo-300 text-indigo-800 shadow-2xs ring-1 ring-indigo-300/60'
-                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                <span>Selesai</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={() => handleStatusChange(ScheduleStatus.CANCELLED)}
-                className={`px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${schedule.status === 'CANCELLED'
-                  ? 'bg-rose-50 border-rose-300 text-rose-800 shadow-2xs ring-1 ring-rose-300/60'
-                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-              >
-                <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                <span>Diliburkan</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 3. Executive Summary (4 Grid Cards) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        {/* Card 1: Waktu & Tanggal */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase tracking-wider">
-            <Clock className="w-4 h-4 text-teal-600" />
-            <span>Waktu Sesi</span>
-          </div>
-          <div className="space-y-0.5">
-            <div className="text-sm font-bold text-slate-900">
-              {start.toLocaleDateString('id-ID', {
-                weekday: 'long',
-                day: 'numeric',
-                month: 'long',
-                year: 'numeric',
-              })}
-            </div>
-            <div className="text-xs text-slate-600 font-medium">
-              {start.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })} -{' '}
-              {end.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })} WIB
-            </div>
-            <div className="text-xs text-teal-700 font-semibold pt-1">
-              Durasi: {durationMinutes} Menit
-            </div>
-          </div>
-        </div>
-
-        {/* Card 2: Lokasi Pelaksanaan */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase tracking-wider">
-            <MapPin className="w-4 h-4 text-teal-600" />
-            <span>Lokasi Kajian</span>
-          </div>
-          <div className="space-y-0.5">
-            <div className="text-sm font-bold text-slate-900 truncate">
-              {schedule.venuePlaceName}
-            </div>
-            <div className="text-xs text-slate-600 font-medium">
-              Tipe: {schedule.venueType || 'MASJID'}
-            </div>
-            <div className="text-xs text-slate-500 truncate pt-1">
-              Wilayah: {schedule.organization?.name || 'Kelompok'}
-            </div>
-          </div>
-        </div>
-
-        {/* Card 3: Target Peserta */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase tracking-wider">
-            <Users className="w-4 h-4 text-teal-600" />
-            <span>Target Peserta</span>
-          </div>
-          <div className="space-y-0.5">
-            <div className="text-sm font-bold text-slate-900">
-              {schedule.targetScope === 'GENERASI'
-                ? 'Berdasarkan Jenjang Usia'
-                : schedule.targetScope === 'KELAS'
-                  ? 'Berdasarkan Kelas Khusus'
-                  : 'Umum Se-wilayah'}
-            </div>
-            <div className="text-xs text-slate-600 font-medium">
-              {schedule.targetScope === 'GENERASI'
-                ? `${schedule.targetGenerations?.length || 0} Jenjang Terpilih`
-                : schedule.targetScope === 'KELAS'
-                  ? `${schedule.targetClasses?.length || 0} Kelas Binaan`
-                  : `Terbuka untuk Jamaah ${schedule.organization?.name || ''}`}
-            </div>
-          </div>
-        </div>
-
-        {/* Card 4: Pengajar Utama */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase tracking-wider">
-            <User className="w-4 h-4 text-teal-600" />
-            <span>Ustadz Utama</span>
-          </div>
-          <div className="space-y-0.5">
-            <div className="text-sm font-bold text-slate-900 truncate">
-              {primaryTeacherRel?.teacher?.fullName || 'Belum Ditentukan'}
-            </div>
-            <div className="text-xs text-slate-600 font-medium">
-              {coTeacherRels.length > 0 ? `+${coTeacherRels.length} Guru Pendamping` : 'Pengampu Tunggal'}
-            </div>
-            {substituteTeacherRels.length > 0 && (
-              <div className="text-xs text-amber-700 font-semibold pt-1 truncate">
-                Badal: {substituteTeacherRels.map((st: any) => st.teacher?.fullName).join(', ')}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* 4. Section: Tim Pengajar & Ustadz Badal */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <User className="w-4 h-4 text-teal-600" />
-            <span>Pengajar &amp; Badal</span>
-          </div>
-          {canDelegateBadal && (
-            <button
-              type="button"
-              onClick={() => setIsBadalModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 transition-all cursor-pointer active:scale-95"
-            >
-              <UserCheck className="w-3.5 h-3.5 text-amber-600" />
-              <span>Delegasikan Badal</span>
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {/* Ustadz Utama */}
-          <div className="p-3.5 rounded-2xl border border-teal-200 bg-teal-50/40 flex items-start gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-teal-600 text-white flex items-center justify-center font-bold text-sm shrink-0 shadow-2xs">
-              {primaryTeacherRel?.teacher?.fullName.charAt(0) || 'U'}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-teal-600 text-white text-[11px] font-bold">
-                  Pengampu Utama
-                </span>
-              </div>
-              <h4 className="font-bold text-slate-900 text-sm mt-1 truncate">
-                {primaryTeacherRel?.teacher?.fullName || 'Belum Ditentukan'}
-              </h4>
-              <p className="text-xs text-slate-500 mt-0.5">Penanggung jawab materi &amp; presensi</p>
-            </div>
-          </div>
-
-          {/* Pengampu Pendamping */}
-          {coTeacherRels.map((ct: any) => (
-            <div
-              key={ct.teacher.id}
-              className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 flex items-start gap-3"
-            >
-              <div className="w-10 h-10 rounded-2xl bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-sm shrink-0">
-                {ct.teacher.fullName?.charAt(0) || 'U'}
-              </div>
-              <div className="min-w-0 flex-1">
-                <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-700 text-[11px] font-bold">
-                  Pengampu Pendamping
-                </span>
-                <h4 className="font-bold text-slate-900 text-sm mt-1 truncate">{ct.teacher.fullName}</h4>
-                <p className="text-xs text-slate-500 mt-0.5">Ustadz pengampu bersama</p>
-              </div>
-            </div>
-          ))}
-
-          {/* Ustadz Badal */}
-          {substituteTeacherRels.map((st: any) => (
-            <div
-              key={st.teacher.id}
-              className="p-3.5 rounded-2xl border border-amber-300 bg-amber-50/50 flex items-start gap-3 relative"
-            >
-              <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center font-bold text-sm shrink-0 shadow-2xs">
-                <UserCheck className="w-5 h-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="px-2 py-0.5 rounded-md bg-amber-600 text-white text-[11px] font-bold">
-                    Ustadz Badal (Pengganti)
-                  </span>
-                  {canDelegateBadal && (
-                    <button
-                      type="button"
-                      onClick={handleRemoveBadal}
-                      className="text-xs font-bold text-rose-600 hover:underline cursor-pointer"
-                    >
-                      Cabut
-                    </button>
-                  )}
-                </div>
-                <h4 className="font-bold text-slate-900 text-sm mt-1 truncate">
-                  {st.teacher?.fullName}
-                </h4>
-                <p className="text-xs text-amber-800/80 mt-0.5">Menerima delegasi pengajaran sesi ini</p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* 5. Section: Materi Pengajian & Capaian Pembelajaran */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <BookOpen className="w-4 h-4 text-teal-600 shrink-0" />
-            <span>Materi Pengajian &amp; Capaian Pembelajaran</span>
-          </div>
-
-          <div className="flex items-center gap-2 self-start sm:self-auto">
-            <span className="text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200/60 px-2.5 py-1 rounded-lg">
-              {schedule.scheduleMaterials?.length || 0} Materi Kurikulum Aktif
-            </span>
-            {schedule.scheduleMaterials && schedule.scheduleMaterials.length > 1 && (
-              <button
-                type="button"
-                onClick={toggleAllMaterials}
-                className="text-xs font-semibold text-teal-700 hover:text-teal-800 hover:underline cursor-pointer"
-              >
-                {areAllMaterialsExpanded ? 'Tutup Semua' : 'Buka Semua'}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Switcher Filter (Orang Tua: Pilih Anak | Pengajar/PJ: Pilih Kelas Gabungan) */}
-        {isPersonal && progressData?.studentsPersonal && progressData.studentsPersonal.length > 1 ? (
-          <div className="flex items-center gap-1.5 p-1 bg-slate-100/90 rounded-xl overflow-x-auto no-scrollbar border border-slate-200/60">
-            <span className="text-xs font-bold text-slate-500 px-2 shrink-0 flex items-center gap-1">
-              <Users className="w-3.5 h-3.5 text-teal-600" />
-              <span>Pilih Ananda:</span>
-            </span>
-            {progressData.studentsPersonal.map((st) => (
-              <button
-                key={st.studentId}
-                type="button"
-                onClick={() => setSelectedChildId(st.studentId)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 cursor-pointer ${selectedChildId === st.studentId
-                  ? 'bg-teal-700 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
-                  }`}
-              >
-                <GraduationCap className="w-3.5 h-3.5" />
-                <span>{st.studentName}</span>
-              </button>
-            ))}
-          </div>
-        ) : !isPersonal && progressData?.classesBreakdown && progressData.classesBreakdown.length > 1 ? (
-          <div className="flex items-center gap-1.5 p-1 bg-slate-100/90 rounded-xl overflow-x-auto no-scrollbar border border-slate-200/60">
-            <button
-              type="button"
-              onClick={() => setSelectedClassFilter('ALL')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 cursor-pointer ${selectedClassFilter === 'ALL'
-                ? 'bg-teal-700 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
-                }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Seluruh Peserta Gabungan ({progressData.combined?.totalStudents || 0} Santri)</span>
-            </button>
-            {progressData.classesBreakdown.map((cls) => (
-              <button
-                key={cls.classId}
-                type="button"
-                onClick={() => setSelectedClassFilter(cls.classId)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 cursor-pointer ${selectedClassFilter === cls.classId
-                  ? 'bg-teal-700 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
-                  }`}
-              >
-                <GraduationCap className="w-3.5 h-3.5" />
-                <span>{cls.className} ({cls.totalStudents} Santri)</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        {schedule.scheduleMaterials && schedule.scheduleMaterials.length > 0 ? (
-          <div className="space-y-3">
-            {schedule.scheduleMaterials.map((sm: any, idx: number) => {
-              const materialId = sm.material?.id || sm.id || `mat-${idx}`;
-              const isExpanded = Boolean(expandedMaterialIds[materialId]);
-              const checklistItems = sm.material?.checklistItems || [];
-              const matProgress = activeMaterialsProgress[materialId];
-              const personalMat = activePersonalStudent?.materialsProgress?.[materialId];
-
-              return (
-                <div
-                  key={materialId}
-                  className={`rounded-2xl border transition-all duration-200 overflow-hidden ${isExpanded
-                    ? 'bg-white border-teal-200/90 shadow-2xs ring-1 ring-teal-500/10'
-                    : 'bg-slate-50/50 hover:bg-slate-50 border-slate-200/80'
-                    }`}
+      {/* 2. Decluttered Hero Header Card (z-20 agar dropdown selalu di atas section di bawahnya) */}
+      <section className="relative z-20 rounded-3xl bg-white/90 backdrop-blur-md border border-white/90 p-4 sm:p-6 shadow-[0_12px_30px_-8px_rgba(15,23,42,0.08)] space-y-4">
+        {/* Top Row: Interactive Status Pill + Scope Chip + Overflow Menu (⋯) */}
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {canInteractiveStatus ? (
+              <div ref={statusMenuRef} className="relative">
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => {
+                    setIsStatusMenuOpen((prev) => !prev);
+                    setIsActionMenuOpen(false);
+                  }}
+                  aria-haspopup="menu"
+                  aria-expanded={isStatusMenuOpen}
+                  className={`min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border transition-all cursor-pointer hover:brightness-95 active:scale-95 disabled:opacity-60 ${statusConfig.pillClass}`}
+                  title="Ubah status sesi pengajian"
                 >
-                  {/* Header Accordion (Bisa diklik untuk toggle buka/tutup) */}
-                  <button
-                    type="button"
-                    onClick={() => toggleMaterialAccordion(materialId)}
-                    aria-expanded={isExpanded}
-                    className="w-full text-left p-3.5 sm:p-4 flex flex-col sm:flex-row justify-between gap-3 cursor-pointer transition-colors select-none"
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${statusConfig.dotClass} ${
+                      statusConfig.pulse ? 'animate-pulse' : ''
+                    }`}
+                  />
+                  <span>{statusConfig.label}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 opacity-75 transition-transform ${
+                      isStatusMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isStatusMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 top-full mt-1.5 w-52 bg-white rounded-2xl border border-slate-200/90 shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-150"
                   >
-                    <div className="flex-1 min-w-0 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                        <span className={`px-2 py-0.5 rounded-md text-white text-[11px] font-bold shrink-0 ${sm.isMonthlyTarget ? 'bg-emerald-600' : 'bg-teal-600'}`}>
-                          {sm.isMonthlyTarget ? 'Target Bulanan' : sm.slotIndex === 0 ? 'Materi Tambahan' : `Materi Slot #${sm.slotIndex + 1}`}
-                        </span>
-                        {sm.material?.targetGeneration?.name && (
-                          <span className="text-[11px] font-semibold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200 shrink-0">
-                            {sm.material.targetGeneration.name}
+                    {QUICK_STATUS_OPTIONS.map((opt) => {
+                      const isActive = schedule.status === opt.status;
+                      return (
+                        <button
+                          key={opt.status}
+                          type="button"
+                          role="menuitem"
+                          disabled={isPending}
+                          onClick={() => handleStatusChange(opt.status)}
+                          className={`w-full px-3.5 py-2 text-left text-xs font-semibold flex items-center justify-between hover:bg-slate-50 transition-colors cursor-pointer ${
+                            isActive ? 'text-slate-900 bg-slate-50/90' : 'text-slate-600'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${opt.dotClass}`} />
+                            <span>{opt.label}</span>
                           </span>
-                        )}
-                        {isPersonal && activePersonalStudent && (
-                          <span className="text-[11px] font-semibold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-md border border-teal-200 shrink-0 flex items-center gap-1">
-                            <User className="w-3 h-3" />
-                            <span>{activePersonalStudent.studentName}</span>
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-row justify-between items-center gap-2 sm:gap-3 shrink-0">
-                        <div className="flex flex-col gap-2">
-                          <h4 className="font-bold text-sm sm:text-base text-slate-900 leading-snug">
-                            {sm.material?.title || 'Materi Tanpa Judul'}
-                          </h4>
-                          {!isExpanded && sm.material?.description && (
-                            <p className="text-xs text-slate-500 leading-relaxed line-clamp-3">
-                              {sm.material.description}
-                            </p>
+                          {isActive && (
+                            <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${accent.iconText}`} />
                           )}
-                          <div className="flex flex-wrap gap-2 text-left items-center">
-                            {isPersonal ? (
-                              personalMat && (
-                                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-left">
-                                  <span
-                                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${personalMat.isCompleted
-                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                      : personalMat.completedItems > 0
-                                        ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                        : 'bg-slate-100 text-slate-600 border border-slate-200'
-                                      }`}
-                                  >
-                                    {personalMat.isCompleted
-                                      ? '✓ Tuntas Modul'
-                                      : personalMat.completedItems > 0
-                                        ? `${personalMat.completedItems}/${personalMat.totalItems} Capaian Selesai`
-                                        : 'Belum Tuntas'}
-                                  </span>
-                                  {personalMat.completedItems > 0 && personalMat.averageScore > 0 && (
-                                    <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-md">
-                                      ★ Nilai: {personalMat.averageScore}
-                                    </span>
-                                  )}
-                                </div>
-                              )
-                            ) : (
-                              matProgress &&
-                              matProgress.totalStudents > 0 && (
-                                <>
-                                  <span className="text-xs font-extrabold text-slate-800 leading-tight">
-                                    {matProgress.completedStudents}/{matProgress.totalStudents}
-                                  </span>
-                                  <span className="text-xs text-slate-500 font-medium leading-tight">
-                                    Santri Tuntas
-                                  </span>
-                                  {matProgress.completedStudents > 0 && matProgress.averageScore > 0 && (
-                                    <span className="text-xs font-bold text-amber-600 leading-tight">
-                                      ★ {matProgress.averageScore}
-                                    </span>
-                                  )}
-                                </>
-                              )
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex flex-col items-center gap-2 sm:gap-3 shrink-0">
-                          {/* Circular Progress & Capaian Tuntas */}
-                          {isPersonal ? (
-                            personalMat && (
-                              <CircularProgressBar
-                                value={personalMat.percentage}
-                                size={42}
-                                strokeWidth={3.5}
-                              />
-                            )
-                          ) : (
-                            matProgress &&
-                            matProgress.totalStudents > 0 && (
-                              <CircularProgressBar
-                                value={matProgress.percentage}
-                                size={42}
-                                strokeWidth={3.5}
-                              />
-                            )
-                          )}
-
-                          <div className="p-1.5 rounded-xl text-slate-500 hover:text-slate-600 bg-white border border-slate-200/60 shrink-0 shadow-2xs">
-                            <ChevronDown
-                              className={`w-4 h-4 transition-transform duration-200 ${isExpanded ? 'rotate-180 text-teal-600' : ''
-                                }`}
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                    </div>
-                  </button>
-
-                  {/* Body Accordion (Konten & Capaian Pembelajaran) */}
-                  {isExpanded && (
-                    <div className="px-3.5 sm:px-4.5 pb-4 sm:pb-5 pt-1 space-y-3.5 border-t border-slate-100 animate-in fade-in-50 duration-150">
-                      {/* Deskripsi Materi Lengkap */}
-                      {sm.material?.description && (
-                        <div className="pt-2">
-                          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line bg-slate-50/70 p-3 rounded-xl border border-slate-200/60">
-                            {sm.material.description}
-                          </p>
-                        </div>
-                      )}
-
-                      {/* Dokumen E-Kitab / Materi jika ada */}
-                      {sm.material?.fileUrl && (
-                        <div>
-                          <a
-                            href={sm.material.fileUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 text-teal-700 hover:bg-teal-100 border border-teal-200/70 text-xs font-semibold transition-colors cursor-pointer"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            <span>Buka E-Kitab / Dokumen Materi</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        </div>
-                      )}
-
-                      {/* Catatan Sesi Pengajar jika ada */}
-                      {sm.notes && (
-                        <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
-                          <FileText className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                          <div className="space-y-0.5">
-                            <span className="font-bold text-amber-950">Catatan Khusus Sesi Pengajian:</span>
-                            <p className="text-amber-900 leading-relaxed whitespace-pre-line">{sm.notes}</p>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Rincian Butir Capaian Materi (Kurikulum) */}
-                      <div className="space-y-2 pt-2 border-t border-slate-100">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 uppercase tracking-wider">
-                            <Target className="w-3.5 h-3.5 text-teal-600" />
-                            <span>Target Capaian ({checklistItems.length})</span>
-                          </div>
-                          <span className="text-xs text-slate-500 font-medium">
-                            Indikator kompetensi santri
-                          </span>
-                        </div>
-
-                        {checklistItems.length > 0 ? (
-                          <div className="space-y-2">
-                            {checklistItems.map((item: any, cIdx: number) => {
-                              const isDaerah = item.completionTierLevel === 'DAERAH_ONLY';
-                              const isDesa = item.completionTierLevel === 'DESA_AND_ABOVE';
-                              const itemProg = matProgress?.checklistItemsProgress?.[item.id];
-                              const personalItemProg = personalMat?.checklistItems?.[item.id];
-
-                              return (
-                                <div
-                                  key={item.id || `chk-${cIdx}`}
-                                  className="p-3 rounded-xl bg-white border border-slate-200/90 hover:border-teal-300 transition-colors shadow-2xs flex flex-col gap-2"
-                                >
-                                  <div className="flex items-start gap-2.5 sm:gap-3">
-                                    <span className="w-6 h-6 rounded-lg bg-teal-50 text-teal-700 border border-teal-200/80 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
-                                      {cIdx + 1}
-                                    </span>
-
-                                    <div className="flex-1 min-w-0 space-y-1">
-                                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                                        <span className="text-xs sm:text-sm font-bold text-slate-800">
-                                          {item.itemTitle}
-                                        </span>
-
-                                        <div className="flex items-center gap-1.5 shrink-0">
-                                          {item.pointsWeight > 0 && (
-                                            <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
-                                              +{item.pointsWeight} Poin
-                                            </span>
-                                          )}
-                                          {item.completionTierLevel && (
-                                            <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-semibold border border-slate-200">
-                                              {isDaerah
-                                                ? 'Otoritas Daerah'
-                                                : isDesa
-                                                  ? 'Otoritas Desa+'
-                                                  : 'Semua Jenjang'}
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <div>
-                                    {item.description && (
-                                      <p className="text-xs text-slate-500 leading-relaxed whitespace-pre-line">
-                                        {item.description}
-                                      </p>
-                                    )}
-                                  </div>
-
-                                  {/* Indikator Progres Capaian Santri: Mode Personal vs Mode Kolektif */}
-                                  {isPersonal ? (
-                                    <div className="mt-0.5 pt-1.5 border-t border-slate-100 flex flex-col gap-1.5">
-                                      <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
-                                        <div className="flex items-center gap-1.5">
-                                          {personalItemProg?.isCompleted ? (
-                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
-                                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                                              <span>Tuntas</span>
-                                            </span>
-                                          ) : (
-                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200 text-[11px] font-medium">
-                                              <Clock className="w-3.5 h-3.5 text-slate-400" />
-                                              <span>Belum Selesai</span>
-                                            </span>
-                                          )}
-                                        </div>
-
-                                        {personalItemProg?.isCompleted &&
-                                          personalItemProg?.score !== null &&
-                                          personalItemProg?.score !== undefined &&
-                                          personalItemProg.score > 0 && (
-                                            <span className="text-[11px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 flex items-center gap-1">
-                                              <span>Nilai:</span>
-                                              <strong>{personalItemProg.score}/100</strong>
-                                            </span>
-                                          )}
-                                      </div>
-
-                                      {personalItemProg?.teacherFeedback && (
-                                        <div className="p-2.5 rounded-lg bg-teal-50/70 border border-teal-200/60 text-xs text-teal-950 flex items-start gap-2 mt-0.5">
-                                          <MessageSquare className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
-                                          <div className="space-y-0.5">
-                                            <span className="font-bold text-xs text-teal-800">
-                                              Catatan Ustadz Pengampu:
-                                            </span>
-                                            <p className="text-teal-900 leading-relaxed italic">
-                                              &ldquo;{personalItemProg.teacherFeedback}&rdquo;
-                                            </p>
-                                          </div>
-                                        </div>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    itemProg &&
-                                    itemProg.totalStudents > 0 && (
-                                      <div className="mt-0.5 pt-1 border-t border-slate-100">
-                                        <div className="flex items-center justify-between text-xs gap-2 flex-wrap mb-0.5">
-                                          <span className="text-slate-600 font-medium">
-                                            <strong className="text-slate-800 font-bold">
-                                              {itemProg.completedCount} / {itemProg.totalStudents} Santri
-                                            </strong>
-                                          </span>
-                                          <div className="flex items-center gap-2 shrink-0">
-                                            {itemProg.completedCount > 0 && itemProg.averageScore > 0 && (
-                                              <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-md border border-amber-200">
-                                                ★ {itemProg.averageScore}
-                                              </span>
-                                            )}
-                                            <span
-                                              className={`text-xs font-bold px-2 py-0.5 rounded-md ${itemProg.percentage >= 80
-                                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                                : itemProg.percentage >= 60
-                                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
-                                                }`}
-                                            >
-                                              {itemProg.percentage}% Tuntas
-                                            </span>
-                                          </div>
-                                        </div>
-                                        <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                                          <div
-                                            className={`h-full rounded-full transition-all duration-500 ${itemProg.percentage >= 80
-                                              ? 'bg-emerald-500'
-                                              : itemProg.percentage >= 60
-                                                ? 'bg-amber-500'
-                                                : 'bg-teal-500'
-                                              }`}
-                                            style={{ width: `${itemProg.percentage}%` }}
-                                          />
-                                        </div>
-                                      </div>
-                                    )
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <div className="p-3.5 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-500">
-                            Belum ada rincian butir capaian spesifik pada master materi ini (kajian umum/tematik).
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            {/* Action Banner: Mode Personal vs Mode Pengajar */}
-            {isPersonal ? (
-              <div className="p-4 rounded-xl bg-gradient-to-r from-teal-50/90 to-emerald-50/70 border border-teal-200/70 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
-                <div className="space-y-0.5">
-                  <h5 className="text-xs font-bold text-teal-950 flex items-center gap-1.5">
-                    <Target className="w-4 h-4 text-teal-600 shrink-0" />
-                    <span>
-                      {progressData?.userRoleCategory === 'ORANG_TUA'
-                        ? 'Pemantauan Capaian Belajar Ananda'
-                        : 'Pemantauan Capaian Pembelajaran Mandiri'}
-                    </span>
-                  </h5>
-                  <p className="text-xs text-slate-600">
-                    {progressData?.userRoleCategory === 'ORANG_TUA'
-                      ? 'Capaian dan evaluasi diverifikasi langsung oleh Ustadz Pengampu selama sesi pengajian berlangsung.'
-                      : 'Checklist dan nilai capaian dievaluasi oleh Ustadz Pengampu saat sesi pengajian berlangsung.'}
-                  </p>
-                </div>
-                {schedule.scheduleMaterials?.some((sm: any) => sm.material?.fileUrl) && (
-                  <a
-                    href={schedule.scheduleMaterials.find((sm: any) => sm.material?.fileUrl)?.material.fileUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition-colors shrink-0 cursor-pointer"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>Buka E-Kitab</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             ) : (
-              <div className="p-4 rounded-xl bg-gradient-to-r from-teal-50/90 to-emerald-50/70 border border-teal-200/70 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
-                <div className="space-y-0.5">
-                  <h5 className="text-xs font-bold text-teal-950 flex items-center gap-1.5">
-                    <Target className="w-4 h-4 text-teal-600 shrink-0" />
-                    <span>Penilaian Capaian Santri Sesi Ini</span>
-                  </h5>
-                  <p className="text-xs text-slate-600">
-                    Input checklist ketercapaian materi &amp; evaluasi nilai per santri secara langsung melalui lembar presensi sesi.
-                  </p>
-                </div>
-                <Link
-                  href={`/presensi?scheduleId=${schedule.id}`}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition-colors shrink-0 cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Input Nilai di Presensi</span>
-                  <ExternalLink className="w-3 h-3" />
-                </Link>
-              </div>
+              <span
+                className={`min-h-[32px] inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${statusConfig.pillClass}`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${statusConfig.dotClass} ${
+                    statusConfig.pulse ? 'animate-pulse' : ''
+                  }`}
+                />
+                <span>{statusConfig.label}</span>
+              </span>
+            )}
+
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100/90 text-slate-600">
+              <span>{scheduleTypeLabel}</span>
+              <span>·</span>
+              <span>
+                {getTierLabel(schedule.tierLevel)}
+                {schedule.organization?.name ? ` • ${schedule.organization.name}` : ''}
+              </span>
+            </span>
+
+            {isPending && (
+              <span className={`text-xs font-semibold animate-pulse ${accent.iconText}`}>
+                Memperbarui...
+              </span>
             )}
           </div>
-        ) : (
-          <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-2xl border border-dashed border-slate-200 flex flex-col items-center justify-center gap-2">
-            <BookOpen className="w-7 h-7 text-slate-300" />
-            <span className="font-semibold text-slate-700">
-              Belum ada materi kurikulum yang dijadwalkan secara spesifik.
-            </span>
-            {canManage && (
+
+          {/* Overflow Menu (⋯) untuk Pengingat WA, Edit, Badal, Hapus */}
+          {hasOverflowActions && (
+            <div ref={actionMenuRef} className="relative shrink-0">
               <button
                 type="button"
-                onClick={() => setIsEditModalOpen(true)}
-                className="text-teal-700 font-bold hover:underline cursor-pointer"
+                aria-label="Aksi lainnya"
+                aria-haspopup="menu"
+                aria-expanded={isActionMenuOpen}
+                onClick={() => {
+                  setIsActionMenuOpen((prev) => !prev);
+                  setIsStatusMenuOpen(false);
+                }}
+                className="w-9 h-9 rounded-full border border-slate-200/90 bg-white hover:bg-slate-100 flex items-center justify-center text-slate-600 transition-colors cursor-pointer active:scale-95"
               >
-                + Edit Jadwal untuk Memilih Materi
+                <MoreHorizontal className="w-4 h-4" />
               </button>
-            )}
-          </div>
-        )
-        }
-      </div >
 
-      {/* 6. Section: Rincian Target Peserta */}
-      < div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-4" >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <GraduationCap className="w-4 h-4 text-teal-600" />
-            <span>Peserta Pengajian</span>
-          </div>
-          {schedule.targetClasses && schedule.targetClasses.length > 1 && (
-            <span className="text-[12px] font-medium">
-              {schedule.targetClasses.length} Kelas
-            </span>
+              {isActionMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full mt-1.5 w-56 bg-white rounded-2xl border border-slate-200/90 shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-150"
+                >
+                  {showBroadcastBtn && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsActionMenuOpen(false);
+                        setBroadcastStatus(null);
+                        setIsBroadcastModalOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>Kirim Pengingat WA</span>
+                    </button>
+                  )}
+
+                  {effectiveCanEdit && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsActionMenuOpen(false);
+                        setIsDuplicateModalOpen(false);
+                        setIsEditModalOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Edit3 className={`w-3.5 h-3.5 shrink-0 ${accent.iconText}`} />
+                      <span>Edit Jadwal</span>
+                    </button>
+                  )}
+
+                  {effectiveCanDuplicate && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsActionMenuOpen(false);
+                        setIsEditModalOpen(false);
+                        setIsDuplicateModalOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Copy className={`w-3.5 h-3.5 shrink-0 ${accent.iconText}`} />
+                      <span>Duplikat Jadwal</span>
+                    </button>
+                  )}
+
+                  {effectiveCanDelegateBadal && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsActionMenuOpen(false);
+                        setIsBadalModalOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Delegasikan Badal</span>
+                    </button>
+                  )}
+
+                  {canShowBadalMagicLink && (
+                    <Link
+                      href={badalRequestUrl!}
+                      role="menuitem"
+                      onClick={() => setIsActionMenuOpen(false)}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-amber-800 hover:bg-amber-50/70 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <UserCheck className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>Ajukan Badal</span>
+                      </span>
+                      <ExternalLink className="w-3 h-3 text-amber-600 shrink-0" />
+                    </Link>
+                  )}
+
+                  {effectiveCanDelegateBadal && substituteTeacherRels.length > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleRemoveBadal}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-amber-700 hover:bg-amber-50/70 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Cabut Delegasi Badal</span>
+                    </button>
+                  )}
+
+                  {effectiveCanDelete && (
+                    <>
+                      <div className="my-1 border-t border-slate-100" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isPending}
+                        onClick={handleDelete}
+                        className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-2.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Hapus Jadwal</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
 
-        {/* Jika Berdasarkan Kelas */}
-        {
-          schedule.targetScope === 'KELAS' && schedule.targetClasses && schedule.targetClasses.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {schedule.targetClasses.map((tc: any) => (
-                <div
-                  key={tc.class.id}
-                  className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900 truncate">{tc.class.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {tc.class.generation?.name || 'Umum'} • {tc.class.tierLevel}
-                    </div>
-                  </div>
-                  <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
-                </div>
-              ))}
-            </div>
-          ) : schedule.targetScope === 'GENERASI' && schedule.targetGenerations && schedule.targetGenerations.length > 0 ? (
-            /* Jika Berdasarkan Jenjang Usia */
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {schedule.targetGenerations.map((tg: any) => (
-                <div
-                  key={tg.generation.id}
-                  className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 flex items-center justify-between gap-2"
-                >
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">{tg.generation.name}</div>
-                    <div className="text-xs text-slate-500 font-mono">Kode: {tg.generation.code}</div>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
-                    Target Usia
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            /* Umum se-wilayah */
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
-              <span>
-                Sesi pengajian ini terbuka untuk <strong>seluruh santri dan jamaah</strong> di lingkungan{' '}
-                <strong>{schedule.organization?.name || 'Wilayah'}</strong>.
+        {/* Title + Unified Meta + Primary CTA */}
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div className="space-y-2 min-w-0 flex-1">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight leading-snug">
+              {fullTitle}
+            </h1>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+              <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="tabular-nums">
+                  {DETAIL_SHORT_DATE_FORMATTER.format(start)} ·{' '}
+                  {DETAIL_TIME_FORMATTER.format(start)}–{DETAIL_TIME_FORMATTER.format(end)} WIB (
+                  {durationMinutes} mnt)
+                </span>
+              </span>
+
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>{schedule.venuePlaceName}</span>
+              </span>
+
+              <span className="inline-flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>{targetSummaryText}</span>
               </span>
             </div>
+          </div>
+
+          {/* Primary Action Button */}
+          <div className="flex flex-col sm:flex-row sm:flex-wrap lg:justify-end items-stretch sm:items-center gap-2 w-full lg:w-auto shrink-0">
+            {previewModeLabel ? (
+              <span className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-semibold bg-slate-100/90 text-slate-600 border border-slate-200/80 w-full sm:w-auto whitespace-nowrap">
+                <Info className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>{previewModeLabel}</span>
+              </span>
+            ) : effectiveCanOpenPresensi ? (
+              <Link
+                href={`/presensi?scheduleId=${schedule.id}`}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shadow-xs active:scale-95 w-full sm:w-auto whitespace-nowrap ${
+                  hasActiveSession
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white ring-2 ring-emerald-400/40'
+                    : isScheduleCompleted
+                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200/80'
+                      : accent.primaryButton
+                }`}
+              >
+                {hasActiveSession ? (
+                  <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-white" />
+                  </span>
+                ) : (
+                  <QrCode className="w-4 h-4 shrink-0" />
+                )}
+                <span>{primaryCtaLabel}</span>
+              </Link>
+            ) : null}
+
+            {canShowTeacherLessonPlan && (
+              <Link
+                href={teacherLessonPlanUrl!}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200/90 transition-all shadow-2xs active:scale-95 w-full sm:w-auto whitespace-nowrap"
+                title="Buka Portal Persiapan Ajar Sesi untuk memilih prioritas capaian & catatan santri"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span>Portal Persiapan Ajar Sesi</span>
+                <ExternalLink className="w-3 h-3 text-indigo-500 shrink-0" />
+              </Link>
+            )}
+
+            {canShowStudentAbsenceMagicLink && (
+              <Link
+                href={resolvedStudentAbsenceUrl!}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200/90 transition-all shadow-2xs active:scale-95 w-full sm:w-auto whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>Ajukan Izin</span>
+              </Link>
+            )}
+
+            {canShowParentAbsenceButton && (
+              <Link
+                href={`/presensi?tab=leave&scheduleId=${schedule.id}`}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200/90 transition-all shadow-2xs active:scale-95 w-full sm:w-auto whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>Ajukan Izin</span>
+              </Link>
+            )}
+
+            {isTeacherRoleTab && canShowBadalMagicLink && (
+              <Link
+                href={badalRequestUrl!}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200/90 transition-all shadow-2xs active:scale-95 w-full sm:w-auto whitespace-nowrap"
+              >
+                <UserCheck className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>Ajukan Badal</span>
+              </Link>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Compact 1-Row Attendance Strip */}
+      <section className="rounded-2xl bg-white/90 backdrop-blur-md border border-white/90 px-4 py-3 shadow-[0_8px_22px_-8px_rgba(15,23,42,0.06)] space-y-2">
+        {isSyncingRoleView ? (
+          <div className="space-y-2 animate-pulse">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-500">
+                Menyelaraskan tampilan peran...
+              </span>
+              <span className="h-4 w-20 rounded-full bg-slate-100" />
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-slate-100" />
+          </div>
+        ) : isPersonal ? (
+          isStudentPreviewNonParticipant || isParentPreviewNonParticipant ? (
+            <div className="flex items-center gap-2 text-xs text-slate-600">
+              <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span>
+                {isParentPreviewNonParticipant
+                  ? 'Tidak ada ananda terdaftar pada sesi jadwal ini (Mode Tinjau).'
+                  : 'Anda bukan peserta terdaftar pada sesi jadwal ini (Mode Tinjau).'}
+              </span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="font-bold text-slate-800">
+                  {activePersonalStudent
+                    ? `Presensi ${activePersonalStudent.studentName}:`
+                    : 'Status Presensi:'}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${personalBadge.pillClass}`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${personalBadge.dotClass}`} />
+                  <span>{personalBadge.label}</span>
+                </span>
+              </div>
+
+              <Link
+                href={`/presensi?scheduleId=${schedule.id}`}
+                className={`font-bold hover:underline inline-flex items-center gap-1 shrink-0 ${accent.iconText}`}
+              >
+                <span>Detail</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </Link>
+            </div>
           )
-        }
-      </div >
+        ) : (
+          <>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-800">Presensi</span>
+                {effectiveCanOpenPresensi && (
+                  <Link
+                    href={`/presensi?scheduleId=${schedule.id}`}
+                    className={`sm:hidden font-bold hover:underline inline-flex items-center gap-1 shrink-0 ${accent.iconText}`}
+                  >
+                    <span>Kelola</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </Link>
+                )}
+              </div>
 
-      {/* 7. Section: Catatan Teknis Sesi */}
-      {
-        schedule.notes && (
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-2.5">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <FileText className="w-4 h-4 text-teal-600" />
-              <span>Catatan Khusus Sesi Pengajian</span>
+              <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 tabular-nums font-medium sm:flex-1 sm:px-3">
+                <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  {hadirCount} Hadir
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-sky-700">
+                  <span className="w-2 h-2 rounded-full bg-sky-500" />
+                  {izinCount} Izin
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-amber-700">
+                  <span className="w-2 h-2 rounded-full bg-amber-500" />
+                  {sakitCount} Sakit
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-slate-500">
+                  <span className="w-2 h-2 rounded-full bg-slate-300" />
+                  {alpaCount} Belum
+                </span>
+              </div>
+
+              {effectiveCanOpenPresensi && (
+                <Link
+                  href={`/presensi?scheduleId=${schedule.id}`}
+                  className={`hidden sm:inline-flex font-bold hover:underline items-center gap-1 shrink-0 ${accent.iconText}`}
+                >
+                  <span>Kelola</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </Link>
+              )}
             </div>
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed whitespace-pre-line">
-              {schedule.notes}
+
+            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden flex">
+              {hadirPct > 0 && (
+                <div
+                  className="bg-emerald-500 h-full transition-all duration-300"
+                  style={{ width: `${hadirPct}%` }}
+                />
+              )}
+              {izinPct > 0 && (
+                <div
+                  className="bg-sky-500 h-full transition-all duration-300"
+                  style={{ width: `${izinPct}%` }}
+                />
+              )}
+              {sakitPct > 0 && (
+                <div
+                  className="bg-amber-500 h-full transition-all duration-300"
+                  style={{ width: `${sakitPct}%` }}
+                />
+              )}
             </div>
-          </div>
-        )
-      }
+          </>
+        )}
+      </section>
 
-      {/* 8. Section: Presensi Sesi */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <QrCode className="w-4 h-4 text-teal-600" />
-            <span>Ringkasan Presensi</span>
-          </div>
-          <Link
-            href={`/presensi?scheduleId=${schedule.id}`}
-            className="text-xs font-bold text-teal-700 hover:underline inline-flex items-center gap-1"
-          >
-            <span>Buka Halaman Presensi</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </Link>
-        </div>
+      {/* 4. Segmented Tab Bar (Opsi 2) */}
+      <div
+        role="tablist"
+        aria-label="Navigasi rincian jadwal"
+        className="flex items-center gap-1 p-1.5 rounded-2xl bg-white/90 backdrop-blur-md border border-white/90 shadow-[0_6px_18px_-6px_rgba(15,23,42,0.06)] overflow-x-auto tab-scrollbar"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'materi'}
+          onClick={() => setActiveTab('materi')}
+          className={`flex-1 min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            activeTab === 'materi'
+              ? accent.activeTab
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+          <span>Materi ({resolvedMaterials.length})</span>
+        </button>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-            <span className="text-xl font-bold text-emerald-800">{hadirCount}</span>
-            <p className="text-xs font-semibold text-emerald-700 mt-0.5">Hadir</p>
-          </div>
-          <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-center">
-            <span className="text-xl font-bold text-sky-800">{izinCount}</span>
-            <p className="text-xs font-semibold text-sky-700 mt-0.5">Izin</p>
-          </div>
-          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-center">
-            <span className="text-xl font-bold text-amber-800">{sakitCount}</span>
-            <p className="text-xs font-semibold text-amber-700 mt-0.5">Sakit</p>
-          </div>
-          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-center">
-            <span className="text-xl font-bold text-rose-800">{alpaCount}</span>
-            <p className="text-xs font-semibold text-rose-700 mt-0.5">Alpa / Belum Absen</p>
-          </div>
-        </div>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'tim'}
+          onClick={() => setActiveTab('tim')}
+          className={`flex-1 min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            activeTab === 'tim'
+              ? accent.activeTab
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Tim &amp; Kelas{hasClassTarget ? ` (${displayedClassCount})` : ''}
+          </span>
+        </button>
 
-        {progressData?.userRoleCategory === 'ORANG_TUA' && !isScheduleCompleted && (
-          <div className="pt-2 flex justify-end">
-            <Link
-              href={`/presensi?tab=leave&scheduleId=${schedule.id}`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300/80 text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95"
-            >
-              <FileText className="w-3.5 h-3.5 text-amber-700" />
-              <span>Ajukan Izin / Sakit Ananda untuk Sesi Ini</span>
-            </Link>
-          </div>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'info'}
+          onClick={() => setActiveTab('info')}
+          className={`flex-1 min-h-[40px] px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            activeTab === 'info'
+              ? accent.activeTab
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
+          }`}
+        >
+          <Info className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Catatan<span className="hidden sm:inline"> &amp; Info</span>
+          </span>
+        </button>
+      </div>
+
+      {/* 5. Active Tab Content */}
+      <div role="tabpanel">
+        {activeTab === 'materi' && (
+          <ScheduleMaterialsSection
+            scheduleMaterials={resolvedMaterials}
+            isPersonal={isPersonal}
+            isStudentMode={isStudentMode}
+            isCombinedSession={isCombined}
+            studentGenerationId={studentGenerationId}
+            studentGenerationName={studentGenerationName}
+            canManage={effectiveCanManage}
+            progressData={progressData}
+            selectedChildId={selectedChildId}
+            onSelectChild={setSelectedChildId}
+            selectedClassFilter={safeSelectedClassFilter}
+            onSelectClassFilter={setSelectedClassFilter}
+            activePersonalStudent={activePersonalStudent}
+            activeMaterialsProgress={activeMaterialsProgress}
+            accent={accent}
+            onOpenEditModal={() => setIsEditModalOpen(true)}
+          />
+        )}
+
+        {activeTab === 'tim' && (
+          <section className="rounded-3xl bg-white/90 backdrop-blur-md border border-white/90 shadow-[0_10px_28px_-8px_rgba(15,23,42,0.08)] divide-y divide-slate-100">
+            {/* Tim Pengajar & Badal */}
+            <div className="p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <User className={`w-4 h-4 shrink-0 ${accent.iconText}`} />
+                  <span>Pengajar &amp; Badal</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {canShowBadalMagicLink && (
+                    <Link
+                      href={badalRequestUrl!}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200/90 transition-all cursor-pointer active:scale-95 shrink-0"
+                    >
+                      <UserCheck className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Ajukan Badal</span>
+                      <ExternalLink className="w-3 h-3 text-amber-600" />
+                    </Link>
+                  )}
+                  {effectiveCanDelegateBadal && (
+                    <button
+                      type="button"
+                      onClick={() => setIsBadalModalOpen(true)}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-200/90 transition-all cursor-pointer active:scale-95 shrink-0"
+                    >
+                      <UserCheck className={`w-3.5 h-3.5 ${accent.iconText}`} />
+                      <span>Delegasikan Badal</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-stretch gap-2.5">
+                {/* Ustadz Utama */}
+                <div className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-slate-50/90 border border-slate-200/75 text-xs">
+                  <div
+                    className={`w-8 h-8 rounded-full border flex items-center justify-center shrink-0 ${accent.softBadge}`}
+                  >
+                    <User className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 leading-snug">
+                      {primaryTeacherRel?.teacher?.fullName || 'Belum Ditentukan'}
+                    </div>
+                    <div className="text-slate-500 font-medium">Pengampu Utama</div>
+                  </div>
+                </div>
+
+                {/* Pengampu Pendamping */}
+                {coTeacherRels.map((ct: any) => (
+                  <div
+                    key={ct.teacher.id}
+                    className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-slate-50/90 border border-slate-200/75 text-xs"
+                  >
+                    <div className="w-8 h-8 rounded-full bg-slate-200/80 text-slate-700 flex items-center justify-center shrink-0">
+                      <User className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 leading-snug">
+                        {ct.teacher.fullName}
+                      </div>
+                      <div className="text-slate-500 font-medium">Pendamping</div>
+                    </div>
+                  </div>
+                ))}
+
+                {/* Ustadz Badal */}
+                {substituteTeacherRels.map((st: any) => (
+                  <div
+                    key={st.teacher.id}
+                    className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-amber-50/85 border border-amber-200 text-xs"
+                  >
+                    <div className="w-8 h-8 rounded-full bg-amber-500 text-white flex items-center justify-center shrink-0">
+                      <UserCheck className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 leading-snug">
+                        {st.teacher?.fullName}
+                      </div>
+                      <div className="text-amber-800 font-semibold flex items-center gap-2">
+                        <span>Ustadz Badal</span>
+                        {effectiveCanDelegateBadal && (
+                          <button
+                            type="button"
+                            onClick={handleRemoveBadal}
+                            className="text-rose-600 hover:underline font-bold cursor-pointer"
+                          >
+                            Cabut
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Kelas & Peserta Sasaran (Tersaring: Kelas Kosong Disembunyikan) */}
+            <div className="p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <GraduationCap className={`w-4 h-4 shrink-0 ${accent.iconText}`} />
+                  <span>Peserta Pengajian</span>
+                </div>
+                {hasClassTarget && (
+                  <span
+                    className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border tabular-nums ${accent.softBadge}`}
+                  >
+                    {displayedClassCount} Kelas · {totalTargetStudents} Santri
+                  </span>
+                )}
+              </div>
+
+              {hasClassTarget ? (
+                resolvedTargetClasses.length > 0 ? (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {resolvedTargetClasses.map((cls, idx) => (
+                        <div
+                          key={cls.classId}
+                          className={`px-3.5 py-2.5 rounded-2xl border border-slate-200/75 bg-slate-50/75 items-center justify-between gap-2 ${
+                            idx >= 6 && !showAllClasses ? 'hidden sm:flex' : 'flex'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 truncate">
+                              {cls.className}
+                            </div>
+                            <div className="text-xs text-slate-500 truncate">
+                              {cls.generationName || 'Umum'} · {cls.tierLevel}
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-xs font-semibold text-slate-700 bg-white px-2 py-0.5 rounded-lg border border-slate-200/80 tabular-nums">
+                            {cls.totalStudents} Santri
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {resolvedTargetClasses.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllClasses((prev) => !prev)}
+                        className="sm:hidden w-full min-h-[40px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200/80 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
+                      >
+                        <span>
+                          {showAllClasses
+                            ? 'Ringkas Daftar Kelas'
+                            : `Lihat Semua (${resolvedTargetClasses.length} Kelas)`}
+                        </span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            showAllClasses ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-2xl bg-slate-50/80 border border-dashed border-slate-200 text-xs text-slate-600 text-center">
+                    Belum ada peserta santri aktif pada daftar kelas yang terhubung dengan sesi ini.
+                  </div>
+                )
+              ) : schedule.targetScope === 'GENERASI' &&
+                schedule.targetGenerations &&
+                schedule.targetGenerations.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {schedule.targetGenerations.map((tg: any) => (
+                    <div
+                      key={tg.generation.id}
+                      className="px-3.5 py-2.5 rounded-2xl border border-slate-200/75 bg-slate-50/75 flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="text-xs font-bold text-slate-900">
+                          {tg.generation.name}
+                        </div>
+                        <div className="text-xs text-slate-500 font-mono">
+                          {tg.generation.code}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold">
+                        Jenjang Usia
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/80 text-xs text-slate-600 flex items-center gap-2.5">
+                  <CheckCircle2 className={`w-4 h-4 shrink-0 ${accent.iconText}`} />
+                  <span>
+                    Sesi pengajian ini terbuka untuk{' '}
+                    <strong>seluruh santri dan jamaah</strong> di lingkungan{' '}
+                    <strong>{schedule.organization?.name || 'Wilayah'}</strong>.
+                  </span>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'info' && (
+          <section className="rounded-3xl bg-white/90 backdrop-blur-md border border-white/90 shadow-[0_10px_28px_-8px_rgba(15,23,42,0.08)] divide-y divide-slate-100 text-xs">
+            <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4">
+              <span className="text-slate-500 font-medium inline-flex items-center gap-1.5">
+                <Building2 className={`w-3.5 h-3.5 ${accent.iconText}`} />
+                <span>Penyelenggara</span>
+              </span>
+              <span className="font-semibold text-slate-900">
+                {getTierLabel(schedule.tierLevel)}
+                {schedule.organization?.name ? ` · ${schedule.organization.name}` : ''}
+              </span>
+            </div>
+
+            <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4">
+              <span className="text-slate-500 font-medium">Jenis Sesi</span>
+              <span className="font-semibold text-slate-900">{scheduleTypeLabel}</span>
+            </div>
+
+            <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4">
+              <span className="text-slate-500 font-medium">Waktu &amp; Durasi</span>
+              <span className="font-semibold text-slate-900 tabular-nums">
+                {DETAIL_DATE_FORMATTER.format(start)} · {DETAIL_TIME_FORMATTER.format(start)}–
+                {DETAIL_TIME_FORMATTER.format(end)} WIB ({durationMinutes} Menit)
+              </span>
+            </div>
+
+            <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4">
+              <span className="text-slate-500 font-medium">Lokasi Kajian</span>
+              <span className="font-semibold text-slate-900">
+                {schedule.venuePlaceName} ({schedule.venueType || 'MASJID'})
+              </span>
+            </div>
+
+            <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4">
+              <span className="text-slate-500 font-medium">Pengampu Utama</span>
+              <span className="font-semibold text-slate-900">
+                {primaryTeacherRel?.teacher?.fullName || 'Belum Ditentukan'}
+                {substituteTeacherRels.length > 0
+                  ? ` (Badal: ${substituteTeacherRels
+                      .map((st: any) => st.teacher?.fullName)
+                      .join(', ')})`
+                  : ''}
+              </span>
+            </div>
+
+            <div className="p-4 sm:px-5 space-y-1.5">
+              <span className="text-slate-500 font-medium block">
+                Catatan Khusus Sesi
+              </span>
+              {schedule.notes ? (
+                <p className="text-slate-700 leading-relaxed whitespace-pre-line">
+                  {schedule.notes}
+                </p>
+              ) : (
+                <p className="text-slate-400 italic">
+                  Tidak ada catatan tambahan untuk sesi pengajian ini.
+                </p>
+              )}
+            </div>
+          </section>
         )}
       </div>
 
-      {/* Modal Edit Jadwal Terpadu */}
-      {
-        isEditModalOpen && (
-          <ScheduleFormModal
-            isOpen={isEditModalOpen}
-            onClose={() => setIsEditModalOpen(false)}
-            scheduleToEdit={schedule}
-            availableTeachers={availableTeachers}
-            availableClasses={availableClasses}
-            availableMaterials={availableMaterials}
-            availableGenerations={availableGenerations}
-            scopedOrganizations={scopedOrganizations}
-            currentUserOrgId={currentUserOrgId}
-            userTierLevel={userTierLevel}
-            roleCodes={roleCodes}
-            onSuccess={() => {
-              setIsEditModalOpen(false);
-              router.refresh();
-            }}
-          />
-        )
-      }
+      {/* Modal Edit / Duplikat Jadwal Terpadu */}
+      {(isEditModalOpen || isDuplicateModalOpen) && (
+        <ScheduleFormModal
+          isOpen={isEditModalOpen || isDuplicateModalOpen}
+          onClose={() => {
+            setIsEditModalOpen(false);
+            setIsDuplicateModalOpen(false);
+          }}
+          scheduleToEdit={isEditModalOpen ? schedule : null}
+          duplicateFrom={isDuplicateModalOpen ? schedule : null}
+          isProposalMode={!effectiveCanManage}
+          currentUserId={currentUserId}
+          availableTeachers={availableTeachers}
+          availableClasses={availableClasses}
+          availableMaterials={availableMaterials}
+          availableGenerations={availableGenerations}
+          scopedOrganizations={scopedOrganizations}
+          currentUserOrgId={currentUserOrgId}
+          userTierLevel={userTierLevel}
+          roleCodes={effectiveRoleCodes}
+          onSuccess={() => {
+            setIsEditModalOpen(false);
+            setIsDuplicateModalOpen(false);
+            router.refresh();
+          }}
+        />
+      )}
 
-      {/* Modal Delegasi Badal Cepat */}
-      {
-        isBadalModalOpen && (
-          <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 max-w-md w-full space-y-4 shadow-xl animate-in zoom-in-95">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">Delegasikan Ustadz Badal</h3>
-                <button
-                  type="button"
-                  onClick={() => setIsBadalModalOpen(false)}
-                  className="text-slate-500 hover:text-slate-600 cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
+      {/* Modal Delegasi Badal Cepat (Portal z-[75]) */}
+      <BadalDelegationModal
+        isOpen={isBadalModalOpen}
+        onClose={() => setIsBadalModalOpen(false)}
+        availableTeachers={availableTeachers}
+        assignedTeacherIds={(schedule.teachers || []).map((st: any) => st.teacherId)}
+        selectedSubstituteId={selectedSubstituteId}
+        onSelectSubstitute={setSelectedSubstituteId}
+        onConfirm={handleAssignBadal}
+        isPending={isPending}
+      />
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">Pilih Ustadz Badal:</label>
-                <select
-                  value={selectedSubstituteId}
-                  onChange={(e) => setSelectedSubstituteId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/30 font-medium"
-                >
-                  <option value="">-- Pilih Ustadz Pengganti --</option>
-                  {availableTeachers
-                    .filter((t) => !schedule.teachers?.some((st: any) => st.teacherId === t.id))
-                    .map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.fullName}
-                      </option>
-                    ))}
-                </select>
-              </div>
+      {/* Modal Alasan Penolakan Pengajuan Jadwal (Portal z-[75]) */}
+      <RejectProposalModal
+        isOpen={rejectModalOpen}
+        onClose={() => {
+          setRejectModalOpen(false);
+          setRejectionReason('');
+        }}
+        rejectionReason={rejectionReason}
+        onChangeReason={setRejectionReason}
+        onConfirm={handleReject}
+        isPending={isPending}
+      />
 
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsBadalModalOpen(false)}
-                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAssignBadal}
-                  disabled={!selectedSubstituteId || isPending}
-                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
-                >
-                  Simpan Badal
-                </button>
-              </div>
-            </div>
-          </div>
-        )
-      }
-
-      {/* Modal Alasan Penolakan Pengajuan Jadwal */}
-      {
-        rejectModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-            <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 w-full max-w-md shadow-2xl space-y-4 animate-in zoom-in-95 duration-150">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center border border-rose-200 shrink-0">
-                  <XCircle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">Tolak Pengajuan Jadwal</h3>
-                  <p className="text-xs text-slate-500">Berikan alasan penolakan agar pengajar dapat memperbaikinya</p>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">
-                  Alasan Penolakan <span className="text-rose-500">*</span>
-                </label>
-                <textarea
-                  value={rejectionReason}
-                  onChange={(e) => setRejectionReason(e.target.value)}
-                  placeholder="Contoh: Jam pelaksanaan bentrok dengan pengajian umum desa / Mohon sesuaikan materi..."
-                  rows={3}
-                  className="w-full p-3 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 transition-all font-medium resize-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRejectModalOpen(false);
-                    setRejectionReason('');
-                  }}
-                  disabled={isPending}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition-colors cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="button"
-                  onClick={handleReject}
-                  disabled={isPending || !rejectionReason.trim()}
-                  className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-all shadow-xs active:scale-95 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
-                >
-                  {isPending ? 'Menolak...' : 'Konfirmasi Tolak'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )
-      }
-
-      {/* Modal Siaran / Broadcast Pengingat WhatsApp */}
-      {
-        isBroadcastModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-            <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 w-full max-w-lg shadow-2xl space-y-4 animate-in zoom-in-95 duration-150">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center border border-emerald-200 shrink-0">
-                  <Send className="w-5 h-5 text-emerald-600" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">Siaran Pengingat WhatsApp</h3>
-                  <p className="text-xs text-slate-500">Kirim notifikasi pesan jadwal otomatis ke Ustadz, Santri, dan Orang Tua</p>
-                </div>
-              </div>
-
-              {/* Ringkasan Target Broadcast */}
-              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2 text-xs">
-                <div className="flex justify-between items-center text-slate-700">
-                  <span className="font-semibold text-slate-500">Judul Sesi:</span>
-                  <span className="font-bold text-slate-900 text-right">{schedule.title}</span>
-                </div>
-                <div className="flex justify-between items-center text-slate-700">
-                  <span className="font-semibold text-slate-500">Waktu Pelaksanaan:</span>
-                  <span className="font-medium text-slate-900 text-right">
-                    {start.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short' })},{' '}
-                    {start.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })} WIB
-                  </span>
-                </div>
-                <div className="flex justify-between items-center text-slate-700">
-                  <span className="font-semibold text-slate-500">Ustadz Pengampu:</span>
-                  <span className="font-medium text-slate-900 text-right">
-                    {schedule.teachers?.map((t: any) => t.teacher?.fullName).filter(Boolean).join(', ') || 'Belum Ditentukan'}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center text-slate-700 pt-1 border-t border-slate-200/60">
-                  <span className="font-semibold text-slate-500">Target Audiens:</span>
-                  <span className="font-bold text-emerald-700 text-right">
-                    Dewan Pengajar, Orang Tua, & Santri
-                  </span>
-                </div>
-              </div>
-
-              {/* Status Alert jika ada response */}
-              {broadcastStatus && (
-                <div
-                  className={`p-3.5 rounded-2xl text-xs flex items-start gap-2.5 ${
-                    broadcastStatus.success
-                      ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
-                      : 'bg-rose-50 text-rose-900 border border-rose-200'
-                  }`}
-                >
-                  {broadcastStatus.success ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  ) : (
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  )}
-                  <p className="leading-relaxed">{broadcastStatus.message}</p>
-                </div>
-              )}
-
-              <p className="text-xs text-slate-500 leading-relaxed bg-amber-50/70 text-amber-900 p-2.5 rounded-xl border border-amber-200/60">
-                💡 <strong>Catatan:</strong> Pesan dilengkapi tautan izin otomatis (magic link) untuk santri yang berhalangan serta tautan pengajuan badal untuk Ustadz. Pengiriman menggunakan jeda anti-spam.
-              </p>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsBroadcastModalOpen(false);
-                    setBroadcastStatus(null);
-                  }}
-                  disabled={isPending}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition-colors cursor-pointer"
-                >
-                  Tutup
-                </button>
-                <button
-                  type="button"
-                  onClick={handleBroadcastReminder}
-                  disabled={isPending}
-                  className="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-all shadow-xs active:scale-95 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
-                >
-                  {isPending ? (
-                    <>
-                      <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Mengirim Pesan...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Kirim Sekarang</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        )
-      }
+      {/* Modal Siaran Pengingat WhatsApp (Portal z-[75]) */}
+      <BroadcastReminderModal
+        isOpen={isBroadcastModalOpen}
+        onClose={() => {
+          setIsBroadcastModalOpen(false);
+          setBroadcastStatus(null);
+        }}
+        scheduleTitle={fullTitle}
+        startTime={start}
+        teacherNamesText={teacherNamesText}
+        broadcastStatus={broadcastStatus}
+        onConfirm={handleBroadcastReminder}
+        isPending={isPending}
+      />
 
       {notificationModalData && (
         <ScheduleChangeNotificationModal
@@ -1829,4 +1819,3 @@ export default function ScheduleDetailView({
     </PageContainer>
   );
 }
-

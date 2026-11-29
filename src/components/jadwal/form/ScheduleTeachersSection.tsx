@@ -1,144 +1,315 @@
 'use client';
 
-import React from 'react';
-import { User, UserCheck, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  User,
+  UserCheck,
+  Search,
+  Star,
+  Plus,
+  X,
+  ChevronDown,
+} from 'lucide-react';
 import type { AvailableTeacher } from '../InteractiveCalendar';
+import {
+  FIELD_INPUT_CLASS,
+  type ScheduleFormAccent,
+} from './scheduleFormTheme';
 
 interface ScheduleTeachersSectionProps {
-  availableTeachers: AvailableTeacher[];
+  scopedTeachers: AvailableTeacher[];
+  allTeachers: AvailableTeacher[];
   selectedTeacherIds: string[];
   primaryTeacherId: string;
-  setPrimaryTeacherId: (id: string) => void;
-  substituteTeacherId: string;
-  setSubstituteTeacherId: (id: string) => void;
   onAddTeacher: (teacherId: string) => void;
   onRemoveTeacher: (teacherId: string) => void;
+  onSetPrimaryTeacher: (teacherId: string) => void;
+  substituteTeacherId: string;
+  onChangeSubstituteTeacherId: (teacherId: string) => void;
+  isProposalMode?: boolean;
+  accent: ScheduleFormAccent;
 }
 
 export default function ScheduleTeachersSection({
-  availableTeachers,
+  scopedTeachers,
+  allTeachers,
   selectedTeacherIds,
   primaryTeacherId,
-  setPrimaryTeacherId,
-  substituteTeacherId,
-  setSubstituteTeacherId,
   onAddTeacher,
   onRemoveTeacher,
+  onSetPrimaryTeacher,
+  substituteTeacherId,
+  onChangeSubstituteTeacherId,
+  isProposalMode = false,
+  accent,
 }: ScheduleTeachersSectionProps) {
+  const [teacherQuery, setTeacherQuery] = useState('');
+  const [showPickerList, setShowPickerList] = useState(false);
+  const [includeCrossUnitTeachers, setIncludeCrossUnitTeachers] = useState(false);
+  const [showBadalField, setShowBadalField] = useState(
+    Boolean(substituteTeacherId)
+  );
+  const [badalQuery, setBadalQuery] = useState('');
+
+  const teacherNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of allTeachers) {
+      map.set(t.id, t.fullName);
+    }
+    return map;
+  }, [allTeachers]);
+
+  const baseTeacherPool = useMemo(() => {
+    if (includeCrossUnitTeachers || scopedTeachers.length === 0) {
+      return allTeachers;
+    }
+    return scopedTeachers;
+  }, [includeCrossUnitTeachers, scopedTeachers, allTeachers]);
+
+  const candidateTeachers = useMemo(() => {
+    const q = teacherQuery.trim().toLowerCase();
+    return baseTeacherPool.filter((t) => {
+      if (selectedTeacherIds.includes(t.id)) return false;
+      if (!q) return true;
+      return t.fullName.toLowerCase().includes(q);
+    });
+  }, [baseTeacherPool, selectedTeacherIds, teacherQuery]);
+
+  const candidateBadalTeachers = useMemo(() => {
+    const q = badalQuery.trim().toLowerCase();
+    return allTeachers.filter((t) => {
+      if (selectedTeacherIds.includes(t.id)) return false;
+      if (!q) return true;
+      return t.fullName.toLowerCase().includes(q);
+    });
+  }, [allTeachers, selectedTeacherIds, badalQuery]);
+
+  const hasExtraUnitTeachers = allTeachers.length > scopedTeachers.length;
+
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs space-y-4">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-xs font-bold text-slate-900 uppercase tracking-wider">
-          <User className="w-4 h-4 text-teal-600" />
-          <span>4. Pengajar &amp; Badal</span>
-        </div>
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+          <User className={`w-3.5 h-3.5 ${accent.iconColor}`} />
+          Pengajar / Ustadz
+        </span>
+        {selectedTeacherIds.length > 0 && (
+          <span className="text-xs font-medium text-slate-500">
+            {selectedTeacherIds.length} Pengampu
+          </span>
+        )}
       </div>
 
-      <div className="space-y-2">
-        <label className="text-xs font-bold text-slate-700">
-          Ustadz Pengajar Bertugas <span className="text-rose-500">*</span>:
-        </label>
-
-        <div className="space-y-2">
+      {/* Selected Teacher Chips */}
+      {selectedTeacherIds.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
           {selectedTeacherIds.map((tId) => {
-            const teacher = availableTeachers.find((t) => t.id === tId);
-            const isPrimary = tId === primaryTeacherId;
+            const isPrimary = primaryTeacherId === tId;
+            const name = teacherNameMap.get(tId) || 'Pengajar';
             return (
               <div
                 key={tId}
-                className={`p-3 rounded-xl border flex items-center justify-between gap-3 text-xs transition-all ${
+                className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-xl border text-xs font-semibold ${
                   isPrimary
-                    ? 'bg-teal-50/70 border-teal-300 ring-1 ring-teal-400/20'
-                    : 'bg-slate-50/60 border-slate-200'
+                    ? accent.softTag
+                    : 'bg-slate-50 border-slate-200/80 text-slate-700'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-7 h-7 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-teal-700 font-bold shrink-0">
-                    {teacher?.fullName.charAt(0) || 'U'}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-bold text-slate-900 truncate">
-                      {teacher?.fullName || 'Ustadz'}
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      {isPrimary ? 'Pengampu Utama' : 'Pengampu Pendamping'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {!isPrimary && (
-                    <button
-                      type="button"
-                      onClick={() => setPrimaryTeacherId(tId)}
-                      className="text-xs font-semibold text-teal-700 hover:text-teal-900 px-2 py-1 rounded-lg hover:bg-teal-100/60 transition-colors cursor-pointer"
-                    >
-                      Jadikan Utama
-                    </button>
-                  )}
-                  {isPrimary && (
-                    <span className="px-2.5 py-1 rounded-lg bg-teal-600 text-white font-bold text-[11px]">
-                      Ustadz Utama
-                    </span>
-                  )}
+                {isPrimary && <Star className="w-3 h-3 fill-current shrink-0" />}
+                <span>{name}</span>
+                {isPrimary ? (
+                  <span className="text-xs opacity-75 font-medium">
+                    · Utama
+                  </span>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => onRemoveTeacher(tId)}
-                    disabled={selectedTeacherIds.length <= 1}
-                    className="p-1 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                    title="Hapus dari tim"
-                    aria-label="Hapus pengajar dari tim"
+                    onClick={() => onSetPrimaryTeacher(tId)}
+                    className="px-1.5 py-0.5 rounded-md bg-white/90 border border-slate-200 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
-                    <X className="w-4 h-4" />
+                    Jadikan Utama
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onRemoveTeacher(tId)}
+                  aria-label={`Hapus ${name}`}
+                  className="p-0.5 rounded hover:bg-rose-50 hover:text-rose-600 text-slate-400 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             );
           })}
         </div>
+      )}
 
-        <div className="pt-1">
-          <select
-            value=""
-            onChange={(e) => onAddTeacher(e.target.value)}
-            className="w-full px-3.5 py-2 text-xs sm:text-sm bg-slate-50/50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-700 font-medium"
-          >
-            <option value="">
-              + Tambah Pengajar Lain ke Sesi Pengajian...
-            </option>
-            {availableTeachers
-              .filter((t) => !selectedTeacherIds.includes(t.id))
-              .map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.fullName}
-                </option>
-              ))}
-          </select>
+      {/* Searchable Teacher Picker */}
+      <div className="space-y-1.5">
+        <div className="relative flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={teacherQuery}
+              onFocus={() => setShowPickerList(true)}
+              onChange={(e) => {
+                setTeacherQuery(e.target.value);
+                setShowPickerList(true);
+              }}
+              placeholder={
+                selectedTeacherIds.length === 0
+                  ? 'Cari & pilih Ustadz utama...'
+                  : 'Tambah pengampu pendamping...'
+              }
+              className={`${FIELD_INPUT_CLASS} pl-9 pr-9 ${accent.inputFocus}`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPickerList((prev) => !prev)}
+              aria-label="Tampilkan daftar pengajar"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+            >
+              <ChevronDown
+                className={`w-4 h-4 transition-transform ${
+                  showPickerList ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+          </div>
         </div>
+
+        {showPickerList && (
+          <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
+            {hasExtraUnitTeachers && (
+              <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-xs">
+                <span className="text-slate-500">
+                  {includeCrossUnitTeachers
+                    ? `Semua wilayah (${allTeachers.length})`
+                    : `Pengajar unit ini (${scopedTeachers.length})`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setIncludeCrossUnitTeachers((prev) => !prev)
+                  }
+                  className={`font-semibold cursor-pointer ${accent.iconColor}`}
+                >
+                  {includeCrossUnitTeachers
+                    ? 'Khusus unit ini'
+                    : 'Tampilkan lintas unit'}
+                </button>
+              </div>
+            )}
+
+            <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+              {candidateTeachers.length === 0 ? (
+                <div className="p-3 text-center text-xs text-slate-500">
+                  Tidak ada pengajar tersedia.
+                </div>
+              ) : (
+                candidateTeachers.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      onAddTeacher(t.id);
+                      setTeacherQuery('');
+                      setShowPickerList(false);
+                    }}
+                    className="w-full min-h-[42px] px-3 py-2 text-left text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="truncate">{t.fullName}</span>
+                    <Plus className="w-4 h-4 text-slate-400 shrink-0" />
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
-      <div className="space-y-1.5 pt-2 border-t border-slate-100">
-        <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-          <UserCheck className="w-3.5 h-3.5 text-amber-600" />
-          <span>Ustadz Badal (Delegasi Pengganti - Opsional)</span>
-        </label>
-        <select
-          value={substituteTeacherId}
-          onChange={(e) => setSubstituteTeacherId(e.target.value)}
-          className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/30 text-slate-800 font-medium"
-        >
-          <option value="">
-            -- Tidak Ada Badal (Dikelola Saat Diperlukan) --
-          </option>
-          {availableTeachers
-            .filter((t) => !selectedTeacherIds.includes(t.id))
-            .map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.fullName}
-              </option>
-            ))}
-        </select>
-      </div>
+      {/* Collapsible Ustadz Badal (Tersembunyi di mode pengajuan Pengajar) */}
+      {!isProposalMode && (
+        <div className="pt-1">
+          {!showBadalField && !substituteTeacherId ? (
+            <button
+              type="button"
+              onClick={() => setShowBadalField(true)}
+              className="text-xs font-semibold text-amber-700 hover:text-amber-800 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Delegasikan Ustadz Badal (Opsional)
+            </button>
+          ) : (
+            <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-amber-900 flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5 text-amber-600" />
+                  Ustadz Badal (Pengganti)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeSubstituteTeacherId('');
+                    setBadalQuery('');
+                    setShowBadalField(false);
+                  }}
+                  className="text-xs font-medium text-amber-700 hover:text-rose-600 cursor-pointer"
+                >
+                  Hapus Badal
+                </button>
+              </div>
+
+              {substituteTeacherId ? (
+                <div className="flex items-center justify-between px-3 py-2 bg-white rounded-lg border border-amber-200 text-xs sm:text-sm font-semibold text-amber-900">
+                  <span>
+                    {teacherNameMap.get(substituteTeacherId) || 'Ustadz Badal'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onChangeSubstituteTeacherId('')}
+                    className="text-xs text-slate-500 hover:text-rose-600 cursor-pointer"
+                  >
+                    Ganti
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <input
+                    type="text"
+                    value={badalQuery}
+                    onChange={(e) => setBadalQuery(e.target.value)}
+                    placeholder="Cari nama Ustadz Badal..."
+                    className="w-full min-h-[42px] px-3 py-2 bg-white border border-amber-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                  />
+                  <div className="max-h-32 overflow-y-auto bg-white rounded-lg border border-amber-200/70 divide-y divide-slate-100">
+                    {candidateBadalTeachers.length === 0 ? (
+                      <div className="p-2.5 text-center text-xs text-slate-500">
+                        Tidak ada kandidat tersedia.
+                      </div>
+                    ) : (
+                      candidateBadalTeachers.slice(0, 12).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            onChangeSubstituteTeacherId(t.id);
+                            setBadalQuery('');
+                          }}
+                          className="w-full min-h-[38px] px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-amber-50/70 cursor-pointer"
+                        >
+                          {t.fullName}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

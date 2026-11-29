@@ -1,14 +1,20 @@
 'use client';
 
-import React from 'react';
-import { BookOpen, Sparkles, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { BookOpen, Search, Plus, X } from 'lucide-react';
 import type { AvailableMaterial } from '../InteractiveCalendar';
+import {
+  FIELD_INPUT_CLASS,
+  type ScheduleFormAccent,
+} from './scheduleFormTheme';
 
 interface ScheduleMaterialsSectionProps {
   availableMaterials: AvailableMaterial[];
   selectedMaterialIds: string[];
   onAddMaterial: (materialId: string) => void;
   onRemoveMaterial: (materialId: string) => void;
+  preferredGenerationIds?: string[];
+  accent: ScheduleFormAccent;
 }
 
 export default function ScheduleMaterialsSection({
@@ -16,99 +22,210 @@ export default function ScheduleMaterialsSection({
   selectedMaterialIds,
   onAddMaterial,
   onRemoveMaterial,
+  preferredGenerationIds = [],
+  accent,
 }: ScheduleMaterialsSectionProps) {
+  const [query, setQuery] = useState('');
+  const [genFilterId, setGenFilterId] = useState<string>('ALL');
+  const [isOpenList, setIsOpenList] = useState(false);
+
+  const generationChips = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of availableMaterials) {
+      if (m.targetGeneration?.id && m.targetGeneration?.name) {
+        map.set(m.targetGeneration.id, m.targetGeneration.name);
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [availableMaterials]);
+
+  const selectedMaterials = useMemo(() => {
+    const map = new Map(availableMaterials.map((m) => [m.id, m]));
+    return selectedMaterialIds
+      .map((id) => map.get(id))
+      .filter((m): m is AvailableMaterial => Boolean(m));
+  }, [availableMaterials, selectedMaterialIds]);
+
+  const filteredCandidates = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = availableMaterials.filter((m) => {
+      if (selectedMaterialIds.includes(m.id)) return false;
+      if (genFilterId === 'UMUM' && m.targetGeneration) return false;
+      if (
+        genFilterId !== 'ALL' &&
+        genFilterId !== 'UMUM' &&
+        m.targetGeneration?.id !== genFilterId
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        m.title.toLowerCase().includes(q) ||
+        (m.targetGeneration?.name || '').toLowerCase().includes(q)
+      );
+    });
+
+    if (preferredGenerationIds.length === 0) return list;
+    return [...list].sort((a, b) => {
+      const aPref =
+        a.targetGeneration?.id && preferredGenerationIds.includes(a.targetGeneration.id)
+          ? 0
+          : 1;
+      const bPref =
+        b.targetGeneration?.id && preferredGenerationIds.includes(b.targetGeneration.id)
+          ? 0
+          : 1;
+      return aPref - bPref;
+    });
+  }, [
+    availableMaterials,
+    selectedMaterialIds,
+    genFilterId,
+    query,
+    preferredGenerationIds,
+  ]);
+
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs space-y-3.5">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-xs font-bold text-slate-900 uppercase tracking-wider">
-          <BookOpen className="w-4 h-4 text-teal-600" />
-          <span>3. Materi Umum / Tambahan Sesi (Opsional)</span>
-        </div>
-        <span className="text-[11px] font-semibold text-teal-700 bg-teal-50 px-2.5 py-0.5 rounded-full border border-teal-200/80">
-          {selectedMaterialIds.length} / 3 Materi Tambahan
+    <div className="space-y-2.5 pt-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+          <BookOpen className={`w-3.5 h-3.5 ${accent.iconColor}`} />
+          Materi Tambahan (Maks. 3)
         </span>
-      </div>
-
-      <div className="p-3 bg-teal-50/60 rounded-xl border border-teal-200/70 text-xs text-teal-900 leading-relaxed flex items-start gap-2.5">
-        <Sparkles className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
-        <div>
-          <span className="font-bold">
-            Kurikulum Bulanan Otomatis Aktif:
-          </span>{' '}
-          Materi baku bulanan tiap jenjang santri (misal Remaja &amp; Mandiri) akan otomatis muncul di jurnal pengajar sesuai kalender bulan sesi ini.
-          <br />
-          <span className="text-slate-600 font-normal">
-            Pilih materi di sini{' '}
-            <strong>hanya jika ada materi umum/insidental tambahan</strong>{' '}
-            yang ingin diajarkan khusus pada sesi pengajian ini.
+        {selectedMaterials.length > 0 && (
+          <span className="text-xs font-medium text-slate-500">
+            {selectedMaterials.length}/3 dipilih
           </span>
-        </div>
+        )}
       </div>
 
-      {selectedMaterialIds.length > 0 && (
-        <div className="space-y-2">
-          {selectedMaterialIds.map((matId, idx) => {
-            const matObj = availableMaterials.find((m) => m.id === matId);
-            return (
-              <div
-                key={matId}
-                className="p-2.5 rounded-xl border border-teal-200/80 bg-teal-50/50 flex items-center justify-between gap-3 text-xs"
+      <p className="text-xs text-slate-500">
+        Target bulanan jenjang aktif otomatis; tambah materi khusus di bawah bila diperlukan.
+      </p>
+
+      {selectedMaterials.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {selectedMaterials.map((mat, idx) => (
+            <span
+              key={mat.id}
+              className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/90 text-xs font-semibold text-slate-800"
+            >
+              <span className="text-slate-400 font-bold">{idx + 1}.</span>
+              <span className="max-w-[200px] sm:max-w-[260px] truncate">
+                {mat.title}
+              </span>
+              {mat.targetGeneration && (
+                <span className="text-xs text-slate-500 font-medium">
+                  ({mat.targetGeneration.name})
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => onRemoveMaterial(mat.id)}
+                aria-label={`Hapus materi ${mat.title}`}
+                className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="px-2 py-0.5 rounded-md bg-teal-600 text-white text-[11px] font-bold shrink-0">
-                    {idx === 0
-                      ? 'Materi Tambahan 1'
-                      : `Materi Tambahan #${idx + 1}`}
-                  </span>
-                  <span className="font-semibold text-slate-900 truncate">
-                    {matObj?.title || 'Materi Terpilih'}
-                  </span>
-                  {matObj?.targetGeneration?.name && (
-                    <span className="text-xs text-slate-500 shrink-0">
-                      ({matObj.targetGeneration.name})
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onRemoveMaterial(matId)}
-                  className="p-1 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
-                  title="Hapus materi ini"
-                  aria-label="Hapus materi tambahan"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            );
-          })}
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </span>
+          ))}
         </div>
       )}
 
-      {selectedMaterialIds.length < 3 && (
-        <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-500">
-            + Tambah Materi Umum ke Sesi (Slot #
-            {selectedMaterialIds.length + 1}):
-          </label>
-          <select
-            value=""
-            onChange={(e) => onAddMaterial(e.target.value)}
-            className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/60 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-800 font-medium"
-          >
-            <option value="">
-              -- Tambah Materi Umum / Insidental (Opsional) --
-            </option>
-            {availableMaterials
-              .filter((m) => !selectedMaterialIds.includes(m.id))
-              .map((mat) => (
-                <option key={mat.id} value={mat.id}>
-                  {mat.title}{' '}
-                  {mat.targetGeneration?.name
-                    ? `(${mat.targetGeneration.name})`
-                    : ''}
-                </option>
-              ))}
-          </select>
+      {selectedMaterials.length < 3 && (
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onFocus={() => setIsOpenList(true)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setIsOpenList(true);
+              }}
+              placeholder="Cari & tambah materi khusus (opsional)..."
+              className={`${FIELD_INPUT_CLASS} pl-9 ${accent.inputFocus}`}
+            />
+          </div>
+
+          {isOpenList && (
+            <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
+              {generationChips.length > 0 && (
+                <div className="px-2.5 py-2 bg-slate-50/80 border-b border-slate-100 flex items-center gap-1.5 overflow-x-auto">
+                  <button
+                    type="button"
+                    onClick={() => setGenFilterId('ALL')}
+                    className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold border cursor-pointer ${
+                      genFilterId === 'ALL'
+                        ? accent.activePill
+                        : 'bg-white text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    Semua
+                  </button>
+                  {generationChips.map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setGenFilterId(chip.id)}
+                      className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold border cursor-pointer ${
+                        genFilterId === chip.id
+                          ? accent.activePill
+                          : 'bg-white text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {chip.name}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setGenFilterId('UMUM')}
+                    className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold border cursor-pointer ${
+                      genFilterId === 'UMUM'
+                        ? accent.activePill
+                        : 'bg-white text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    Umum
+                  </button>
+                </div>
+              )}
+
+              <div className="max-h-40 overflow-y-auto divide-y divide-slate-100">
+                {filteredCandidates.length === 0 ? (
+                  <div className="p-3 text-center text-xs text-slate-500">
+                    Tidak ada materi yang cocok.
+                  </div>
+                ) : (
+                  filteredCandidates.map((mat) => (
+                    <button
+                      key={mat.id}
+                      type="button"
+                      onClick={() => {
+                        onAddMaterial(mat.id);
+                        setQuery('');
+                        if (selectedMaterials.length + 1 >= 3) {
+                          setIsOpenList(false);
+                        }
+                      }}
+                      className="w-full min-h-[42px] px-3 py-2 text-left text-xs sm:text-sm hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="truncate font-medium text-slate-800">
+                        {mat.title}
+                        {mat.targetGeneration && (
+                          <span className="ml-1.5 text-xs text-slate-500 font-normal">
+                            · {mat.targetGeneration.name}
+                          </span>
+                        )}
+                      </span>
+                      <Plus className="w-4 h-4 text-slate-400 shrink-0" />
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
