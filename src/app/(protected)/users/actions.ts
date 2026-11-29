@@ -28,6 +28,12 @@ const createUserSchema = z.object({
     .min(2, 'Nama lengkap wajib diisi minimal 2 karakter.')
     .max(100, 'Nama lengkap maksimal 100 karakter.')
     .trim(),
+  nickname: z
+    .string()
+    .max(100, 'Nama panggilan maksimal 100 karakter.')
+    .optional()
+    .nullable()
+    .or(z.literal('')),
   username: z
     .string()
     .max(50, 'Username maksimal 50 karakter.')
@@ -103,6 +109,12 @@ const updateUserSchema = z.object({
     .min(2, 'Nama lengkap wajib diisi minimal 2 karakter.')
     .max(100, 'Nama lengkap maksimal 100 karakter.')
     .trim(),
+  nickname: z
+    .string()
+    .max(100, 'Nama panggilan maksimal 100 karakter.')
+    .optional()
+    .nullable()
+    .or(z.literal('')),
   username: z
     .string()
     .max(50, 'Username maksimal 50 karakter.')
@@ -417,10 +429,13 @@ export async function createUser(input: CreateUserInput) {
       }
     }
 
+    const trimmedNickname = input.nickname?.trim() || null;
+
     // Buat User di Prisma terlebih dahulu
     const createdUser = await prisma.user.create({
       data: {
         fullName: trimmedName,
+        nickname: trimmedNickname,
         username: trimmedUsername,
         email: trimmedEmail,
         phoneNumber: trimmedPhone,
@@ -679,6 +694,7 @@ export async function updateUser(userId: string, input: UpdateUserInput) {
         where: { id: userId },
         data: {
           fullName: trimmedName,
+          nickname: input.nickname !== undefined ? (input.nickname?.trim() || null) : undefined,
           username: trimmedUsername,
           email: trimmedEmail,
           phoneNumber: trimmedPhone,
@@ -1014,6 +1030,7 @@ export async function searchParentCandidates(query: string) {
     const where: any = {
       OR: [
         { fullName: { contains: q, mode: 'insensitive' } },
+        { nickname: { contains: q, mode: 'insensitive' } },
         { phoneNumber: { contains: q, mode: 'insensitive' } },
         { email: { contains: q, mode: 'insensitive' } },
       ],

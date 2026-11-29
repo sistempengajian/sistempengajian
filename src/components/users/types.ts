@@ -11,6 +11,7 @@ export interface UserParentRelationItem {
   parent: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     phoneNumber: string | null;
     email: string | null;
   };
@@ -22,6 +23,7 @@ export interface UserChildRelationItem {
   student: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     gender: Gender;
     generation: {
       id: string;
@@ -41,6 +43,7 @@ export interface UserWithRelations {
   email: string | null;
   username: string | null;
   fullName: string;
+  nickname?: string | null;
   phoneNumber: string | null;
   gender: Gender;
   avatarUrl: string | null;
@@ -146,6 +149,7 @@ export interface FormReferenceData {
 
 export interface CreateUserInput {
   fullName: string;
+  nickname?: string | null;
   username?: string;
   email?: string;
   password?: string;
@@ -167,6 +171,7 @@ export interface CreateUserInput {
 
 export interface UpdateUserInput {
   fullName: string;
+  nickname?: string | null;
   username?: string;
   email?: string;
   password?: string;

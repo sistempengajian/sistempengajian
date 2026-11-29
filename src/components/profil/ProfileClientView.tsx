@@ -26,6 +26,7 @@ import {
   Edit3,
 } from 'lucide-react';
 import { displayPhoneNumber } from '@/lib/whatsapp/utils';
+import { getBaseDisplayName } from '@/lib/student-name';
 import LogoutCard from './LogoutCard';
 import EditProfileModal from './EditProfileModal';
 import EditPhoneModal from './EditPhoneModal';
@@ -40,6 +41,7 @@ import type { UiTelemetrySummary } from '@/lib/telemetry';
 export interface UserProfileData {
   id: string;
   fullName: string;
+  nickname?: string | null;
   username: string | null;
   email: string | null;
   phoneNumber: string | null;
@@ -93,6 +95,7 @@ export interface UserProfileData {
     student: {
       id: string;
       fullName: string;
+      nickname?: string | null;
       phoneNumber: string | null;
       generation: { name: string; code: string } | null;
     };
@@ -219,6 +222,9 @@ export default function ProfileClientView({ user: initialUser, telemetrySummary 
 
               <p className="text-xs sm:text-sm text-slate-500 font-medium truncate mb-3">
                 {currentUser.username ? `@${currentUser.username}` : currentUser.email || 'Akun Terverifikasi'}
+                {currentUser.nickname && currentUser.nickname.trim().toLowerCase() !== currentUser.fullName.trim().toLowerCase()
+                  ? ` • Panggilan: ${currentUser.nickname.trim()}`
+                  : ''}
               </p>
 
               {/* Role Badges List */}
@@ -493,7 +499,7 @@ export default function ProfileClientView({ user: initialUser, telemetrySummary 
                   {currentUser.children.map((c) => (
                     <div key={c.student.id} className="p-2 rounded-xl bg-white border border-indigo-100 flex items-center justify-between text-xs">
                       <div>
-                        <strong className="text-slate-900 block">{c.student.fullName}</strong>
+                        <strong className="text-slate-900 block">{getBaseDisplayName(c.student)}</strong>
                         <span className="text-xs text-indigo-600 font-medium">Jenjang: {c.student.generation?.name || 'Santri'}</span>
                       </div>
                       <Link
@@ -591,6 +597,7 @@ export default function ProfileClientView({ user: initialUser, telemetrySummary 
         onClose={() => setIsEditProfileOpen(false)}
         initialData={{
           fullName: currentUser.fullName,
+          nickname: currentUser.nickname,
           username: currentUser.username,
           birthPlace: currentUser.birthPlace,
           birthDate: currentUser.birthDate,

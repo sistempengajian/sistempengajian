@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { UserRole, Gender } from '@prisma/client';
 import { UserWithRelations } from './types';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 
 interface UserCardProps {
   user: UserWithRelations;
@@ -138,7 +139,10 @@ export default function UserCard({
 
             <div className="min-w-0 flex-1 space-y-0.5">
               <h3 className="text-sm sm:text-base font-black text-slate-900 tracking-tight truncate">
-                {user.fullName}
+                <FormalNameWithNickname
+                  fullName={user.fullName}
+                  nickname={user.nickname}
+                />
               </h3>
 
               <div className="flex items-center gap-2 text-xs text-slate-500 truncate flex-wrap">
@@ -275,7 +279,12 @@ export default function UserCard({
                       key={c.id}
                       className="flex items-center justify-between text-amber-950 font-bold"
                     >
-                      <span className="truncate">{c.student.fullName}</span>
+                      <span className="truncate">
+                        <FormalNameWithNickname
+                          fullName={c.student.fullName}
+                          nickname={c.student.nickname}
+                        />
+                      </span>
                       {c.student.generation && (
                         <span className="text-[11px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 shrink-0">
                           {c.student.generation.name}

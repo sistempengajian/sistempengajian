@@ -81,6 +81,7 @@ export default async function ProfilPage() {
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               phoneNumber: true,
               generation: {
                 select: {
@@ -109,6 +110,7 @@ export default async function ProfilPage() {
   const profileData: UserProfileData = {
     id: dbUser.id,
     fullName: dbUser.fullName,
+    nickname: dbUser.nickname,
     username: dbUser.username,
     email: dbUser.email,
     phoneNumber: dbUser.phoneNumber,
@@ -145,6 +147,7 @@ export default async function ProfilPage() {
       student: {
         id: c.student.id,
         fullName: c.student.fullName,
+        nickname: c.student.nickname,
         phoneNumber: c.student.phoneNumber,
         generation: c.student.generation,
       },

@@ -106,6 +106,7 @@ export default function EditUserForm({
     user.roles.map((r) => r.role)
   );
   const [fullName, setFullName] = useState(user.fullName);
+  const [nickname, setNickname] = useState(user.nickname || '');
   const [username, setUsername] = useState(user.username || '');
   const [phoneNumber, setPhoneNumber] = useState(user.phoneNumber || '');
   const [email, setEmail] = useState(user.email || '');
@@ -206,6 +207,7 @@ export default function EditUserForm({
     try {
       const payload: UpdateUserInput = {
         fullName: trimmedName,
+        nickname: nickname.trim() || null,
         username: username.trim() || undefined,
         phoneNumber: phoneNumber.trim() || undefined,
         email: email.trim() || undefined,
@@ -381,18 +383,33 @@ export default function EditUserForm({
               </div>
 
               <div className="space-y-3.5">
-                {/* Nama Lengkap */}
-                <div className="space-y-1">
-                  <label className="block text-xs font-bold text-slate-700">
-                    Nama Lengkap <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-emerald-500 text-xs sm:text-sm text-slate-800 font-medium transition-all"
-                  />
+                {/* Nama Lengkap & Nama Panggilan */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-bold text-slate-700">
+                      Nama Lengkap <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-emerald-500 text-xs sm:text-sm text-slate-800 font-medium transition-all"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-bold text-slate-700">
+                      Nama Panggilan <span className="text-slate-400 font-normal">(Opsional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Contoh: Fatih"
+                      value={nickname}
+                      onChange={(e) => setNickname(e.target.value)}
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-emerald-500 text-xs sm:text-sm text-slate-800 font-medium transition-all"
+                    />
+                  </div>
                 </div>
 
                 {/* Jenis Kelamin & Status Akun */}

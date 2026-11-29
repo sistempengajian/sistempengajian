@@ -19,6 +19,7 @@ interface EditProfileModalProps {
   onClose: () => void;
   initialData: {
     fullName: string;
+    nickname?: string | null;
     username: string | null;
     birthPlace: string | null;
     birthDate: Date | string | null;
@@ -45,6 +46,7 @@ export default function EditProfileModal({
 
   const [formData, setFormData] = useState<UpdateProfileInput>({
     fullName: initialData.fullName || '',
+    nickname: initialData.nickname || '',
     username: initialData.username || '',
     birthPlace: initialData.birthPlace || '',
     birthDate: initialDateStr,
@@ -131,22 +133,37 @@ export default function EditProfileModal({
 
         {/* Form Inputs */}
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Nama Lengkap */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 block">
-              Nama Lengkap <span className="text-rose-500">*</span>
-            </label>
-            <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                <User className="w-4 h-4" />
+          {/* Nama Lengkap & Nama Panggilan */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 block">
+                Nama Lengkap <span className="text-rose-500">*</span>
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                  <User className="w-4 h-4" />
+                </div>
+                <input
+                  type="text"
+                  required
+                  value={formData.fullName}
+                  onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
+                  placeholder="Masukkan nama lengkap"
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-xs sm:text-sm font-semibold text-slate-900 transition-all outline-none"
+                />
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 block">
+                Nama Panggilan <span className="text-slate-500 font-normal">(opsional)</span>
+              </label>
               <input
                 type="text"
-                required
-                value={formData.fullName}
-                onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
-                placeholder="Masukkan nama lengkap"
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-xs sm:text-sm font-semibold text-slate-900 transition-all outline-none"
+                value={formData.nickname || ''}
+                onChange={(e) => setFormData({ ...formData, nickname: e.target.value })}
+                placeholder="Nama panggilan harian"
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-xs sm:text-sm font-semibold text-slate-900 transition-all outline-none"
               />
             </div>
           </div>

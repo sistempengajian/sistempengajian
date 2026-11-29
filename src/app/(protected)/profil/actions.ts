@@ -19,6 +19,12 @@ const updateProfileSchema = z.object({
     .min(2, 'Nama lengkap wajib diisi minimal 2 karakter.')
     .max(100, 'Nama lengkap maksimal 100 karakter.')
     .trim(),
+  nickname: z
+    .string()
+    .max(100, 'Nama panggilan maksimal 100 karakter.')
+    .optional()
+    .nullable()
+    .or(z.literal('')),
   username: z
     .string()
     .max(50, 'Username maksimal 50 karakter.')
@@ -66,6 +72,7 @@ const updateNotificationPreferencesSchema = z.object({
 
 export interface UpdateProfileInput {
   fullName: string;
+  nickname?: string | null;
   username?: string | null;
   birthPlace?: string | null;
   birthDate?: string | null;
@@ -133,12 +140,14 @@ export async function updateUserProfile(data: UpdateProfileInput): Promise<{
     }
 
     const cleanBirthPlace = data.birthPlace?.trim() ? data.birthPlace.trim() : null;
+    const cleanNickname = data.nickname?.trim() ? data.nickname.trim() : null;
 
     // Update ke Database Prisma
     await prisma.user.update({
       where: { id: effectiveUserId },
       data: {
         fullName: trimmedFullName,
+        nickname: data.nickname !== undefined ? cleanNickname : undefined,
         username: cleanUsername,
         birthPlace: cleanBirthPlace,
         birthDate: parsedBirthDate,

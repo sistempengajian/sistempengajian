@@ -164,6 +164,7 @@ export async function getUsersOverview(
   if (search) {
     whereClause.OR = [
       { fullName: { contains: search, mode: 'insensitive' } },
+      { nickname: { contains: search, mode: 'insensitive' } },
       { username: { contains: search, mode: 'insensitive' } },
       { email: { contains: search, mode: 'insensitive' } },
       { phoneNumber: { contains: search, mode: 'insensitive' } },
@@ -216,6 +217,7 @@ export async function getUsersOverview(
               select: {
                 id: true,
                 fullName: true,
+                nickname: true,
                 phoneNumber: true,
                 email: true,
               },
@@ -228,6 +230,7 @@ export async function getUsersOverview(
               select: {
                 id: true,
                 fullName: true,
+                nickname: true,
                 gender: true,
                 generation: {
                   select: {
@@ -311,6 +314,7 @@ export async function getUsersOverview(
       email: u.email,
       username: u.username,
       fullName: u.fullName,
+      nickname: u.nickname,
       phoneNumber: u.phoneNumber,
       gender: u.gender,
       avatarUrl: u.avatarUrl,
@@ -415,6 +419,7 @@ export async function getUserById(
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               phoneNumber: true,
               email: true,
             },
@@ -427,6 +432,7 @@ export async function getUserById(
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               gender: true,
               generation: {
                 select: {
@@ -482,6 +488,7 @@ export async function getUserById(
     email: rawUser.email,
     username: rawUser.username,
     fullName: rawUser.fullName,
+    nickname: rawUser.nickname,
     phoneNumber: rawUser.phoneNumber,
     gender: rawUser.gender,
     avatarUrl: rawUser.avatarUrl,

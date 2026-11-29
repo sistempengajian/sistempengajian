@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Pencil, Trash2, Link2, Phone, MapPin, Sparkles } from 'lucide-react';
 import { UserRole } from '@prisma/client';
 import { UserWithRelations } from './types';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 
 interface UserTableViewProps {
   users: UserWithRelations[];
@@ -125,7 +126,10 @@ export default function UserTableView({
                       </div>
                       <div className="min-w-0">
                         <span className="font-bold text-slate-900 block truncate max-w-[180px]">
-                          {user.fullName}
+                          <FormalNameWithNickname
+                            fullName={user.fullName}
+                            nickname={user.nickname}
+                          />
                         </span>
                         <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
                           {user.username && <span>@{user.username}</span>}

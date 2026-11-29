@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ParentRelationType } from '@prisma/client';
 import { UserWithRelations } from './types';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 import {
   linkParentChild,
   unlinkParentChild,
@@ -132,7 +133,13 @@ export default function LinkParentChildModal({
                 Tautkan Orang Tua ke Santri
               </h3>
               <span className="text-xs text-slate-500 block">
-                Santri: <strong>{student.fullName}</strong>
+                Santri:{' '}
+                <strong>
+                  <FormalNameWithNickname
+                    fullName={student.fullName}
+                    nickname={student.nickname}
+                  />
+                </strong>
               </span>
             </div>
           </div>
