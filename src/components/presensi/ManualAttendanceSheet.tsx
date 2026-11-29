@@ -3,14 +3,8 @@
 import React, { useState, useEffect, useTransition, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  CheckCircle2,
-  Clock,
-  Search,
   CheckCheck,
-  AlertTriangle,
   UserCheck,
-  Filter,
-  Users,
   RefreshCw,
   Loader2,
   FileText,
@@ -19,15 +13,16 @@ import {
   Check,
   HeartPulse,
   Info,
-  ShieldCheck,
   Eye,
-  WifiOff,
   CloudUpload,
+  ChevronDown,
 } from 'lucide-react';
 import { recordManualAttendance, markAllPresent, verifyAbsenceConfirmation } from '@/app/(protected)/presensi/actions';
 import { AttendanceStatus, AttendanceMethod, AbsenceConfirmationStatus } from '@prisma/client';
 import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { enqueueOfflineAttendance } from '@/lib/offline/attendanceQueue';
 import { useOfflineAttendanceSync } from '@/lib/offline/useOfflineAttendanceSync';
 
@@ -67,7 +62,8 @@ export interface StudentAttendanceItem {
 }
 
 interface ManualAttendanceSheetProps {
-  sessionId: string;
+  sessionId: string | null;
+  onEnsureSessionOpen?: () => Promise<string | null>;
   students: StudentAttendanceItem[];
   classes?: Array<{ id: string; name: string }>;
   onRefresh?: () => Promise<void>;
@@ -75,8 +71,80 @@ interface ManualAttendanceSheetProps {
   onStudentStatusChange?: (studentId: string, newStatus: AttendanceStatus) => void;
 }
 
+const DESKTOP_STATUS_PILLS: Array<{
+  key: AttendanceStatus;
+  label: string;
+  activeCls: string;
+}> = [
+  { key: AttendanceStatus.HADIR, label: 'Hadir', activeCls: 'bg-teal-600 text-white border-teal-600 shadow-2xs' },
+  { key: AttendanceStatus.TERLAMBAT, label: 'Telat', activeCls: 'bg-amber-500 text-white border-amber-500 shadow-2xs' },
+  { key: AttendanceStatus.IZIN, label: 'Izin', activeCls: 'bg-sky-600 text-white border-sky-600 shadow-2xs' },
+  { key: AttendanceStatus.SAKIT, label: 'Sakit', activeCls: 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' },
+  { key: AttendanceStatus.ALPA, label: 'Alpa', activeCls: 'bg-rose-600 text-white border-rose-600 shadow-2xs' },
+];
+
+const PICKER_STATUS_OPTIONS: Array<{
+  key: AttendanceStatus;
+  title: string;
+  desc: string;
+  dot: string;
+  activeCls: string;
+}> = [
+  {
+    key: AttendanceStatus.HADIR,
+    title: 'Hadir (Tepat Waktu)',
+    desc: 'Tercatat hadir sesuai jadwal pengajian',
+    dot: 'bg-teal-600',
+    activeCls: 'bg-teal-50 text-teal-900 border-teal-300',
+  },
+  {
+    key: AttendanceStatus.TERLAMBAT,
+    title: 'Terlambat',
+    desc: 'Hadir melewati batas waktu toleransi sesi',
+    dot: 'bg-amber-500',
+    activeCls: 'bg-amber-50 text-amber-900 border-amber-300',
+  },
+  {
+    key: AttendanceStatus.IZIN,
+    title: 'Izin',
+    desc: 'Tidak hadir dengan izin / keperluan keluarga',
+    dot: 'bg-sky-600',
+    activeCls: 'bg-sky-50 text-sky-900 border-sky-300',
+  },
+  {
+    key: AttendanceStatus.SAKIT,
+    title: 'Sakit',
+    desc: 'Tidak hadir karena kondisi kesehatan',
+    dot: 'bg-indigo-600',
+    activeCls: 'bg-indigo-50 text-indigo-900 border-indigo-300',
+  },
+  {
+    key: AttendanceStatus.ALPA,
+    title: 'Alpa / Belum Hadir',
+    desc: 'Reset status menjadi belum tercatat hadir',
+    dot: 'bg-rose-600',
+    activeCls: 'bg-rose-50 text-rose-900 border-rose-300',
+  },
+];
+
+function getMobileBadgeMeta(status: AttendanceStatus) {
+  switch (status) {
+    case AttendanceStatus.HADIR:
+      return { text: 'Hadir ✓', cls: 'bg-teal-50 text-teal-800 border-teal-300' };
+    case AttendanceStatus.TERLAMBAT:
+      return { text: 'Telat', cls: 'bg-amber-50 text-amber-800 border-amber-300' };
+    case AttendanceStatus.IZIN:
+      return { text: 'Izin', cls: 'bg-sky-50 text-sky-800 border-sky-300' };
+    case AttendanceStatus.SAKIT:
+      return { text: 'Sakit', cls: 'bg-indigo-50 text-indigo-800 border-indigo-300' };
+    default:
+      return { text: 'Alpa', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
+  }
+}
+
 export default function ManualAttendanceSheet({
   sessionId,
+  onEnsureSessionOpen,
   students: initialStudents,
   classes = [],
   onRefresh,
@@ -88,9 +156,10 @@ export default function ManualAttendanceSheet({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [filterClassId, setFilterClassId] = useState<string>('ALL');
-  const [isPending, startTransition] = useTransition();
+  const [isPending] = useTransition();
   const [savingStudentIds, setSavingStudentIds] = useState<Set<string>>(new Set());
   const [isMarkingAll, setIsMarkingAll] = useState<boolean>(false);
+  const [pickerStudent, setPickerStudent] = useState<StudentAttendanceItem | null>(null);
   const [selectedReviewStudent, setSelectedReviewStudent] = useState<StudentAttendanceItem | null>(null);
   const [selectedAbsenceModal, setSelectedAbsenceModal] = useState<{
     studentName: string;
@@ -100,10 +169,29 @@ export default function ManualAttendanceSheet({
   const [reviewNoteInput, setReviewNoteInput] = useState<string>('');
   const debounceTimersRef = useRef<Map<string, NodeJS.Timeout>>(new Map());
   const requestVersionRef = useRef<Map<string, number>>(new Map());
+  const pickerPanelRef = useRef<HTMLDivElement>(null);
+  const reviewModalRef = useRef<HTMLDivElement>(null);
+  const absenceModalRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  useBodyModalLock(
+    mounted && Boolean(pickerStudent || selectedReviewStudent || selectedAbsenceModal)
+  );
+  useFocusTrap(mounted && Boolean(pickerStudent), pickerPanelRef, () => {
+    setPickerStudent(null);
+  });
+  useFocusTrap(mounted && Boolean(selectedReviewStudent), reviewModalRef, () => {
+    if (!reviewDecisionPending) {
+      setSelectedReviewStudent(null);
+      setReviewNoteInput('');
+    }
+  });
+  useFocusTrap(mounted && Boolean(selectedAbsenceModal), absenceModalRef, () => {
+    setSelectedAbsenceModal(null);
+  });
 
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
@@ -235,8 +323,25 @@ export default function ManualAttendanceSheet({
     const timer = setTimeout(async () => {
       debounceTimersRef.current.delete(studentId);
 
-      // Jika koneksi sedang offline, langsung simpan ke antrean offline IndexedDB
+      // Jika koneksi sedang offline
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (!sessionId) {
+          setStudents((prev) =>
+            prev.map((s) =>
+              s.id === studentId
+                ? {
+                    ...s,
+                    currentStatus: previousStatus,
+                    method: previousMethod,
+                    checkInTime: previousCheckInTime,
+                  }
+                : s
+            )
+          );
+          onStudentStatusChange?.(studentId, previousStatus);
+          toast.error('Sesi belum dibuka. Harap buka sesi minimal sekali saat online.');
+          return;
+        }
         await enqueueOfflineAttendance({
           sessionId,
           studentId,
@@ -251,7 +356,12 @@ export default function ManualAttendanceSheet({
       setSavingStudentIds((prev) => new Set(prev).add(studentId));
 
       try {
-        await recordManualAttendance(sessionId, studentId, newStatus);
+        const activeSessionId = sessionId || (await onEnsureSessionOpen?.()) || null;
+        if (!activeSessionId) {
+          throw new Error('Gagal membuka sesi presensi.');
+        }
+
+        await recordManualAttendance(activeSessionId, studentId, newStatus);
 
         // Hanya jalankan refresh jika versi transaksi masih yang terbaru
         if (requestVersionRef.current.get(studentId) === nextVersion) {
@@ -259,8 +369,7 @@ export default function ManualAttendanceSheet({
         }
       } catch (err) {
         console.error('Gagal mencatat absensi manual:', err);
-        // Jika gagal karena jaringan terputus tiba-tiba, amankan ke IndexedDB offline
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine && sessionId) {
           await enqueueOfflineAttendance({
             sessionId,
             studentId,
@@ -269,19 +378,17 @@ export default function ManualAttendanceSheet({
           await refreshPendingCount();
           toast.info('Koneksi terputus: Absensi disimpan ke antrean lokal perangkat.');
         } else {
-          // Rollback state jika error server
           setStudents((prev) =>
-            prev.map((s) => {
-              if (s.id === studentId) {
-                return {
-                  ...s,
-                  currentStatus: previousStatus,
-                  method: previousMethod,
-                  checkInTime: previousCheckInTime,
-                };
-              }
-              return s;
-            })
+            prev.map((s) =>
+              s.id === studentId
+                ? {
+                    ...s,
+                    currentStatus: previousStatus,
+                    method: previousMethod,
+                    checkInTime: previousCheckInTime,
+                  }
+                : s
+            )
           );
           onStudentStatusChange?.(studentId, previousStatus);
           toast.error(
@@ -289,7 +396,6 @@ export default function ManualAttendanceSheet({
           );
         }
       } finally {
-        // Buka kembali kunci tombol setelah server selesai merespons
         setSavingStudentIds((prev) => {
           const next = new Set(prev);
           next.delete(studentId);
@@ -301,7 +407,7 @@ export default function ManualAttendanceSheet({
     debounceTimersRef.current.set(studentId, timer);
   };
 
-  // Tandai semua yang belum hadir menjadi HADIR dengan proteksi anti-spam
+  // Tandai semua yang belum hadir menjadi HADIR dengan rollback otomatis bila gagal
   const handleMarkAllPresent = async () => {
     if (isMarkingAll || isPending) return;
 
@@ -323,27 +429,46 @@ export default function ManualAttendanceSheet({
       },
       async () => {
         setIsMarkingAll(true);
+        const previousSnapshot = students;
 
-        // Optimistic UI update
-        const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+        const nowStr = new Date().toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
         setStudents((prev) =>
           prev.map((s) =>
             unpresentIds.includes(s.id)
-              ? { ...s, currentStatus: AttendanceStatus.HADIR, method: AttendanceMethod.MANUAL_TEACHER, checkInTime: nowStr }
+              ? {
+                  ...s,
+                  currentStatus: AttendanceStatus.HADIR,
+                  method: AttendanceMethod.MANUAL_TEACHER,
+                  checkInTime: nowStr,
+                }
               : s
           )
         );
+        unpresentIds.forEach((id) => onStudentStatusChange?.(id, AttendanceStatus.HADIR));
 
-    unpresentIds.forEach((id) => onStudentStatusChange?.(id, AttendanceStatus.HADIR));
-
-    try {
-      await markAllPresent(sessionId, unpresentIds);
-      onRefresh?.();
-    } catch (err) {
-      console.error('Gagal menandai hadir massal:', err);
-    } finally {
-      setIsMarkingAll(false);
-    }
+        try {
+          const activeSessionId = sessionId || (await onEnsureSessionOpen?.()) || null;
+          if (!activeSessionId) {
+            throw new Error('Sesi belum dapat dibuka.');
+          }
+          await markAllPresent(activeSessionId, unpresentIds);
+          onRefresh?.();
+        } catch (err) {
+          console.error('Gagal menandai hadir massal:', err);
+          setStudents(previousSnapshot);
+          previousSnapshot
+            .filter((s) => unpresentIds.includes(s.id))
+            .forEach((s) => onStudentStatusChange?.(s.id, s.currentStatus));
+          toast.error(
+            'Gagal menandai hadir massal: ' +
+              (err instanceof Error ? err.message : 'Terjadi kesalahan')
+          );
+        } finally {
+          setIsMarkingAll(false);
+        }
       }
     );
   };
@@ -353,21 +478,25 @@ export default function ManualAttendanceSheet({
 
   const stats = {
     total: students.length,
-    hadir: students.filter((s) => s.currentStatus === 'HADIR' || s.currentStatus === 'TERLAMBAT').length,
+    hadirTepat: students.filter((s) => s.currentStatus === 'HADIR').length,
+    terlambat: students.filter((s) => s.currentStatus === 'TERLAMBAT').length,
+    hadirTotal: students.filter(
+      (s) => s.currentStatus === 'HADIR' || s.currentStatus === 'TERLAMBAT'
+    ).length,
     izin: students.filter((s) => s.currentStatus === 'IZIN').length,
     sakit: students.filter((s) => s.currentStatus === 'SAKIT').length,
     alpa: students.filter((s) => s.currentStatus === 'ALPA').length,
     pendingLeave: pendingLeaveCount,
   };
 
-  const hadirPercentage = stats.total > 0 ? Math.round((stats.hadir / stats.total) * 100) : 0;
+  const hadirPercentage =
+    stats.total > 0 ? Math.round((stats.hadirTotal / stats.total) * 100) : 0;
 
   // Filter santri berdasarkan search, filter status, & filter kelas
   const filteredStudents = students.filter((s) => {
     const matchesSearch = s.fullName.toLowerCase().includes(searchQuery.toLowerCase());
     const matchesStatus =
       filterStatus === 'ALL' ||
-      (filterStatus === 'HADIR' && (s.currentStatus === 'HADIR' || s.currentStatus === 'TERLAMBAT')) ||
       (filterStatus === 'PENDING_LEAVE' && s.absenceConfirmation?.status === 'PENDING') ||
       s.currentStatus === filterStatus;
     const matchesClass = filterClassId === 'ALL' || s.classId === filterClassId;
@@ -375,405 +504,313 @@ export default function ManualAttendanceSheet({
   });
 
   return (
-    <div className="bg-white/75 backdrop-blur-md rounded-3xl border border-slate-200/60 shadow-xs p-4 sm:p-6 space-y-4 sm:space-y-5">
-      {/* Header & Tombol Segarkan */}
-      <div className="flex items-center justify-between gap-3 pb-1 border-b border-slate-100">
-        <div className="flex items-center gap-3">
-          <div>
-            <h3 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center border border-teal-200/60 shadow-2xs">
-                <UserCheck className="w-5 h-5 text-teal-600" />
+    <div className="bg-white/80 backdrop-blur-md rounded-3xl border border-slate-200/70 shadow-xs p-3.5 sm:p-6 space-y-3.5 sm:space-y-5">
+      {/* Header & Ringkasan 1 Baris (Ringkas di Mobile) */}
+      <div className="space-y-2.5 pb-2.5 border-b border-slate-100">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="min-w-0">
+            <h3 className="text-sm sm:text-lg font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center border border-teal-200/60 shrink-0">
+                <UserCheck className="w-4 h-4 sm:w-5 sm:h-5 text-teal-600" />
               </div>
-              <span>Lembar Absensi Manual</span>
+              <span className="truncate">Absen Manual</span>
+              <span className="text-xs font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200 shrink-0">
+                {hadirPercentage}%
+              </span>
             </h3>
+            <p className="text-xs text-slate-600 font-medium mt-1 truncate">
+              {stats.hadirTepat} Hadir · {stats.terlambat} Telat · {stats.izin} Izin · {stats.sakit} Sakit · {stats.alpa} Belum
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(!isOnline || pendingCount > 0) && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-50 border border-amber-200/90 text-amber-900">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    !isOnline ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'
+                  }`}
+                />
+                <span>
+                  {!isOnline ? 'Offline' : 'Online'}
+                  {pendingCount > 0 ? ` (${pendingCount})` : ''}
+                </span>
+                {isOnline && pendingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => syncNow()}
+                    disabled={isSyncing}
+                    className="ml-0.5 underline font-extrabold hover:text-amber-950 cursor-pointer flex items-center gap-1"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    <span>{isSyncing ? '...' : 'Sinkron'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {onRefresh && sessionId && (
+              <button
+                type="button"
+                onClick={() => onRefresh()}
+                disabled={isRefreshing}
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+                title="Segarkan data presensi"
+              >
+                <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-teal-600' : ''}`} />
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* Badge Indikator Status Offline / Antrean Sinkronisasi */}
-          {(!isOnline || pendingCount > 0) && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 border border-amber-200/90 text-amber-900 shadow-2xs">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  !isOnline ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'
-                }`}
-              />
-              <span className="flex items-center gap-1">
-                {!isOnline ? 'Mode Offline' : 'Tersambung Kembali'}
-                {pendingCount > 0 && ` — ${pendingCount} antrean lokal`}
-              </span>
-              {isOnline && pendingCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => syncNow()}
-                  disabled={isSyncing}
-                  className="ml-1 text-xs underline font-extrabold hover:text-amber-950 cursor-pointer flex items-center gap-1"
-                >
-                  <CloudUpload className="w-3 h-3" />
-                  <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkron Sekarang'}</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {onRefresh && (
-            <button
-              type="button"
-              onClick={() => onRefresh()}
-              disabled={isRefreshing}
-              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer"
-              title="Segarkan data presensi"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-teal-600' : ''}`} />
-            </button>
-          )}
-        </div>
+        {/* Progress Bar Proporsional 5 Status */}
+        {stats.total > 0 && (
+          <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex border border-slate-200/60">
+            <div className="bg-teal-500 h-full transition-all duration-300" style={{ width: `${(stats.hadirTepat / stats.total) * 100}%` }} />
+            <div className="bg-amber-400 h-full transition-all duration-300" style={{ width: `${(stats.terlambat / stats.total) * 100}%` }} />
+            <div className="bg-sky-400 h-full transition-all duration-300" style={{ width: `${(stats.izin / stats.total) * 100}%` }} />
+            <div className="bg-indigo-400 h-full transition-all duration-300" style={{ width: `${(stats.sakit / stats.total) * 100}%` }} />
+            <div className="bg-rose-400 h-full transition-all duration-300" style={{ width: `${(stats.alpa / stats.total) * 100}%` }} />
+          </div>
+        )}
       </div>
 
       {/* Banner Peringatan Surat Izin Baru dari Orang Tua */}
       {pendingLeaveCount > 0 && (
-        <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs animate-fade-in">
-          <div className="flex items-start gap-3">
-            <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5 border border-amber-300">
+        <div className="p-3 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/90 flex items-center justify-between gap-2.5 shadow-2xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 border border-amber-300">
               <FileText className="w-4 h-4 text-amber-700" />
             </div>
-            <div>
-              <div className="text-xs sm:text-sm font-bold text-amber-900 flex items-center gap-2">
-                <span>{pendingLeaveCount} Pengajuan Surat Izin Digital dari Orang Tua</span>
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-500 text-white animate-pulse">
-                  Perlu Verifikasi
-                </span>
-              </div>
-              <p className="text-xs text-amber-700 mt-0.5">
-                Wali santri telah mengajukan keterangan izin/sakit mandiri. Silakan periksa rincian alasan & bukti lampiran untuk menyetujui.
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-amber-950 truncate">
+                {pendingLeaveCount} Surat Izin Menunggu Verifikasi
+              </p>
+              <p className="text-xs text-amber-800 truncate">
+                Ketuk Tinjau untuk memeriksa keterangan orang tua
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setFilterStatus('PENDING_LEAVE')}
-            className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition-all shrink-0 cursor-pointer self-start sm:self-center active:scale-95 flex items-center gap-1.5"
+            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs shrink-0 cursor-pointer active:scale-95 flex items-center gap-1"
           >
             <Eye className="w-3.5 h-3.5" />
-            <span>Tinjau Surat ({pendingLeaveCount})</span>
+            <span>Tinjau</span>
           </button>
         </div>
       )}
 
-      {/* Progress & Stat Counter Badges */}
+      {/* Toolbar Pencarian & Filter Ringkas (Semua langsung tertuju ke daftar peserta) */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
-          <span>Tingkat Kehadiran Kelas:</span>
-          <span className="font-bold text-teal-800">{hadirPercentage}% ({stats.hadir}/{stats.total})</span>
-        </div>
-        <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex border border-slate-200/60">
-          <div className="bg-teal-500 h-full transition-all duration-300" style={{ width: `${(stats.hadir / stats.total) * 100}%` }} />
-          <div className="bg-amber-400 h-full transition-all duration-300" style={{ width: `${(stats.izin / stats.total) * 100}%` }} />
-          <div className="bg-blue-400 h-full transition-all duration-300" style={{ width: `${(stats.sakit / stats.total) * 100}%` }} />
-          <div className="bg-rose-400 h-full transition-all duration-300" style={{ width: `${(stats.alpa / stats.total) * 100}%` }} />
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Cari nama peserta..."
+            className="flex-1 min-w-0 min-h-[42px] px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
+          />
+          <select
+            aria-label="Filter status kehadiran"
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value)}
+            className="shrink-0 min-h-[42px] px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+          >
+            <option value="ALL">Semua ({stats.total})</option>
+            <option value="ALPA">Belum ({stats.alpa})</option>
+            <option value="HADIR">Hadir ({stats.hadirTepat})</option>
+            <option value="TERLAMBAT">Telat ({stats.terlambat})</option>
+            <option value="IZIN">Izin ({stats.izin})</option>
+            <option value="SAKIT">Sakit ({stats.sakit})</option>
+            {pendingLeaveCount > 0 && (
+              <option value="PENDING_LEAVE">Surat Izin ({pendingLeaveCount})</option>
+            )}
+          </select>
         </div>
 
-        {/* Filter per Kelas jika sesi gabungan (>1 kelas) */}
-        {classes.length > 1 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pt-2 pb-1 tab-scrollbar">
-            <span className="text-xs font-bold text-slate-500 shrink-0">Filter Kelas:</span>
-            <button
-              type="button"
-              onClick={() => setFilterClassId('ALL')}
-              className={`px-2.5 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 border ${filterClassId === 'ALL'
-                ? 'bg-teal-700 text-white border-teal-700 shadow-2xs'
-                : 'bg-white text-slate-600 border-slate-200/80 hover:bg-slate-50'
-                }`}
-            >
-              Semua Kelas ({students.length})
-            </button>
-            {classes.map((cls) => {
-              const classCount = students.filter((s) => s.classId === cls.id).length;
-              return (
-                <button
-                  key={cls.id}
-                  type="button"
-                  onClick={() => setFilterClassId(cls.id)}
-                  className={`px-2.5 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 border ${filterClassId === cls.id
-                    ? 'bg-teal-700 text-white border-teal-700 shadow-2xs'
-                    : 'bg-white text-slate-600 border-slate-200/80 hover:bg-slate-50'
-                    }`}
-                >
-                  {cls.name} ({classCount})
-                </button>
-              );
-            })}
+        {(classes.length > 1 || stats.alpa > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {classes.length > 1 ? (
+              <select
+                aria-label="Filter kelas"
+                value={filterClassId}
+                onChange={(e) => setFilterClassId(e.target.value)}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                <option value="ALL">Semua Kelas ({students.length})</option>
+                {classes.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.name} ({students.filter((s) => s.classId === cls.id).length})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span />
+            )}
+
+            {stats.alpa > 0 && (
+              <button
+                type="button"
+                onClick={handleMarkAllPresent}
+                disabled={isMarkingAll || isPending}
+                className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-xs transition-all active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                <CheckCheck className="w-4 h-4" />
+                <span>Tandai Semua Hadir ({stats.alpa})</span>
+              </button>
+            )}
           </div>
         )}
-
-        {/* Filter Status Pills */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
-          <button
-            type="button"
-            onClick={() => setFilterStatus('ALL')}
-            className={`px-3 py-1 rounded-xl font-semibold transition-all cursor-pointer border text-xs ${filterStatus === 'ALL'
-              ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
-              : 'bg-white text-slate-600 border-slate-200/80 hover:bg-slate-50'
-              }`}
-          >
-            Semua ({stats.total})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilterStatus('HADIR')}
-            className={`px-3 py-1 rounded-xl font-semibold transition-all cursor-pointer border text-xs ${filterStatus === 'HADIR'
-              ? 'bg-teal-600/20 text-teal-700 border-teal-600 shadow-2xs'
-              : 'bg-white text-teal-700 border-teal-200/80 hover:bg-teal-50/60'
-              }`}
-          >
-            Hadir ({stats.hadir})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilterStatus('IZIN')}
-            className={`px-3 py-1 rounded-xl font-semibold transition-all cursor-pointer border text-xs ${filterStatus === 'IZIN'
-              ? 'bg-amber-600/20 text-amber-800 border-amber-600 shadow-2xs'
-              : 'bg-white text-amber-700 border-amber-200/80 hover:bg-amber-50/60'
-              }`}
-          >
-            Izin ({stats.izin})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilterStatus('SAKIT')}
-            className={`px-3 py-1 rounded-xl font-semibold transition-all cursor-pointer border text-xs ${filterStatus === 'SAKIT'
-              ? 'bg-blue-600/20 text-blue-800 border-blue-600 shadow-2xs'
-              : 'bg-white text-blue-700 border-blue-200/80 hover:bg-blue-50/60'
-              }`}
-          >
-            Sakit ({stats.sakit})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilterStatus('ALPA')}
-            className={`px-3 py-1 rounded-xl font-semibold transition-all cursor-pointer border text-xs ${filterStatus === 'ALPA'
-              ? 'bg-rose-600/20 text-rose-800 border-rose-600 shadow-2xs'
-              : 'bg-white text-rose-700 border-rose-200/80 hover:bg-rose-50/60'
-              }`}
-          >
-            Alpa ({stats.alpa})
-          </button>
-
-          {pendingLeaveCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setFilterStatus('PENDING_LEAVE')}
-              className={`px-3 py-1 rounded-xl font-bold transition-all cursor-pointer border text-xs flex items-center gap-1.5 ${filterStatus === 'PENDING_LEAVE'
-                ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
-                : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
-                }`}
-            >
-              <FileText className="w-3 h-3 text-amber-700" />
-              <span>Surat Izin ({pendingLeaveCount})</span>
-            </button>
-          )}
-        </div>
       </div>
 
-      {/* Kotak Pencarian */}
-      <div className="relative">
-        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Cari nama santri binaan..."
-          className="w-full pl-9 pr-4 py-2 rounded-xl bg-slate-50/80 border border-slate-200/80 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
-        />
-      </div>
-      <div className="flex items-center justify-end">
-        <div></div>
-        <button
-          type="button"
-          onClick={handleMarkAllPresent}
-          disabled={isPending || stats.alpa === 0}
-          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-semibold text-xs shadow-xs transition-all active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
-        >
-          <CheckCheck className="w-4 h-4" />
-          <span>Semua Hadir ({stats.alpa})</span>
-        </button>
-      </div>
-
-      {/* Daftar Santri & Tombol 1-Tap */}
-      <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/70 overflow-hidden bg-white">
+      {/* Daftar Santri: Name-First 1-Row di Mobile 375px + 5 Tombol Rapi di Desktop */}
+      <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/80 overflow-hidden bg-white">
         {filteredStudents.length === 0 ? (
           <div className="p-8 text-center text-slate-500 text-xs">
             Tidak ada santri yang cocok dengan kriteria pencarian atau filter.
           </div>
         ) : (
           filteredStudents.map((student) => {
-            const isHadir = student.currentStatus === 'HADIR' || student.currentStatus === 'TERLAMBAT';
-            const isIzin = student.currentStatus === 'IZIN';
-            const isSakit = student.currentStatus === 'SAKIT';
-            const isAlpa = student.currentStatus === 'ALPA';
             const isPendingSave = savingStudentIds.has(student.id);
+            const isAlpa = student.currentStatus === AttendanceStatus.ALPA;
+            const mobileMeta = getMobileBadgeMeta(student.currentStatus);
 
             return (
               <div
                 key={student.id}
-                className="p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50/70 transition-colors"
+                className="px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-slate-50/70 transition-colors"
               >
-                {/* Info Santri */}
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-sm font-bold text-slate-900 leading-tight truncate">
+                {/* Info Santri (Selalu Utama & Jelas Terbaca) */}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-sm font-bold text-slate-900 leading-tight truncate">
                       {student.fullName}
-                    </div>
-                    <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
-                      <span>{student.generationName || 'Santri'}</span>
-                      {classes.length > 1 && student.className && (
-                        <span className="px-1.5 py-0.2 rounded-md bg-slate-100 text-slate-700 font-semibold border border-slate-200/80 text-[11px]">
-                          {student.className}
+                    </span>
+                    {isPendingSave && (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded-md border border-teal-200">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>Simpan...</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                    <span>{student.generationName || 'Santri'}</span>
+                    {classes.length > 1 && student.className && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold border border-slate-200/80 text-xs">
+                        {student.className}
+                      </span>
+                    )}
+                    {student.checkInTime && (
+                      <span className="text-teal-700 font-medium">
+                        • {student.checkInTime} WIB
+                      </span>
+                    )}
+                    {student.absenceConfirmation && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedReviewStudent(student);
+                          setReviewNoteInput('');
+                        }}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg font-bold border text-xs cursor-pointer ${
+                          student.absenceConfirmation.status === 'PENDING'
+                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                            : student.absenceConfirmation.status === 'CONFIRMED'
+                            ? 'bg-teal-50 text-teal-700 border-teal-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                        }`}
+                      >
+                        <FileText className="w-3 h-3" />
+                        <span>
+                          {student.absenceConfirmation.status === 'PENDING'
+                            ? 'Surat Izin'
+                            : student.absenceConfirmation.status === 'CONFIRMED'
+                            ? 'Izin Disetujui'
+                            : 'Izin Ditolak'}
                         </span>
-                      )}
-                      {student.checkInTime && (
-                        <span className="text-teal-700 font-medium">
-                          • {student.checkInTime} WIB ({student.method === 'QR_SCAN_STUDENT' ? 'QR Santri' : 'Manual'})
+                      </button>
+                    )}
+                    {student.studentAbsenceRequest && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedAbsenceModal({
+                            studentName: student.fullName,
+                            request: student.studentAbsenceRequest!,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200 text-xs hover:bg-indigo-100 cursor-pointer"
+                      >
+                        <FileText className="w-3 h-3 text-indigo-600" />
+                        <span>
+                          {student.studentAbsenceRequest.absenceType} Mandiri ({student.studentAbsenceRequest.approvedCount}/2)
                         </span>
-                      )}
-                      {student.absenceConfirmation && (
-                        student.absenceConfirmation.status === 'PENDING' ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedReviewStudent(student);
-                              setReviewNoteInput('');
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 text-amber-900 font-bold border border-amber-300 text-xs hover:bg-amber-200 transition-colors cursor-pointer shadow-2xs animate-pulse"
-                            title="Klik untuk meninjau surat izin dan bukti foto dari orang tua"
-                          >
-                            <FileText className="w-2.5 h-2.5 text-amber-700" />
-                            <span>Surat Izin Digital (Perlu Review)</span>
-                          </button>
-                        ) : student.absenceConfirmation.status === 'CONFIRMED' ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedReviewStudent(student);
-                              setReviewNoteInput('');
-                            }}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-teal-50 text-teal-700 font-semibold border border-teal-200 text-xs hover:bg-teal-100 transition-colors cursor-pointer"
-                          >
-                            <Check className="w-2.5 h-2.5 text-teal-600" />
-                            <span>Izin Disetujui</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedReviewStudent(student);
-                              setReviewNoteInput('');
-                            }}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-rose-50 text-rose-700 font-semibold border border-rose-200 text-xs hover:bg-rose-100 transition-colors cursor-pointer"
-                          >
-                            <X className="w-2.5 h-2.5 text-rose-600" />
-                            <span>Izin Ditolak</span>
-                          </button>
-                        )
-                      )}
-                      {student.studentAbsenceRequest && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelectedAbsenceModal({
-                              studentName: student.fullName,
-                              request: student.studentAbsenceRequest!,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200 text-xs hover:bg-indigo-100 transition-colors cursor-pointer"
-                          title="Klik untuk melihat catatan & dokumen pendukung"
-                        >
-                          <FileText className="w-2.5 h-2.5 text-indigo-600" />
-                          <span>
-                            {student.studentAbsenceRequest.absenceType} Mandiri ({student.studentAbsenceRequest.approvedCount}/2)
-                          </span>
-                        </button>
-                      )}
-                      {student.notes && !student.absenceConfirmation && !student.studentAbsenceRequest && (
-                        <span className="text-slate-500 italic truncate max-w-[160px]" title={student.notes}>
-                          • {student.notes}
-                        </span>
-                      )}
-                      {isPendingSave && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-600 bg-teal-50 px-1.5 py-0.5 rounded-md border border-teal-200/60 animate-pulse">
-                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                          <span>Menyimpan...</span>
-                        </span>
-                      )}
-                    </div>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* 4 Tombol 1-Tap Status dengan Proteksi Bounce & In-Flight Lock */}
-                <div className="grid grid-cols-4 gap-1 sm:flex sm:items-center sm:gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleStatusChange(student.id, AttendanceStatus.HADIR)}
-                    disabled={isHadir || isPendingSave}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl font-semibold text-xs transition-all border text-center flex items-center justify-center gap-1 ${
-                      isHadir
-                        ? 'bg-teal-600/20 text-teal-700 border-teal-600 shadow-2xs font-bold cursor-default'
-                        : isPendingSave
-                        ? 'bg-slate-50 text-slate-600 border-slate-200 cursor-not-allowed opacity-60'
-                        : 'bg-white hover:bg-teal-50/80 text-teal-700 border-teal-200/80 cursor-pointer active:scale-95'
-                    }`}
-                  >
-                    {isHadir && isPendingSave && <Loader2 className="w-3 h-3 animate-spin text-teal-600" />}
-                    <span>Hadir</span>
-                  </button>
+                {/* Kontrol Mobile (< sm): Maksimal 1-2 pill ringkas tanpa menutup layar */}
+                <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+                  {isAlpa ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isPendingSave}
+                        onClick={() => handleStatusChange(student.id, AttendanceStatus.HADIR)}
+                        className="min-h-[40px] px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                      >
+                        ✓ Hadir
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isPendingSave}
+                        aria-label={`Pilih status lain untuk ${student.fullName}`}
+                        onClick={() => setPickerStudent(student)}
+                        className="min-h-[40px] min-w-[40px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronDown className="w-4 h-4" />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isPendingSave}
+                      onClick={() => setPickerStudent(student)}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 disabled:opacity-50 ${mobileMeta.cls}`}
+                    >
+                      <span>{mobileMeta.text}</span>
+                      <ChevronDown className="w-3.5 h-3.5 opacity-75" />
+                    </button>
+                  )}
+                </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleStatusChange(student.id, AttendanceStatus.IZIN)}
-                    disabled={isIzin || isPendingSave}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl font-semibold text-xs transition-all border text-center flex items-center justify-center gap-1 ${
-                      isIzin
-                        ? 'bg-amber-600/20 text-amber-800 border-amber-600 shadow-2xs font-bold cursor-default'
-                        : isPendingSave
-                        ? 'bg-slate-50 text-slate-600 border-slate-200 cursor-not-allowed opacity-60'
-                        : 'bg-white hover:bg-amber-50/80 text-amber-700 border-amber-200/80 cursor-pointer active:scale-95'
-                    }`}
-                  >
-                    {isIzin && isPendingSave && <Loader2 className="w-3 h-3 animate-spin text-amber-600" />}
-                    <span>Izin</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleStatusChange(student.id, AttendanceStatus.SAKIT)}
-                    disabled={isSakit || isPendingSave}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl font-semibold text-xs transition-all border text-center flex items-center justify-center gap-1 ${
-                      isSakit
-                        ? 'bg-blue-600/20 text-blue-800 border-blue-600 shadow-2xs font-bold cursor-default'
-                        : isPendingSave
-                        ? 'bg-slate-50 text-slate-600 border-slate-200 cursor-not-allowed opacity-60'
-                        : 'bg-white hover:bg-blue-50/80 text-blue-700 border-blue-200/80 cursor-pointer active:scale-95'
-                    }`}
-                  >
-                    {isSakit && isPendingSave && <Loader2 className="w-3 h-3 animate-spin text-blue-600" />}
-                    <span>Sakit</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleStatusChange(student.id, AttendanceStatus.ALPA)}
-                    disabled={isAlpa || isPendingSave}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl font-semibold text-xs transition-all border text-center flex items-center justify-center gap-1 ${
-                      isAlpa
-                        ? 'bg-rose-600/20 text-rose-800 border-rose-600 shadow-2xs font-bold cursor-default'
-                        : isPendingSave
-                        ? 'bg-slate-50 text-slate-600 border-slate-200 cursor-not-allowed opacity-60'
-                        : 'bg-white hover:bg-rose-50/80 text-rose-700 border-rose-200/80 cursor-pointer active:scale-95'
-                    }`}
-                  >
-                    {isAlpa && isPendingSave && <Loader2 className="w-3 h-3 animate-spin text-rose-600" />}
-                    <span>Alpa</span>
-                  </button>
+                {/* Kontrol Desktop (sm+): 5 Tombol Ringkas — Hanya Status Aktif Berwarna Penuh */}
+                <div className="hidden sm:grid sm:grid-cols-5 sm:gap-1.5 sm:w-[340px] shrink-0">
+                  {DESKTOP_STATUS_PILLS.map((pill) => {
+                    const isAct = student.currentStatus === pill.key;
+                    return (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        onClick={() => handleStatusChange(student.id, pill.key)}
+                        disabled={isAct || isPendingSave}
+                        className={`min-h-[38px] px-2 py-1.5 rounded-xl text-xs transition-all border text-center flex items-center justify-center gap-1 ${
+                          isAct
+                            ? `${pill.activeCls} font-bold cursor-default`
+                            : isPendingSave
+                            ? 'bg-slate-50 text-slate-400 border-slate-200 cursor-not-allowed opacity-60 font-semibold'
+                            : 'bg-slate-50/80 hover:bg-slate-100 text-slate-600 border-slate-200 font-semibold cursor-pointer active:scale-95'
+                        }`}
+                      >
+                        {isAct && isPendingSave && <Loader2 className="w-3 h-3 animate-spin" />}
+                        <span>{pill.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             );
@@ -781,10 +818,95 @@ export default function ManualAttendanceSheet({
         )}
       </div>
 
+      {/* Bottom Sheet Status Picker untuk Mobile */}
+      {mounted && pickerStudent && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Pilih Status Kehadiran ${pickerStudent.fullName}`}
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-2 sm:p-4 animate-fade-in"
+          onClick={() => setPickerStudent(null)}
+        >
+          <div
+            ref={pickerPanelRef}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-4 space-y-3 shadow-2xl animate-in slide-in-from-bottom-6 duration-200"
+          >
+            <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-500">Pilih Status Kehadiran</p>
+                <h4 className="text-base font-extrabold text-slate-900 truncate">
+                  {pickerStudent.fullName}
+                </h4>
+                <p className="text-xs text-slate-500">
+                  {pickerStudent.generationName || 'Santri'}
+                  {pickerStudent.className ? ` · ${pickerStudent.className}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPickerStudent(null)}
+                aria-label="Tutup pilihan status"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {PICKER_STATUS_OPTIONS.map((opt) => {
+                const isCurrent = pickerStudent.currentStatus === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => {
+                      const targetId = pickerStudent.id;
+                      setPickerStudent(null);
+                      handleStatusChange(targetId, opt.key);
+                    }}
+                    className={`w-full min-h-[48px] p-3 rounded-2xl border text-left flex items-center justify-between gap-3 cursor-pointer transition-all active:scale-[0.99] ${
+                      isCurrent
+                        ? `${opt.activeCls} font-bold`
+                        : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${opt.dot}`} />
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-slate-900">{opt.title}</p>
+                        <p className="text-xs text-slate-500 truncate">{opt.desc}</p>
+                      </div>
+                    </div>
+                    {isCurrent && <span className="text-xs font-extrabold shrink-0">Aktif</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {/* Modal Peninjauan Surat Izin Digital dari Orang Tua (Portal ke Body, Lapisan Paling Depan User) */}
       {mounted && selectedReviewStudent && selectedReviewStudent.absenceConfirmation && createPortal(
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Surat Izin Digital Santri"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => {
+            if (!reviewDecisionPending) {
+              setSelectedReviewStudent(null);
+              setReviewNoteInput('');
+            }
+          }}
+        >
+          <div
+            ref={reviewModalRef}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95"
+          >
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
               <div className="flex items-center gap-2.5">
@@ -845,7 +967,7 @@ export default function ManualAttendanceSheet({
 
                 <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs text-slate-600">
                   <span>Diajukan oleh: <strong className="text-slate-800">{selectedReviewStudent.absenceConfirmation.parentName || 'Orang Tua / Wali'}</strong></span>
-                  <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                  <span className={`px-2 py-0.5 rounded-md text-xs font-bold ${
                     selectedReviewStudent.absenceConfirmation.status === 'PENDING'
                       ? 'bg-amber-100 text-amber-800 border border-amber-300'
                       : selectedReviewStudent.absenceConfirmation.status === 'CONFIRMED'
@@ -959,9 +1081,19 @@ export default function ManualAttendanceSheet({
       )}
 
       {/* Modal Detail Info Izin/Sakit Mandiri Santri & Dokumen Pendukung */}
-      {selectedAbsenceModal && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200/80 space-y-4">
+      {mounted && selectedAbsenceModal && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Izin Mandiri Santri"
+          onClick={() => setSelectedAbsenceModal(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200"
+        >
+          <div
+            ref={absenceModalRef}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200/80 space-y-4"
+          >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold text-xs">
@@ -977,7 +1109,7 @@ export default function ManualAttendanceSheet({
                 </div>
               </div>
               <span
-                className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                className={`text-xs font-bold px-2 py-0.5 rounded-md border ${
                   selectedAbsenceModal.request.absenceType === 'SAKIT'
                     ? 'bg-rose-50 text-rose-700 border-rose-200'
                     : 'bg-amber-50 text-amber-700 border-amber-200'

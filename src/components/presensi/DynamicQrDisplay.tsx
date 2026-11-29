@@ -9,13 +9,12 @@ import {
   Clock,
   ShieldCheck,
   StopCircle,
-  Sparkles,
   AlertCircle,
   Lock,
-  CheckCircle2,
   Play,
   Pause,
   QrCode,
+  UserCheck,
 } from 'lucide-react';
 import {
   closeAttendanceSession,
@@ -24,6 +23,7 @@ import {
 import { TOTP_STEP_SECONDS } from '@/lib/totp';
 import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 
 export interface InitialQrPayload {
   qrContent: string;
@@ -32,13 +32,19 @@ export interface InitialQrPayload {
 }
 
 interface DynamicQrDisplayProps {
-  sessionId: string;
+  sessionId: string | null;
+  scheduleId: string;
   scheduleTitle: string;
   venueName?: string;
   isActive?: boolean;
+  isStandby?: boolean;
+  isScheduleCompleted?: boolean;
+  cutoffMinutes?: number;
   closedAt?: string | null;
   initialQrPayload?: InitialQrPayload | null;
   isStarted?: boolean;
+  onEnsureSessionOpen?: (cutoffMinutes?: number) => Promise<string | null>;
+  onGoToManual?: () => void;
   onStart?: () => void;
   onPause?: () => void;
   onSessionClosed?: () => void;
@@ -48,20 +54,41 @@ interface DynamicQrDisplayProps {
 export default function DynamicQrDisplay({
   sessionId,
   scheduleTitle,
-  venueName,
   isActive = true,
+  isStandby = false,
+  isScheduleCompleted = false,
+  cutoffMinutes = 15,
   closedAt,
   initialQrPayload,
   isStarted: externalIsStarted,
+  onEnsureSessionOpen,
+  onGoToManual,
   onStart,
   onPause,
   onSessionClosed,
   onSessionReopened,
 }: DynamicQrDisplayProps) {
   const [internalIsStarted, setInternalIsStarted] = useState<boolean>(false);
+  const [selectedCutoff, setSelectedCutoff] = useState<number>(cutoffMinutes);
+  const [isOpeningSession, setIsOpeningSession] = useState<boolean>(false);
   const isStarted = externalIsStarted !== undefined ? externalIsStarted : internalIsStarted;
 
-  const handleStart = () => {
+  const toast = useToast();
+  const { open: openConfirm, ConfirmModalComponent } = useConfirm();
+
+  const handleOpenAndStart = async () => {
+    if (!sessionId && onEnsureSessionOpen) {
+      try {
+        setIsOpeningSession(true);
+        const openedId = await onEnsureSessionOpen(selectedCutoff);
+        if (!openedId) return;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Gagal membuka sesi presensi.');
+        return;
+      } finally {
+        setIsOpeningSession(false);
+      }
+    }
     if (onStart) {
       onStart();
     } else {
@@ -81,9 +108,6 @@ export default function DynamicQrDisplay({
   const [remainingSeconds, setRemainingSeconds] = useState<number>(
     initialQrPayload?.remainingSeconds ?? TOTP_STEP_SECONDS
   );
-  const [tokenText, setTokenText] = useState<string>(
-    initialQrPayload?.token ?? '--------'
-  );
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isClosing, setIsClosing] = useState<boolean>(false);
@@ -92,6 +116,12 @@ export default function DynamicQrDisplay({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const isFetchingRef = useRef<boolean>(false);
+
+  useBodyModalLock(isFullscreen);
+
+  useEffect(() => {
+    setSelectedCutoff(cutoffMinutes);
+  }, [cutoffMinutes]);
 
   // Render QR code instan dari initial payload tanpa tunggu network saat isStarted aktif
   useEffect(() => {
@@ -123,9 +153,8 @@ export default function DynamicQrDisplay({
   }, [initialQrPayload?.qrContent, isStarted, qrDataUrl]);
 
   // Fetch token baru dari Route Handler (/api/presensi/qr-token)
-  // Menghindari Server Action yang memicu update React Router saat rendering
   const fetchToken = useCallback(async () => {
-    if (!isActive || isFetchingRef.current) return;
+    if (!sessionId || !isActive || isFetchingRef.current) return;
 
     try {
       isFetchingRef.current = true;
@@ -156,7 +185,6 @@ export default function DynamicQrDisplay({
       });
 
       setQrDataUrl(url);
-      setTokenText(data.token || '--------');
       setRemainingSeconds(data.remainingSeconds || TOTP_STEP_SECONDS);
       setErrorMsg(null);
     } catch (err) {
@@ -168,14 +196,13 @@ export default function DynamicQrDisplay({
     }
   }, [sessionId, isActive]);
 
-  // Interval hitung mundur per detik murni (hanya decrement state saat isStarted aktif)
+  // Interval hitung mundur per detik murni
   useEffect(() => {
-    if (!isActive || !isStarted) {
+    if (!sessionId || !isActive || !isStarted) {
       setIsLoading(false);
       return;
     }
 
-    // Jika belum ada QR dari props initial dan belum ada data url, fetch pertama kali
     if (!initialQrPayload?.qrContent && !qrDataUrl) {
       fetchToken();
     }
@@ -192,47 +219,62 @@ export default function DynamicQrDisplay({
     return () => {
       clearInterval(interval);
     };
-  }, [isActive, isStarted, initialQrPayload?.qrContent, qrDataUrl, fetchToken]);
+  }, [sessionId, isActive, isStarted, initialQrPayload?.qrContent, qrDataUrl, fetchToken]);
 
-  // Trigger fetchToken terisolasi saat countdown mencapai 0
   useEffect(() => {
-    if (!isActive || !isStarted) return;
+    if (!sessionId || !isActive || !isStarted) return;
     if (remainingSeconds === 0) {
       fetchToken();
     }
-  }, [remainingSeconds, isActive, isStarted, fetchToken]);
+  }, [remainingSeconds, sessionId, isActive, isStarted, fetchToken]);
 
-  // Toggle layar penuh (berguna untuk proyektor kelas atau tablet ustadz)
+  // Toggle layar penuh dengan React overlay fallback aman untuk iOS Safari
   const toggleFullscreen = async () => {
-    if (!containerRef.current) return;
+    if (isFullscreen) {
+      if (typeof document !== 'undefined' && document.fullscreenElement && document.exitFullscreen) {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          // Abaikan
+        }
+      }
+      setIsFullscreen(false);
+      return;
+    }
 
-    if (!document.fullscreenElement) {
+    if (containerRef.current && typeof containerRef.current.requestFullscreen === 'function') {
       try {
         await containerRef.current.requestFullscreen();
         setIsFullscreen(true);
-      } catch (err) {
-        console.error('Fullscreen request failed:', err);
-      }
-    } else {
-      if (document.exitFullscreen) {
-        await document.exitFullscreen();
-        setIsFullscreen(false);
+        return;
+      } catch {
+        // Fallback ke React overlay layar penuh (misal iOS Safari)
       }
     }
+    setIsFullscreen(true);
   };
 
   useEffect(() => {
     const handleFullscreenChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen) {
+        setIsFullscreen(false);
+      }
     };
     document.addEventListener('fullscreenchange', handleFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
-  }, []);
-
-  const toast = useToast();
-  const { open: openConfirm, ConfirmModalComponent } = useConfirm();
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isFullscreen]);
 
   const handleCloseSession = () => {
+    if (!sessionId) return;
     openConfirm(
       {
         title: 'Tutup Sesi Presensi?',
@@ -244,6 +286,7 @@ export default function DynamicQrDisplay({
         try {
           setIsClosing(true);
           await closeAttendanceSession(sessionId);
+          setIsFullscreen(false);
           if (onSessionClosed) onSessionClosed();
         } catch (err) {
           console.error('Failed to close session:', err);
@@ -256,6 +299,10 @@ export default function DynamicQrDisplay({
   };
 
   const handleReopenSession = () => {
+    if (!sessionId) {
+      void handleOpenAndStart();
+      return;
+    }
     openConfirm(
       {
         title: 'Buka Kembali Sesi Presensi?',
@@ -280,8 +327,76 @@ export default function DynamicQrDisplay({
 
   const progressPercent = ((TOTP_STEP_SECONDS - remainingSeconds) / TOTP_STEP_SECONDS) * 100;
 
+  // 0. Tampilan Standby sebelum sesi dibuka eksplisit (anti-SSR auto-ALPA)
+  if (!sessionId || (isStandby && !isScheduleCompleted)) {
+    return (
+      <div className="bg-white/85 backdrop-blur-md rounded-3xl border border-teal-200/80 shadow-xs p-5 sm:p-8 flex flex-col items-center justify-center text-center space-y-5 max-w-lg mx-auto animate-fade-in">
+        <div className="relative">
+          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-3xl bg-gradient-to-tr from-teal-500/15 to-emerald-500/10 border border-teal-200/80 flex items-center justify-center text-teal-700 shadow-xs">
+            <QrCode className="w-9 h-9 text-teal-600" />
+          </div>
+          <span className="absolute -top-1.5 -right-2 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold shadow-xs">
+            Standby
+          </span>
+        </div>
+
+        <div className="space-y-1.5 max-w-sm">
+          <h3 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+            Sesi Presensi Siap Dibuka
+          </h3>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Halaman ini dibuka dalam mode pratinjau aman — belum ada status <strong>ALPA</strong> yang tercatat ke database sebelum sesi dimulai.
+          </p>
+        </div>
+
+        <div className="w-full max-w-sm p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 text-left space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-slate-700">Batas Toleransi Terlambat</span>
+            <select
+              value={selectedCutoff}
+              onChange={(e) => setSelectedCutoff(Number(e.target.value))}
+              className="min-h-[36px] px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-xs font-bold text-teal-800 cursor-pointer"
+            >
+              <option value={0}>0 menit (Tanpa toleransi)</option>
+              <option value={10}>10 menit</option>
+              <option value={15}>15 menit (Standar)</option>
+              <option value={20}>20 menit</option>
+              <option value={30}>30 menit</option>
+            </select>
+          </div>
+          <p className="text-xs text-slate-500">
+            Scan QR yang melewati batas toleransi akan tercatat otomatis sebagai <strong>Terlambat (+5 poin)</strong>.
+          </p>
+        </div>
+
+        <div className="w-full max-w-sm flex flex-col sm:flex-row gap-2.5">
+          <button
+            type="button"
+            onClick={handleOpenAndStart}
+            disabled={isOpeningSession}
+            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-bold text-xs sm:text-sm shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-60"
+          >
+            <Play className="w-4 h-4 fill-white" />
+            <span>{isOpeningSession ? 'Membuka Sesi...' : 'Buka Sesi & Tampilkan QR'}</span>
+          </button>
+          {onGoToManual && (
+            <button
+              type="button"
+              onClick={onGoToManual}
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold cursor-pointer"
+            >
+              <UserCheck className="w-4 h-4 text-teal-600" />
+              <span>Absen Manual</span>
+            </button>
+          )}
+        </div>
+        {ConfirmModalComponent()}
+      </div>
+    );
+  }
+
   // 1. Tampilan jika sesi presensi telah ditutup / selesai
-  if (!isActive) {
+  if (!isActive || isScheduleCompleted) {
     return (
       <div
         ref={containerRef}
@@ -301,7 +416,7 @@ export default function DynamicQrDisplay({
         </div>
 
         {closedAt && (
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/70">
+          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/70">
             <Clock className="w-3.5 h-3.5 text-slate-400" />
             <span>Ditutup: {new Date(closedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB</span>
           </div>
@@ -312,28 +427,27 @@ export default function DynamicQrDisplay({
             type="button"
             onClick={handleReopenSession}
             disabled={isReopening}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95 disabled:opacity-50"
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95 disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isReopening ? 'animate-spin' : ''}`} />
             <span>{isReopening ? 'Membuka Sesi...' : 'Buka Kembali Sesi Presensi'}</span>
           </button>
         </div>
+        {ConfirmModalComponent()}
       </div>
     );
   }
 
-  // 2. Tampilan standby sebelum tombol "Mulai Tampilkan QR Code" ditekan agar load halaman lebih cepat
+  // 2. Tampilan standby QR (sesi sudah aktif, QR dijeda/belum ditampilkan)
   if (!isStarted) {
     return (
-      <div
-        className="bg-white/80 backdrop-blur-md rounded-3xl border border-slate-200/80 shadow-xs p-6 sm:p-10 flex flex-col items-center justify-center text-center space-y-6 max-w-lg mx-auto animate-fade-in"
-      >
+      <div className="bg-white/80 backdrop-blur-md rounded-3xl border border-slate-200/80 shadow-xs p-6 sm:p-10 flex flex-col items-center justify-center text-center space-y-6 max-w-lg mx-auto animate-fade-in">
         <div className="relative">
           <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-teal-500/10 via-teal-500/20 to-emerald-500/10 border border-teal-200/80 flex items-center justify-center text-teal-700 shadow-sm">
             <QrCode className="w-10 h-10 text-teal-600" />
           </div>
-          <span className="absolute -top-1.5 -right-1.5 px-2 py-0.5 rounded-full bg-emerald-500 text-white text-[11px] font-bold shadow-xs">
-            Siap
+          <span className="absolute -top-1.5 -right-2 px-2 py-0.5 rounded-full bg-emerald-500 text-white text-xs font-bold shadow-xs">
+            Aktif
           </span>
         </div>
 
@@ -342,18 +456,18 @@ export default function DynamicQrDisplay({
             Dynamic QR Code Presensi
           </h3>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Kode QR dinamis berbasis waktu (TOTP) yang berganti setiap 15 detik untuk keamanan tinggi tanpa titip presensi. Tekan tombol di bawah saat santri siap memindai.
+            Sesi sudah terbuka dengan toleransi keterlambatan <strong>{cutoffMinutes} menit</strong>. Tekan tombol di bawah untuk memproyeksikan kode QR ke santri.
           </p>
         </div>
 
         <div className="w-full max-w-xs space-y-3">
           <button
             type="button"
-            onClick={handleStart}
-            className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md hover:shadow-lg shadow-teal-600/20 active:scale-95 transition-all cursor-pointer"
+            onClick={handleOpenAndStart}
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 px-5 py-3 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md hover:shadow-lg shadow-teal-600/20 active:scale-95 transition-all cursor-pointer"
           >
             <Play className="w-4 h-4 fill-white" />
-            <span>Mulai Tampilkan QR Code</span>
+            <span>Tampilkan QR Code</span>
           </button>
 
           <div className="flex items-center justify-center gap-4 text-xs text-slate-500 font-medium pt-1">
@@ -364,10 +478,11 @@ export default function DynamicQrDisplay({
             <span>•</span>
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3.5 h-3.5 text-teal-600" />
-              <span>Refresh 15s</span>
+              <span>Toleransi {cutoffMinutes}m</span>
             </span>
           </div>
         </div>
+        {ConfirmModalComponent()}
       </div>
     );
   }
@@ -376,12 +491,30 @@ export default function DynamicQrDisplay({
   return (
     <div
       ref={containerRef}
-      className={`bg-white/75 backdrop-blur-md rounded-3xl border border-slate-200/60 shadow-xs p-5 sm:p-7 flex flex-col items-center justify-center text-center transition-all ${isFullscreen ? 'fixed inset-0 z-50 rounded-none p-10 flex items-center justify-center bg-white' : ''
-        }`}
+      className={`bg-white/85 backdrop-blur-md rounded-3xl border border-slate-200/60 shadow-xs p-5 sm:p-7 flex flex-col items-center justify-center text-center transition-all ${
+        isFullscreen
+          ? 'fixed inset-0 z-[80] rounded-none p-6 sm:p-10 flex items-center justify-center bg-slate-950 text-white overflow-y-auto'
+          : ''
+      }`}
     >
       {/* Header Info Sesi */}
-      <div className="max-w-md w-full mb-3">
-        <h3 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight leading-snug">
+      <div className="max-w-md w-full mb-3 space-y-1.5">
+        <div className="flex items-center justify-center gap-2 flex-wrap">
+          <span
+            className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+              isFullscreen
+                ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                : 'bg-amber-50 text-amber-800 border-amber-200'
+            }`}
+          >
+            Toleransi Telat: {cutoffMinutes} menit
+          </span>
+        </div>
+        <h3
+          className={`text-base sm:text-lg font-bold tracking-tight leading-snug ${
+            isFullscreen ? 'text-white' : 'text-slate-900'
+          }`}
+        >
           {scheduleTitle}
         </h3>
       </div>
@@ -400,8 +533,9 @@ export default function DynamicQrDisplay({
             <AlertCircle className="w-7 h-7" />
             <span className="text-xs font-bold">{errorMsg}</span>
             <button
+              type="button"
               onClick={fetchToken}
-              className="mt-2 px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+              className="mt-2 min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold cursor-pointer"
             >
               Coba Lagi
             </button>
@@ -413,8 +547,9 @@ export default function DynamicQrDisplay({
               <img
                 src={qrDataUrl}
                 alt="Dynamic QR Code Sesi Presensi"
-                className={`w-60 h-60 sm:w-68 sm:h-68 object-contain rounded-2xl transition-opacity duration-300 ${isLoading ? 'opacity-85' : 'opacity-100'
-                  }`}
+                className={`w-60 h-60 sm:w-68 sm:h-68 object-contain rounded-2xl transition-opacity duration-300 ${
+                  isLoading ? 'opacity-85' : 'opacity-100'
+                }`}
               />
             </div>
           )
@@ -424,8 +559,12 @@ export default function DynamicQrDisplay({
       {/* Countdown Timer Progress Indicator */}
       <div className="mt-5 max-w-xs w-full space-y-2">
         <div className="flex items-center justify-between text-xs font-medium">
-          <span className="flex items-center gap-1.5 text-slate-500">
-            <Clock className="w-3.5 h-3.5 text-teal-600" />
+          <span
+            className={`flex items-center gap-1.5 ${
+              isFullscreen ? 'text-slate-300' : 'text-slate-500'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5 text-teal-500" />
             <span>Refresh Kode Otomatis:</span>
           </span>
           <span className="font-mono font-bold text-teal-800 bg-teal-50/90 px-2 py-0.5 rounded-lg border border-teal-200/80 text-xs">
@@ -434,61 +573,73 @@ export default function DynamicQrDisplay({
         </div>
 
         {/* Bar Countdown */}
-        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden border border-slate-200/60">
+        <div className="w-full h-2 bg-slate-200/80 rounded-full overflow-hidden border border-slate-200/60">
           <div
             className="h-full bg-gradient-to-r from-teal-500 to-teal-400 transition-all duration-1000 ease-linear rounded-full"
             style={{ width: `${100 - progressPercent}%` }}
           />
         </div>
 
-        <p className="text-xs text-slate-500 font-medium leading-tight">
+        <p
+          className={`text-xs font-medium leading-tight ${
+            isFullscreen ? 'text-slate-300' : 'text-slate-500'
+          }`}
+        >
           Arahkan santri memindai QR code ini melalui kamera aplikasi.
         </p>
       </div>
 
-      {/* Unified Action Toolbar */}
-      <div className="mt-5 pt-4 border-t border-slate-100 w-full max-w-md flex flex-wrap items-center justify-center gap-2.5">
+      {/* Unified Action Toolbar (>= 44px touch targets) */}
+      <div className="mt-5 pt-4 border-t border-slate-200/50 w-full max-w-md flex flex-wrap items-center justify-center gap-2.5">
         <button
           type="button"
           onClick={toggleFullscreen}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition-all cursor-pointer border border-slate-200/80 shadow-2xs active:scale-95"
+          className={`min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl font-semibold text-xs transition-all cursor-pointer border shadow-2xs active:scale-95 ${
+            isFullscreen
+              ? 'bg-white text-slate-900 border-white'
+              : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200/80'
+          }`}
           title={isFullscreen ? 'Keluar Layar Penuh' : 'Fullscreen'}
         >
-          {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-          <span>{isFullscreen ? 'Keluar' : 'Fullscreen'}</span>
+          {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          <span>{isFullscreen ? 'Keluar Layar Penuh' : 'Fullscreen'}</span>
         </button>
 
         <button
           type="button"
           onClick={fetchToken}
           disabled={isLoading}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-teal-50/70 text-teal-700 font-semibold text-xs transition-all cursor-pointer border border-teal-200/80 shadow-2xs active:scale-95 disabled:opacity-50"
+          className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-teal-50/70 text-teal-700 font-semibold text-xs transition-all cursor-pointer border border-teal-200/80 shadow-2xs active:scale-95 disabled:opacity-50"
           title="Segarkan QR Sekarang"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           <span>Segarkan</span>
         </button>
 
-        <button
-          type="button"
-          onClick={handlePause}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition-all cursor-pointer border border-slate-200/80 shadow-2xs active:scale-95"
-          title="Jeda / Sembunyikan QR Code"
-        >
-          <Pause className="w-3.5 h-3.5 text-slate-500" />
-          <span>Jeda QR</span>
-        </button>
+        {!isFullscreen && (
+          <>
+            <button
+              type="button"
+              onClick={handlePause}
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition-all cursor-pointer border border-slate-200/80 shadow-2xs active:scale-95"
+              title="Jeda / Sembunyikan QR Code"
+            >
+              <Pause className="w-4 h-4 text-slate-500" />
+              <span>Jeda QR</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={handleCloseSession}
-          disabled={isClosing}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50/80 hover:bg-rose-100 text-rose-700 font-semibold text-xs transition-all cursor-pointer border border-rose-200/80 shadow-2xs active:scale-95 disabled:opacity-50"
-          title="Tutup Sesi Presensi Kelas"
-        >
-          <StopCircle className="w-3.5 h-3.5 text-rose-600" />
-          <span>{isClosing ? 'Menutup...' : 'Tutup Sesi'}</span>
-        </button>
+            <button
+              type="button"
+              onClick={handleCloseSession}
+              disabled={isClosing}
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-50/80 hover:bg-rose-100 text-rose-700 font-semibold text-xs transition-all cursor-pointer border border-rose-200/80 shadow-2xs active:scale-95 disabled:opacity-50"
+              title="Tutup Sesi Presensi Kelas"
+            >
+              <StopCircle className="w-4 h-4 text-rose-600" />
+              <span>{isClosing ? 'Menutup...' : 'Tutup Sesi'}</span>
+            </button>
+          </>
+        )}
       </div>
 
       {ConfirmModalComponent()}

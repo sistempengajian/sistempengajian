@@ -1,8 +1,11 @@
 import React from 'react';
 import Link from 'next/link';
 import { ShieldCheck, ArrowLeft } from 'lucide-react';
+import type { UserRole } from '@prisma/client';
 import { requireProtectedAuth } from '@/lib/auth';
 import { resolveGlobalActiveRole } from '@/lib/role-context-server';
+import { buildGlobalRoleItems } from '@/lib/role-context';
+import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import PageContainer from '@/components/ui/PageContainer';
 import {
   loadDirectSchedule,
@@ -37,18 +40,32 @@ export default async function PresensiPage({
     userProfile.id
   );
 
+  const capabilities = buildGlobalRoleItems({
+    roleCodes,
+    hasChildren: userProfile.children.length > 0,
+    hasHomeroomClasses: userProfile.homeroomClasses.length > 0,
+    hasScheduleAssignments: userProfile.scheduleAssignments.length > 0,
+    generationId: userProfile.generationId,
+    generationName: userProfile.generation?.name,
+    organizationId: userProfile.organizationId,
+  });
+
   const isPengajar =
-    roleCodes.includes('PENGAJAR') ||
-    roleCodes.includes('WALI_KELAS') ||
-    Boolean(directSchedule && isAssignedTeacherOfRequestedSchedule);
-  const isSantri = roleCodes.includes('SANTRI');
-  const isOrangTua = roleCodes.includes('ORANG_TUA');
-  const isPjOrAdmin =
-    roleCodes.includes('PJ_KELOMPOK') ||
-    roleCodes.includes('PJ_DESA') ||
-    roleCodes.includes('PJ_DAERAH') ||
-    roleCodes.includes('ADMIN_MASTER');
+    capabilities.isTeacher || Boolean(directSchedule && isAssignedTeacherOfRequestedSchedule);
+  const isSantri = capabilities.isSantri;
+  const isOrangTua = capabilities.isParent;
+  const isPjOrAdmin = capabilities.isManager;
   const hasDualRole = isPengajar && isSantri;
+
+  let isAuthorizedPjOrAdminForSchedule = false;
+  if (isPjOrAdmin && directSchedule) {
+    const scopedOrgIds = await getScopedOrganizationIds(
+      roleCodes as UserRole[],
+      userProfile.organizationId
+    );
+    isAuthorizedPjOrAdminForSchedule =
+      scopedOrgIds === null || scopedOrgIds.includes(directSchedule.organizationId);
+  }
 
   const explicitRoleParam = resolvedParams.role || resolvedParams.mode;
 
@@ -66,13 +83,15 @@ export default async function PresensiPage({
     availableRoleIds: availablePresensiRoles.map((r) => r.id),
   });
 
-  // Guard akses jadwal pengajar lain jika bukan PJ/Admin dan bukan dual-role santri
+  const isParentIntent = activeRole === 'parent' && isOrangTua;
+  const isStudentIntent = activeRole === 'student' && isSantri;
+
+  // Guard akses cockpit untuk ?scheduleId=... ketika user tidak memilih mode orang tua / santri
   if (
     requestedScheduleId &&
-    isPengajar &&
-    !isPjOrAdmin &&
-    !isAssignedTeacherOfRequestedSchedule &&
-    !isSantri
+    !isParentIntent &&
+    !isStudentIntent &&
+    !(isAssignedTeacherOfRequestedSchedule || isAuthorizedPjOrAdminForSchedule)
   ) {
     return (
       <PageContainer variant="standard" className="space-y-4">
@@ -82,7 +101,9 @@ export default async function PresensiPage({
           </div>
           <h3 className="text-base font-bold text-slate-900">Akses Ditolak</h3>
           <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            Anda tidak terdaftar sebagai pengajar pada sesi jadwal ini. Hanya pengajar utama, pengajar pendamping, pengajar badal, atau wali kelas yang dapat mengakses presensi sesi ini.
+            {directSchedule
+              ? 'Anda tidak memiliki hak otorisasi pengajar ataupun kewenangan wilayah atas sesi jadwal ini.'
+              : 'Sesi jadwal tidak ditemukan atau telah dihapus.'}
           </p>
           <Link
             href="/presensi"
@@ -96,12 +117,12 @@ export default async function PresensiPage({
     );
   }
 
-  // Jika membuka link sesi spesifik (?scheduleId=...) tanpa override peran eksplisit, hormati peran pengajar/PJ bila berhak atas sesi tersebut
   const shouldRenderCockpit =
-    (activeRole === 'teacher' && (isPengajar || (isPjOrAdmin && Boolean(requestedScheduleId)))) ||
-    (!explicitRoleParam &&
-      Boolean(requestedScheduleId) &&
-      (isAssignedTeacherOfRequestedSchedule || isPjOrAdmin));
+    (activeRole === 'teacher' && isPengajar && !isParentIntent && !isStudentIntent) ||
+    (Boolean(requestedScheduleId) &&
+      !isParentIntent &&
+      !isStudentIntent &&
+      (isAssignedTeacherOfRequestedSchedule || isAuthorizedPjOrAdminForSchedule));
 
   if (shouldRenderCockpit) {
     return (
@@ -113,12 +134,13 @@ export default async function PresensiPage({
         isPjOrAdmin={isPjOrAdmin}
         hasDualRole={hasDualRole}
         availablePresensiRoles={availablePresensiRoles}
+        activePresensiRole={activeRole}
         tabParam={resolvedParams.tab}
       />
     );
   }
 
-  if (activeRole === 'student' && isSantri) {
+  if (isStudentIntent) {
     return (
       <StudentScannerServer
         userProfile={userProfile}
@@ -129,7 +151,7 @@ export default async function PresensiPage({
     );
   }
 
-  if (activeRole === 'parent' && isOrangTua) {
+  if (isParentIntent) {
     return (
       <ParentMonitorServer
         userProfile={userProfile}
@@ -152,7 +174,7 @@ export default async function PresensiPage({
   if (isPjOrAdmin) {
     return (
       <PjMonitorServer
-        roleCodes={roleCodes}
+        roleCodes={roleCodes as UserRole[]}
         organizationId={userProfile.organizationId}
         availablePresensiRoles={availablePresensiRoles}
       />
@@ -169,6 +191,7 @@ export default async function PresensiPage({
         isPjOrAdmin={isPjOrAdmin}
         hasDualRole={hasDualRole}
         availablePresensiRoles={availablePresensiRoles}
+        activePresensiRole={activeRole}
         tabParam={resolvedParams.tab}
       />
     );

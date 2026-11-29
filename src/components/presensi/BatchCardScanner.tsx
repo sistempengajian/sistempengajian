@@ -1,21 +1,21 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
-import type { Html5Qrcode as Html5QrcodeType } from 'html5-qrcode';
+import React, { useState, useRef, useCallback } from 'react';
 import {
   Camera,
   CheckCircle2,
   AlertCircle,
   QrCode,
-  Sparkles,
   RefreshCw,
   Users,
-  Volume2
+  Play,
 } from 'lucide-react';
 import { recordBatchCardScan } from '@/app/(protected)/presensi/actions';
+import { useQrCameraScanner } from '@/hooks/useQrCameraScanner';
 
 interface BatchCardScannerProps {
-  sessionId: string;
+  sessionId: string | null;
+  onEnsureSessionOpen?: () => Promise<string | null>;
   onScanSuccess?: () => void;
 }
 
@@ -23,29 +23,32 @@ interface ScannedHistoryItem {
   id: string;
   name: string;
   time: string;
+  status?: string;
 }
 
-export default function BatchCardScanner({ sessionId, onScanSuccess }: BatchCardScannerProps) {
-  const [isScanning, setIsScanning] = useState<boolean>(false);
+export default function BatchCardScanner({
+  sessionId,
+  onEnsureSessionOpen,
+  onScanSuccess,
+}: BatchCardScannerProps) {
   const [lastScanned, setLastScanned] = useState<string | null>(null);
   const [scannedList, setScannedList] = useState<ScannedHistoryItem[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [isOpeningSession, setIsOpeningSession] = useState<boolean>(false);
 
-  const scannerRef = useRef<Html5QrcodeType | null>(null);
   const isCooldownRef = useRef<boolean>(false);
-  const isStartingRef = useRef<boolean>(false);
-  const isUnmountedRef = useRef<boolean>(false);
 
   // Audio tone helper sederhana saat scan berhasil (Web Audio API)
   const playBeep = () => {
     try {
       if (typeof window !== 'undefined' && 'AudioContext' in window) {
-        const audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+        const audioCtx = new (window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
         const osc = audioCtx.createOscillator();
         const gain = audioCtx.createGain();
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(880, audioCtx.currentTime); // A5 tone
+        osc.frequency.setValueAtTime(880, audioCtx.currentTime);
         gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
         gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.15);
         osc.connect(gain);
@@ -66,11 +69,12 @@ export default function BatchCardScanner({ sessionId, onScanSuccess }: BatchCard
           navigator.vibrate([200, 100, 200]);
         }
         if ('AudioContext' in window) {
-          const audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+          const audioCtx = new (window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
           const osc = audioCtx.createOscillator();
           const gain = audioCtx.createGain();
           osc.type = 'sawtooth';
-          osc.frequency.setValueAtTime(220, audioCtx.currentTime); // A3 low tone
+          osc.frequency.setValueAtTime(220, audioCtx.currentTime);
           gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
           gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
           osc.connect(gain);
@@ -84,151 +88,107 @@ export default function BatchCardScanner({ sessionId, onScanSuccess }: BatchCard
     }
   };
 
-  const handleScanSuccess = async (decodedText: string) => {
-    if (isCooldownRef.current || isProcessing) return;
+  const handleScanSuccess = useCallback(
+    async (decodedText: string) => {
+      if (!sessionId || isCooldownRef.current || isProcessing) return;
 
-    // Cooldown 1.5s agar tidak scan berulang kartu yang sama
-    isCooldownRef.current = true;
-    setTimeout(() => {
-      isCooldownRef.current = false;
-    }, 1500);
+      isCooldownRef.current = true;
+      setTimeout(() => {
+        isCooldownRef.current = false;
+      }, 1500);
 
-    setIsProcessing(true);
-    setErrorMessage(null);
+      setIsProcessing(true);
+      setErrorMessage(null);
 
-    try {
-      const res = await recordBatchCardScan(sessionId, decodedText);
-      if (res.success) {
-        playBeep();
-        setLastScanned(res.message);
-        setErrorMessage(null);
-        setScannedList((prev) => [
-          {
-            id: decodedText,
-            name: res.studentName || 'Santri',
-            time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-          },
-          ...prev.slice(0, 9), // Simpan 10 riwayat terakhir
-        ]);
-        onScanSuccess?.();
-      } else {
+      try {
+        const res = await recordBatchCardScan(sessionId, decodedText);
+        if (res.success) {
+          playBeep();
+          setLastScanned(res.message);
+          setErrorMessage(null);
+          setScannedList((prev) => [
+            {
+              id: decodedText,
+              name: res.studentName || 'Santri',
+              time: new Date().toLocaleTimeString('id-ID', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              }),
+              status: 'status' in res ? String(res.status) : undefined,
+            },
+            ...prev.slice(0, 9),
+          ]);
+          onScanSuccess?.();
+        } else {
+          playErrorBeep();
+          setLastScanned(null);
+          setErrorMessage(res.message || 'Kartu santri tidak valid.');
+        }
+      } catch (err) {
+        console.error('Scan error:', err);
         playErrorBeep();
         setLastScanned(null);
-        setErrorMessage(res.message || 'Kartu santri tidak valid.');
+        setErrorMessage('Terjadi kesalahan saat memverifikasi kartu.');
+      } finally {
+        setIsProcessing(false);
       }
-    } catch (err) {
-      console.error('Scan error:', err);
-      playErrorBeep();
-      setLastScanned(null);
-      setErrorMessage('Terjadi kesalahan saat memverifikasi kartu.');
-    } finally {
-      setIsProcessing(false);
-    }
-  };
+    },
+    [sessionId, isProcessing, onScanSuccess]
+  );
 
-  const stopScanner = async () => {
-    setIsScanning(false);
-    const scanner = scannerRef.current;
-    if (scanner) {
+  const { isScanning, startScanner, stopScanner } = useQrCameraScanner({
+    elementId: 'batch-reader',
+    onScan: handleScanSuccess,
+    onCameraError: (msg) => setErrorMessage(msg),
+    qrboxRatio: 0.7,
+    qrboxMax: 240,
+  });
+
+  const handleStartClick = async () => {
+    setErrorMessage(null);
+    if (!sessionId && onEnsureSessionOpen) {
       try {
-        if (scanner.isScanning) {
-          await scanner.stop();
-        }
-        scanner.clear();
-      } catch {
-        // Abaikan error internal html5-qrcode
-      }
-    }
-  };
-
-  const startScanner = async () => {
-    if (isStartingRef.current || isScanning) return;
-
-    try {
-      setErrorMessage(null);
-      isStartingRef.current = true;
-
-      // Hentikan instance scanner sebelumnya jika masih ada
-      if (scannerRef.current) {
-        try {
-          if (scannerRef.current.isScanning) {
-            await scannerRef.current.stop();
-          }
-          scannerRef.current.clear();
-        } catch {
-          // Abaikan
-        }
-      }
-
-      const { Html5Qrcode } = await import('html5-qrcode');
-      const scanner = new Html5Qrcode('batch-reader');
-      scannerRef.current = scanner;
-
-      await scanner.start(
-        { facingMode: 'environment' },
-        {
-          fps: 15,
-          qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-            const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
-            // Sediakan margin proporsional (70% viewport), dengan batas min 140px & max 240px
-            // Mencegah nilai negatif pada border qr-shaded-region saat layar kecil
-            const size = Math.max(140, Math.min(240, Math.floor(minEdge * 0.7)));
-            return { width: size, height: size };
-          },
-          aspectRatio: 1.0,
-          videoConstraints: {
-            facingMode: 'environment',
-            aspectRatio: 1.0,
-          },
-        },
-        handleScanSuccess,
-        () => {
-          // Frame scanner error (no QR in frame) - ignore
-        }
-      );
-
-      if (isUnmountedRef.current) {
-        try {
-          if (scanner.isScanning) {
-            await scanner.stop();
-          }
-          scanner.clear();
-        } catch {
-          // Abaikan
-        }
+        setIsOpeningSession(true);
+        const openedId = await onEnsureSessionOpen();
+        if (!openedId) return;
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Gagal membuka sesi.');
         return;
+      } finally {
+        setIsOpeningSession(false);
       }
-
-      setIsScanning(true);
-    } catch (err) {
-      if (!isUnmountedRef.current) {
-        console.error('Failed to start camera:', err);
-        setErrorMessage('Izin kamera ditolak atau kamera tidak ditemukan.');
-        setIsScanning(false);
-      }
-    } finally {
-      isStartingRef.current = false;
     }
+    await startScanner();
   };
 
-  useEffect(() => {
-    isUnmountedRef.current = false;
-    return () => {
-      isUnmountedRef.current = true;
-      const scanner = scannerRef.current;
-      if (scanner) {
-        try {
-          if (scanner.isScanning) {
-            scanner.stop().then(() => scanner.clear()).catch(() => {});
-          } else {
-            scanner.clear();
-          }
-        } catch {
-          // Abaikan
-        }
-      }
-    };
-  }, []);
+  if (!sessionId) {
+    return (
+      <div className="bg-white/80 backdrop-blur-md rounded-3xl border border-slate-200/70 shadow-xs p-6 text-center space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-teal-50 text-teal-700 border border-teal-200/80 flex items-center justify-center mx-auto">
+          <QrCode className="w-7 h-7 text-teal-600" />
+        </div>
+        <div className="space-y-1 max-w-sm mx-auto">
+          <h3 className="text-base font-bold text-slate-900">Sesi Belum Dibuka</h3>
+          <p className="text-xs text-slate-600">
+            Buka sesi presensi terlebih dahulu sebelum memindai kartu QR fisik santri.
+          </p>
+        </div>
+        {errorMessage && (
+          <p className="text-xs font-semibold text-rose-700">{errorMessage}</p>
+        )}
+        <button
+          type="button"
+          onClick={handleStartClick}
+          disabled={isOpeningSession}
+          className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60"
+        >
+          <Play className="w-4 h-4 fill-white" />
+          <span>{isOpeningSession ? 'Membuka Sesi...' : 'Buka Sesi & Mulai Scan'}</span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white/75 backdrop-blur-md rounded-3xl border border-slate-200/60 shadow-xs p-4 sm:p-6 space-y-4 sm:space-y-5">
@@ -241,9 +201,7 @@ export default function BatchCardScanner({ sessionId, onScanSuccess }: BatchCard
             </div>
             <span>Mode Batch Scan QR Code</span>
           </h3>
-
         </div>
-
       </div>
 
       <div className="grid grid-cols-1 gap-5">
@@ -262,7 +220,7 @@ export default function BatchCardScanner({ sessionId, onScanSuccess }: BatchCard
                 </div>
                 <div className="space-y-1">
                   <p className="text-sm font-bold text-slate-200">Kamera Belum Aktif</p>
-                  <p className="text-xs text-slate-500 leading-relaxed max-w-[220px]">
+                  <p className="text-xs text-slate-400 leading-relaxed max-w-[220px]">
                     Klik tombol &quot;Mulai Scan QR Code&quot; untuk menyalakan kamera pemindai.
                   </p>
                 </div>
@@ -277,7 +235,6 @@ export default function BatchCardScanner({ sessionId, onScanSuccess }: BatchCard
             )}
           </div>
 
-          {/* Pesan Notifikasi Sukses / Error */}
           {lastScanned && (
             <div className="mt-3 w-full max-w-[310px] sm:max-w-[350px] p-3 rounded-2xl bg-teal-50 border border-teal-200 text-teal-800 text-xs font-semibold flex items-center gap-2 animate-fade-in">
               <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
@@ -296,17 +253,17 @@ export default function BatchCardScanner({ sessionId, onScanSuccess }: BatchCard
         <div className="flex items-center justify-center">
           <button
             type="button"
-            onClick={isScanning ? stopScanner : startScanner}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all shadow-xs cursor-pointer active:scale-95 ${isScanning
-              ? 'bg-rose-600 hover:bg-rose-700 text-white'
-              : 'bg-teal-600 hover:bg-teal-700 text-white'
-              }`}
+            onClick={isScanning ? stopScanner : handleStartClick}
+            className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all shadow-xs cursor-pointer active:scale-95 ${
+              isScanning
+                ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                : 'bg-teal-600 hover:bg-teal-700 text-white'
+            }`}
           >
             <Camera className="w-4 h-4" />
             <span>{isScanning ? 'Hentikan Kamera' : 'Mulai Scan QR Code'}</span>
           </button>
         </div>
-
 
         {/* Live Feed Riwayat Scan Terbaru */}
         <div className="space-y-3">
@@ -337,13 +294,19 @@ export default function BatchCardScanner({ sessionId, onScanSuccess }: BatchCard
                   key={`${item.id}-${idx}`}
                   className="p-3 flex items-center justify-between text-xs hover:bg-slate-50 transition-colors"
                 >
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 font-bold text-[11px] flex items-center justify-center border border-teal-200/80">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className={`w-7 h-7 rounded-lg font-bold text-xs flex items-center justify-center border shrink-0 ${
+                        item.status === 'TERLAMBAT'
+                          ? 'bg-amber-50 text-amber-700 border-amber-200/80'
+                          : 'bg-teal-50 text-teal-700 border-teal-200/80'
+                      }`}
+                    >
                       ✓
                     </div>
-                    <span className="font-bold text-slate-900">{item.name}</span>
+                    <span className="font-bold text-slate-900 truncate">{item.name}</span>
                   </div>
-                  <span className="font-mono text-slate-500 text-xs">{item.time}</span>
+                  <span className="font-mono text-slate-500 text-xs shrink-0">{item.time}</span>
                 </div>
               ))
             )}

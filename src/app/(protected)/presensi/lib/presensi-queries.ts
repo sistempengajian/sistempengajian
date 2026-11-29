@@ -2,13 +2,16 @@ import prisma from '@/lib/prisma';
 import { getEffectiveAuthUser } from '@/lib/auth';
 import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import { formatWibTime, formatWibDate, getWibTodayRange } from '@/lib/utils';
-import { generateSessionSecret, generateQrPayload, TOTP_STEP_SECONDS } from '@/lib/totp';
+import { parseCalendarDateInTz, WIB_TIMEZONE } from '@/lib/schedule-wib';
+import { generateQrPayload } from '@/lib/totp';
+import { generateStudentAbsenceRequestToken } from '@/lib/studentAbsenceToken';
 import { resolveMaterialsForSchedule } from '@/lib/curriculumVersionResolver';
 import { getParentAbsenceHistory } from '@/app/(protected)/presensi/actions';
-import { AttendanceStatus, AttendanceMethod, ApprovalStatus, UserRole } from '@prisma/client';
+import { AttendanceStatus, ApprovalStatus, UserRole } from '@prisma/client';
 import type { RoleTabItem } from '@/components/navigation/RoleNavTabs';
 import type {
   ChildAttendanceSummary,
+  ChildDailySessionItem,
   ChildScheduleInfo,
 } from '@/components/presensi/ParentAttendanceMonitor';
 
@@ -115,15 +118,15 @@ export function buildAvailablePresensiRoles(params: {
     : '';
 
   const roles: RoleTabItem[] = [];
-  if (isPjOrAdmin && !requestedScheduleId) {
+  if (isPjOrAdmin) {
     roles.push({
       id: 'manage',
       label: 'Kendali Wilayah',
-      roleTitle: 'PJ Wilayah',
+      roleTitle: roleCodes.includes('ADMIN_MASTER') ? 'Admin Master' : 'PJ Wilayah',
       badge: roleCodes.includes('ADMIN_MASTER') ? 'Admin' : 'PJ',
       subtitle: 'Pantau sesi pengajian & buka cockpit presensi wilayah',
       iconName: 'ShieldCheck',
-      colorTheme: 'sky',
+      colorTheme: roleCodes.includes('ADMIN_MASTER') ? 'indigo' : 'sky',
       href: `/presensi?role=manage${scheduleQueryParam}`,
     });
   }
@@ -196,24 +199,31 @@ export async function loadTeacherCockpitData(params: {
 }) {
   const { userProfile, directSchedule, roleCodes, isPengajar, isPjOrAdmin } = params;
 
+  const typedRoles = roleCodes as UserRole[];
+  const scopedOrgIds = isPjOrAdmin
+    ? await getScopedOrganizationIds(typedRoles, userProfile.organizationId)
+    : null;
+
   let activeSchedule = directSchedule;
 
   if (!activeSchedule && (isPengajar || isPjOrAdmin)) {
     const { startOfToday, endOfToday } = getWibTodayRange();
 
+    const baseVisibleFilter = {
+      status: { not: 'CANCELLED' as const },
+      OR: [{ approvalStatus: ApprovalStatus.APPROVED }, { approvalStatus: null }],
+    };
+
     const teacherCondition = !isPjOrAdmin
       ? { teachers: { some: { teacherId: userProfile.id } } }
-      : {
-          organizationId: {
-            in: [userProfile.organizationId, userProfile.organization?.parentId].filter(
-              Boolean
-            ) as string[],
-          },
-        };
+      : scopedOrgIds === null
+      ? {}
+      : { organizationId: { in: scopedOrgIds } };
 
     // 1. Prioritaskan jadwal yang saat ini sedang ACTIVE untuk HARI INI
     activeSchedule = await prisma.schedule.findFirst({
       where: {
+        ...baseVisibleFilter,
         status: 'ACTIVE',
         startTime: { gte: startOfToday, lte: endOfToday },
         ...teacherCondition,
@@ -226,6 +236,7 @@ export async function loadTeacherCockpitData(params: {
     if (!activeSchedule) {
       activeSchedule = await prisma.schedule.findFirst({
         where: {
+          ...baseVisibleFilter,
           status: 'SCHEDULED',
           startTime: { gte: startOfToday, lte: endOfToday },
           ...teacherCondition,
@@ -239,6 +250,7 @@ export async function loadTeacherCockpitData(params: {
     if (!activeSchedule) {
       activeSchedule = await prisma.schedule.findFirst({
         where: {
+          ...baseVisibleFilter,
           status: 'ACTIVE',
           ...teacherCondition,
         },
@@ -253,8 +265,9 @@ export async function loadTeacherCockpitData(params: {
   }
 
   const isScheduleCompleted = activeSchedule.status === 'COMPLETED';
+  const isScheduleCancelled = activeSchedule.status === 'CANCELLED';
 
-  // Ambil sesi presensi yang ada (utamakan eager load di relasi scheduleInclude)
+  // Read-only saat SSR GET: jangan pernah membuat AttendanceSession atau menulis ALPA otomatis saat halaman dibuka/di-prefetch!
   let session: any = (activeSchedule as any).attendanceSessions?.[0] || null;
 
   if (!session) {
@@ -267,48 +280,10 @@ export async function loadTeacherCockpitData(params: {
     });
   }
 
-  // HANYA buat sesi baru jika jadwal BELUM COMPLETED dan sesi memang belum pernah ada
-  if (!session && !isScheduleCompleted) {
-    const dynamicQrSecret = generateSessionSecret();
-    session = await prisma.attendanceSession.create({
-      data: {
-        scheduleId: activeSchedule.id,
-        dynamicQrSecret,
-        isActive: true,
-        qrRefreshSeconds: TOTP_STEP_SECONDS,
-        openedAt: new Date(),
-      },
-      include: {
-        records: { include: ATTENDANCE_RECORD_INCLUDE },
-      },
-    });
-
-    await prisma.schedule.update({
-      where: { id: activeSchedule.id },
-      data: { status: 'ACTIVE' },
-    });
-  }
-
-  // Jika jadwal sudah COMPLETED namun belum ada sesi di database
-  if (!session) {
-    const dynamicQrSecret = generateSessionSecret();
-    session = await prisma.attendanceSession.create({
-      data: {
-        scheduleId: activeSchedule.id,
-        dynamicQrSecret,
-        isActive: false,
-        openedAt: new Date(activeSchedule.startTime),
-        closedAt: new Date(activeSchedule.endTime),
-      },
-      include: {
-        records: { include: ATTENDANCE_RECORD_INCLUDE },
-      },
-    });
-  }
-
-  const isSessionActive = Boolean(session.isActive && !isScheduleCompleted);
+  const isStandby = !session && !isScheduleCompleted && !isScheduleCancelled;
+  const isSessionActive = Boolean(session?.isActive && !isScheduleCompleted && !isScheduleCancelled);
   const initialQrPayload =
-    isSessionActive && session.dynamicQrSecret
+    isSessionActive && session?.dynamicQrSecret
       ? generateQrPayload(session.id, session.dynamicQrSecret, session.qrRefreshSeconds)
       : null;
 
@@ -421,11 +396,9 @@ export async function loadTeacherCockpitData(params: {
     relevantOrgIds.push(activeSchedule.organization.parentId);
   }
 
-  const sessionWibDate = new Date(
-    activeSchedule.startTime.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' })
-  );
-  const sessionYear = sessionWibDate.getFullYear();
-  const sessionMonth = sessionWibDate.getMonth() + 1;
+  const sessionWibCal = parseCalendarDateInTz(activeSchedule.startTime, WIB_TIMEZONE);
+  const sessionYear = sessionWibCal.year;
+  const sessionMonth = sessionWibCal.month;
 
   const monthlyTargets = await prisma.materialMonthlyTarget.findMany({
     where: {
@@ -489,8 +462,18 @@ export async function loadTeacherCockpitData(params: {
 
   const { startOfToday, endOfToday } = getWibTodayRange();
 
+  const presentStudentIdsSet = new Set(
+    (session?.records || [])
+      .filter((r: any) => r.status === AttendanceStatus.HADIR || r.status === AttendanceStatus.TERLAMBAT)
+      .map((r: any) => r.studentId)
+  );
+  const firstPresentStudent = classStudents.find((s) => presentStudentIdsSet.has(s.id));
+
   const initialStudentGenId =
-    classStudents[0]?.generationId || Array.from(relevantGenerationIds)[0] || null;
+    firstPresentStudent?.generationId ||
+    classStudents[0]?.generationId ||
+    Array.from(relevantGenerationIds)[0] ||
+    null;
 
   const initialTargetMonthlyIds = initialStudentGenId
     ? monthlyTargets
@@ -501,8 +484,9 @@ export async function loadTeacherCockpitData(params: {
   const initialScheduledGenIds = activeSchedule.scheduleMaterials
     .filter(
       (sm) =>
-        !sm.material?.targetGenerationId ||
-        (initialStudentGenId && sm.material.targetGenerationId === initialStudentGenId)
+        sm.material?.isActive !== false &&
+        (!sm.material?.targetGenerationId ||
+          (initialStudentGenId && sm.material.targetGenerationId === initialStudentGenId))
     )
     .map((sm) => sm.materialId);
 
@@ -512,7 +496,9 @@ export async function loadTeacherCockpitData(params: {
 
   const initialAddIds = activeSchedule.scheduleMaterials
     .filter(
-      (sm) => !sm.material?.targetGenerationId || !monthlyTargetIdSet.has(sm.materialId)
+      (sm) =>
+        sm.material?.isActive !== false &&
+        (!sm.material?.targetGenerationId || !monthlyTargetIdSet.has(sm.materialId))
     )
     .map((sm) => sm.materialId);
 
@@ -526,11 +512,12 @@ export async function loadTeacherCockpitData(params: {
     prisma.schedule.findMany({
       where: {
         status: { in: ['ACTIVE', 'SCHEDULED'] },
+        OR: [{ approvalStatus: ApprovalStatus.APPROVED }, { approvalStatus: null }],
         startTime: { gte: startOfToday, lte: endOfToday },
         ...(isPjOrAdmin
-          ? userProfile.organizationId
-            ? { organizationId: userProfile.organizationId }
-            : {}
+          ? scopedOrgIds === null
+            ? {}
+            : { organizationId: { in: scopedOrgIds } }
           : { teachers: { some: { teacherId: userProfile.id } } }),
       },
       orderBy: { startTime: 'asc' },
@@ -592,6 +579,15 @@ export async function loadTeacherCockpitData(params: {
               : undefined,
         },
         monthlyTargets: {
+          where: {
+            isActive: true,
+            year: sessionYear,
+            OR: [
+              { organizationId: null },
+              { tierLevel: 'DAERAH' },
+              ...(relevantOrgIds.length > 0 ? [{ organizationId: { in: relevantOrgIds } }] : []),
+            ],
+          },
           select: { month: true, year: true, generationId: true },
         },
       },
@@ -607,30 +603,7 @@ export async function loadTeacherCockpitData(params: {
     ADDITIONAL: initialAddIds.length,
   };
 
-  // Smart default absence
-  if (session) {
-    const existingStudentIdSet = new Set((session.records || []).map((r: any) => r.studentId));
-    const missingStudents = classStudents.filter((s) => !existingStudentIdSet.has(s.id));
-
-    if (missingStudents.length > 0) {
-      await prisma.attendanceRecord.createMany({
-        data: missingStudents.map((s) => ({
-          sessionId: session.id,
-          studentId: s.id,
-          method: AttendanceMethod.MANUAL_TEACHER,
-          status: AttendanceStatus.ALPA,
-          notes: 'Status awal presensi sesi (Belum hadir)',
-        })),
-        skipDuplicates: true,
-      });
-
-      const refreshedRecords = await prisma.attendanceRecord.findMany({
-        where: { sessionId: session.id },
-        include: ATTENDANCE_RECORD_INCLUDE,
-      });
-      session.records = refreshedRecords;
-    }
-  }
+  // Read-only saat SSR GET: daftar santri yang belum memiliki record di sesi ditampilkan dengan status awal ALPA di memori saja (tanpa menulis DB saat render).
 
   const initialHasMore = hasActiveCurriculum
     ? false
@@ -654,6 +627,7 @@ export async function loadTeacherCockpitData(params: {
             studentId: true,
             score: true,
             isCompleted: true,
+            status: true,
             teacherFeedback: true,
             evaluatedAt: true,
           },
@@ -662,11 +636,30 @@ export async function loadTeacherCockpitData(params: {
 
   const existingSessionEvals = await prisma.studentEvaluation.findMany({
     where: { scheduleId: activeSchedule.id },
-    select: { studentId: true },
+    orderBy: { createdAt: 'desc' },
+    select: {
+      studentId: true,
+      adabScore: true,
+      keaktifanScore: true,
+      teacherPrivateNote: true,
+    },
   });
-  const initialEvaluatedStudentIds = Array.from(
-    new Set(existingSessionEvals.map((e) => e.studentId))
-  );
+  const initialSessionEvalMap = new Map<
+    string,
+    {
+      studentId: string;
+      adabScore: number;
+      keaktifanScore: number;
+      teacherPrivateNote: string | null;
+    }
+  >();
+  for (const ev of existingSessionEvals) {
+    if (!initialSessionEvalMap.has(ev.studentId)) {
+      initialSessionEvalMap.set(ev.studentId, ev);
+    }
+  }
+  const initialSessionEvaluations = Array.from(initialSessionEvalMap.values());
+  const initialEvaluatedStudentIds = initialSessionEvaluations.map((e) => e.studentId);
 
   const baseResolvedMaterials = resolveMaterialsForSchedule(rawMaterials, {
     scheduleTierLevel: activeSchedule.tierLevel,
@@ -885,7 +878,9 @@ export async function loadTeacherCockpitData(params: {
   return {
     activeSchedule,
     session,
+    isStandby,
     isSessionActive,
+    cutoffMinutes: session?.cutoffMinutes ?? 15,
     initialQrPayload,
     studentItems,
     resolvedMaterials,
@@ -897,10 +892,12 @@ export async function loadTeacherCockpitData(params: {
       studentId: p.studentId,
       score: p.score,
       isCompleted: p.isCompleted,
+      status: p.status,
       teacherFeedback: p.teacherFeedback,
       evaluatedAt: p.evaluatedAt.toISOString(),
     })),
     initialEvaluatedStudentIds,
+    initialSessionEvaluations,
     canCompleteDaerah,
     canCompleteDesa,
     availableSchedulesProp,
@@ -921,10 +918,57 @@ export async function loadTeacherCockpitData(params: {
   };
 }
 
+export interface StudentSessionDetailItem {
+  id: string;
+  title: string;
+  scheduleType: string;
+  tierLevel: 'KELOMPOK' | 'DESA' | 'DAERAH';
+  status: 'SCHEDULED' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
+  dateLabel: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  venuePlaceName?: string | null;
+  venueType?: string | null;
+  organizationName?: string | null;
+  targetClasses: string[];
+  targetGenerations: string[];
+  teachers: Array<{
+    id: string;
+    name: string;
+    isPrimary: boolean;
+    isSubstitute: boolean;
+  }>;
+  materials: Array<{
+    id: string;
+    title: string;
+    checklistCount: number;
+  }>;
+  notes?: string | null;
+  isSessionActive: boolean;
+  isSessionClosed: boolean;
+  cutoffMinutes: number;
+  lateDeadlineTime: string;
+  attendanceStatus: 'HADIR' | 'TERLAMBAT' | 'IZIN' | 'SAKIT' | 'ALPA' | 'NOT_STARTED';
+  checkInTime: string | null;
+  attendanceMethod?: string | null;
+  attendanceNotes?: string | null;
+  absenceConfirmationStatus?: 'PENDING' | 'CONFIRMED' | 'REJECTED' | 'EXPIRED' | null;
+  absenceReasonType?: 'IZIN' | 'SAKIT' | null;
+  absenceRequestStatus?: string | null;
+  absenceRequestType?: 'IZIN' | 'SAKIT' | null;
+  absenceRequestUrl?: string | null;
+}
+
 export async function loadStudentScannerData(params: {
   userProfile: PresensiUserProfile;
   requestedScheduleId?: string;
-}) {
+}): Promise<{
+  activeSchedule: StudentSessionDetailItem | null;
+  todaySchedules: StudentSessionDetailItem[];
+  isAlreadyPresent: boolean;
+  checkInTime: string | null;
+}> {
   const { userProfile, requestedScheduleId } = params;
 
   const userOrgIds = [
@@ -932,50 +976,209 @@ export async function loadStudentScannerData(params: {
     userProfile.organization?.parentId,
   ].filter(Boolean) as string[];
 
-  const sessionInclude = {
+  if (userOrgIds.length === 0) {
+    return {
+      activeSchedule: null,
+      todaySchedules: [],
+      isAlreadyPresent: false,
+      checkInTime: null,
+    };
+  }
+
+  const studentScheduleInclude = {
+    organization: { select: { name: true } },
+    class: {
+      select: {
+        id: true,
+        name: true,
+        generationId: true,
+        organizationId: true,
+      },
+    },
+    targetClasses: {
+      include: {
+        class: {
+          select: {
+            id: true,
+            name: true,
+            generationId: true,
+            organizationId: true,
+          },
+        },
+      },
+    },
+    targetGenerations: {
+      include: {
+        generation: {
+          select: { id: true, name: true },
+        },
+      },
+    },
+    teachers: {
+      include: {
+        teacher: {
+          select: { id: true, fullName: true },
+        },
+      },
+    },
+    scheduleMaterials: {
+      orderBy: { slotIndex: 'asc' as const },
+      include: {
+        material: {
+          select: {
+            id: true,
+            title: true,
+            _count: { select: { checklistItems: true } },
+          },
+        },
+      },
+    },
+    studentAbsenceRequests: {
+      where: { studentId: userProfile.id },
+      take: 1,
+      orderBy: { createdAt: 'desc' as const },
+      select: { status: true, absenceType: true },
+    },
     attendanceSessions: {
       take: 1,
       orderBy: { createdAt: 'desc' as const },
       include: {
         records: {
           where: { studentId: userProfile.id },
+          include: {
+            absenceConfirmation: {
+              select: { status: true, reasonType: true },
+            },
+          },
         },
       },
     },
-  };
+  } as const;
 
-  let activeSchedule: any = null;
+  const mapStudentScheduleDetail = (sched: any): StudentSessionDetailItem => {
+    const startMs = new Date(sched.startTime).getTime();
+    const endMs = new Date(sched.endTime).getTime();
+    const durationMinutes = Math.max(0, Math.round((endMs - startMs) / 60_000));
+    const session = sched.attendanceSessions?.[0];
+    const myRecord = session?.records?.[0];
+    const cutoffMinutes: number = session?.cutoffMinutes ?? 15;
+    const lateDeadlineTime = formatWibTime(new Date(startMs + cutoffMinutes * 60_000));
 
-  if (requestedScheduleId) {
-    const candidateSchedule = await prisma.schedule.findUnique({
-      where: { id: requestedScheduleId },
-      include: {
-        ...sessionInclude,
-        class: true,
-        targetClasses: { include: { class: true } },
-        targetGenerations: true,
-      },
-    });
+    const absenceConf = myRecord?.absenceConfirmation;
+    const absenceReq = sched.studentAbsenceRequests?.[0];
 
-    if (candidateSchedule) {
-      const isOrgEligible = userOrgIds.includes(candidateSchedule.organizationId);
-      const matchesClass =
-        candidateSchedule.class?.generationId === userProfile.generationId ||
-        candidateSchedule.targetClasses?.some(
-          (tc: any) => tc.class?.generationId === userProfile.generationId
-        ) ||
-        candidateSchedule.targetGenerations?.some(
-          (tg: any) => tg.generationId === userProfile.generationId
+    let attendanceStatus: StudentSessionDetailItem['attendanceStatus'] = 'NOT_STARTED';
+    if (myRecord?.status) {
+      attendanceStatus = myRecord.status as StudentSessionDetailItem['attendanceStatus'];
+    } else if (absenceReq?.status === 'APPROVED') {
+      attendanceStatus = absenceReq.absenceType as 'IZIN' | 'SAKIT';
+    }
+
+    const checkInTime = myRecord?.checkInTime ? formatWibTime(myRecord.checkInTime) : null;
+
+    const sortedTeachers = [...(sched.teachers || [])]
+      .sort((a: any, b: any) => {
+        const rank = (t: any) => (t.isPrimary ? 0 : t.isSubstitute ? 1 : 2);
+        return rank(a) - rank(b);
+      })
+      .map((t: any) => ({
+        id: t.teacher?.id || t.teacherId,
+        name: t.teacher?.fullName || 'Pengajar',
+        isPrimary: Boolean(t.isPrimary),
+        isSubstitute: Boolean(t.isSubstitute),
+      }));
+
+    const targetClassSet = new Set<string>();
+    if (sched.class?.name) targetClassSet.add(sched.class.name);
+    for (const tc of sched.targetClasses || []) {
+      if (tc.class?.name) targetClassSet.add(tc.class.name);
+    }
+
+    const targetGenerations = Array.from(
+      new Set<string>(
+        (sched.targetGenerations || [])
+          .map((tg: any) => tg.generation?.name)
+          .filter(Boolean)
+      )
+    );
+
+    const materials = (sched.scheduleMaterials || [])
+      .filter((sm: any) => Boolean(sm.material))
+      .map((sm: any) => ({
+        id: sm.material.id,
+        title: sm.material.title,
+        checklistCount: sm.material._count?.checklistItems ?? 0,
+      }));
+
+    const isScheduleCompleted = sched.status === 'COMPLETED' || sched.status === 'CANCELLED';
+    const isSessionActive = Boolean(session?.isActive && !isScheduleCompleted);
+    const isSessionClosed = Boolean(
+      isScheduleCompleted || (session && !session.isActive && session.closedAt)
+    );
+
+    let absenceRequestUrl: string | null = null;
+    const canRequestAbsence =
+      !isScheduleCompleted &&
+      attendanceStatus !== 'HADIR' &&
+      attendanceStatus !== 'TERLAMBAT';
+
+    if (canRequestAbsence) {
+      try {
+        const token = generateStudentAbsenceRequestToken(
+          sched.id,
+          userProfile.id,
+          userProfile.id,
+          'STUDENT',
+          72
         );
-
-      if (isOrgEligible || matchesClass) {
-        activeSchedule = candidateSchedule;
+        absenceRequestUrl = `/izin/ajukan/${token}`;
+      } catch (err) {
+        console.error('Gagal membuat token izin santri:', err);
       }
     }
-  }
 
-  if (!activeSchedule) {
-    const studentClasses = await prisma.class.findMany({
+    return {
+      id: sched.id,
+      title: sched.title,
+      scheduleType: sched.scheduleType,
+      tierLevel: sched.tierLevel,
+      status: sched.status,
+      dateLabel: formatWibDate(sched.startTime),
+      startTime: formatWibTime(sched.startTime),
+      endTime: formatWibTime(sched.endTime),
+      durationMinutes,
+      venuePlaceName: sched.venuePlaceName,
+      venueType: sched.venueType,
+      organizationName: sched.organization?.name || null,
+      targetClasses: Array.from(targetClassSet),
+      targetGenerations,
+      teachers: sortedTeachers,
+      materials,
+      notes: sched.notes || null,
+      isSessionActive,
+      isSessionClosed,
+      cutoffMinutes,
+      lateDeadlineTime,
+      attendanceStatus,
+      checkInTime,
+      attendanceMethod: myRecord?.method || null,
+      attendanceNotes: myRecord?.notes || null,
+      absenceConfirmationStatus: absenceConf?.status || null,
+      absenceReasonType: (absenceConf?.reasonType as 'IZIN' | 'SAKIT' | null) || null,
+      absenceRequestStatus: absenceReq?.status || null,
+      absenceRequestType: (absenceReq?.absenceType as 'IZIN' | 'SAKIT' | null) || null,
+      absenceRequestUrl,
+    };
+  };
+
+  const [candidateScheduleRaw, studentClasses] = await Promise.all([
+    requestedScheduleId
+      ? prisma.schedule.findUnique({
+          where: { id: requestedScheduleId },
+          include: studentScheduleInclude,
+        })
+      : Promise.resolve(null),
+    prisma.class.findMany({
       where: {
         generationId: userProfile.generationId || undefined,
         OR: [
@@ -984,96 +1187,129 @@ export async function loadStudentScannerData(params: {
         ],
       },
       select: { id: true },
-    });
-    const studentClassIds = studentClasses.map((c) => c.id);
-    const { startOfToday, endOfToday } = getWibTodayRange();
+    }),
+  ]);
 
-    const studentScheduleBaseWhere = {
-      organizationId: { in: userOrgIds },
-      OR: [{ approvalStatus: ApprovalStatus.APPROVED }, { approvalStatus: null }],
-      AND: [
-        {
-          OR: [
-            ...(studentClassIds.length > 0
-              ? [
-                  { classId: { in: studentClassIds } },
-                  { targetClasses: { some: { classId: { in: studentClassIds } } } },
-                ]
-              : []),
-            ...(userProfile.generationId
-              ? [
-                  { targetGenerations: { some: { generationId: userProfile.generationId } } },
-                  { class: { generationId: userProfile.generationId } },
-                ]
-              : []),
-            {
-              classId: null,
-              targetClasses: { none: {} },
-              targetGenerations: { none: {} },
-            },
-          ],
-        },
-      ],
-    };
+  let requestedScheduleItem: StudentSessionDetailItem | null = null;
+  if (candidateScheduleRaw) {
+    const isOrgEligible = userOrgIds.includes(candidateScheduleRaw.organizationId);
+    const isApproved =
+      !candidateScheduleRaw.approvalStatus ||
+      candidateScheduleRaw.approvalStatus === ApprovalStatus.APPROVED;
+    const isNotCancelled = candidateScheduleRaw.status !== 'CANCELLED';
 
-    activeSchedule = await prisma.schedule.findFirst({
-      where: {
-        ...studentScheduleBaseWhere,
-        status: 'ACTIVE',
-        startTime: { gte: startOfToday, lte: endOfToday },
-      },
-      orderBy: { startTime: 'asc' },
-      include: sessionInclude,
-    });
+    const hasTargetRestrictions =
+      Boolean(candidateScheduleRaw.classId) ||
+      (candidateScheduleRaw.targetClasses && candidateScheduleRaw.targetClasses.length > 0) ||
+      (candidateScheduleRaw.targetGenerations && candidateScheduleRaw.targetGenerations.length > 0);
 
-    if (!activeSchedule) {
-      activeSchedule = await prisma.schedule.findFirst({
-        where: {
-          ...studentScheduleBaseWhere,
-          status: 'SCHEDULED',
-          startTime: { gte: startOfToday, lte: endOfToday },
-        },
-        orderBy: { startTime: 'asc' },
-        include: sessionInclude,
-      });
+    const matchesClassOrGen =
+      !hasTargetRestrictions ||
+      (candidateScheduleRaw.class &&
+        candidateScheduleRaw.class.generationId === userProfile.generationId &&
+        userOrgIds.includes(candidateScheduleRaw.class.organizationId)) ||
+      candidateScheduleRaw.targetClasses?.some(
+        (tc: any) =>
+          tc.class?.generationId === userProfile.generationId &&
+          userOrgIds.includes(tc.class?.organizationId)
+      ) ||
+      candidateScheduleRaw.targetGenerations?.some(
+        (tg: any) => tg.generationId === userProfile.generationId
+      );
+
+    if (isOrgEligible && matchesClassOrGen && isApproved && isNotCancelled) {
+      requestedScheduleItem = mapStudentScheduleDetail(candidateScheduleRaw);
     }
+  }
+
+  const studentClassIds = studentClasses.map((c) => c.id);
+  const { startOfToday, endOfToday } = getWibTodayRange();
+
+  const studentScheduleBaseWhere = {
+    organizationId: { in: userOrgIds },
+    OR: [{ approvalStatus: ApprovalStatus.APPROVED }, { approvalStatus: null }],
+    AND: [
+      {
+        OR: [
+          ...(studentClassIds.length > 0
+            ? [
+                { classId: { in: studentClassIds } },
+                { targetClasses: { some: { classId: { in: studentClassIds } } } },
+              ]
+            : []),
+          ...(userProfile.generationId
+            ? [
+                { targetGenerations: { some: { generationId: userProfile.generationId } } },
+                { class: { generationId: userProfile.generationId } },
+              ]
+            : []),
+          {
+            classId: null,
+            targetClasses: { none: {} },
+            targetGenerations: { none: {} },
+          },
+        ],
+      },
+    ],
+  };
+
+  const todaySchedulesRaw = await prisma.schedule.findMany({
+    where: {
+      ...studentScheduleBaseWhere,
+      status: { in: ['ACTIVE', 'SCHEDULED', 'COMPLETED'] },
+      startTime: { gte: startOfToday, lte: endOfToday },
+    },
+    orderBy: { startTime: 'asc' },
+    include: studentScheduleInclude,
+  });
+
+  const todaySchedules = todaySchedulesRaw.map(mapStudentScheduleDetail);
+
+  let activeSchedule: StudentSessionDetailItem | null = requestedScheduleItem;
+
+  if (!activeSchedule) {
+    activeSchedule =
+      todaySchedules.find(
+        (s) =>
+          s.status === 'ACTIVE' &&
+          s.attendanceStatus !== 'HADIR' &&
+          s.attendanceStatus !== 'TERLAMBAT' &&
+          s.attendanceStatus !== 'IZIN' &&
+          s.attendanceStatus !== 'SAKIT'
+      ) ||
+      todaySchedules.find((s) => s.status === 'ACTIVE') ||
+      todaySchedules.find((s) => s.status === 'SCHEDULED') ||
+      null;
 
     if (!activeSchedule) {
-      activeSchedule = await prisma.schedule.findFirst({
+      const fallbackActiveRaw = await prisma.schedule.findFirst({
         where: {
           ...studentScheduleBaseWhere,
           status: 'ACTIVE',
         },
         orderBy: { startTime: 'desc' },
-        include: sessionInclude,
+        include: studentScheduleInclude,
       });
+
+      if (fallbackActiveRaw) {
+        activeSchedule = mapStudentScheduleDetail(fallbackActiveRaw);
+      } else {
+        activeSchedule = todaySchedules[0] || null;
+      }
     }
   }
 
-  let isAlreadyPresent = false;
-  let checkInTimeStr: string | null = null;
-
-  if (activeSchedule) {
-    const session = activeSchedule.attendanceSessions?.[0];
-    const myRecord = session?.records?.[0];
-    if (myRecord && (myRecord.status === 'HADIR' || myRecord.status === 'TERLAMBAT')) {
-      isAlreadyPresent = true;
-      checkInTimeStr = myRecord.checkInTime ? formatWibTime(myRecord.checkInTime) : null;
-    }
-  }
+  const isAlreadyPresent = Boolean(
+    activeSchedule &&
+      (activeSchedule.attendanceStatus === 'HADIR' ||
+        activeSchedule.attendanceStatus === 'TERLAMBAT')
+  );
 
   return {
-    activeSchedule: activeSchedule
-      ? {
-          id: activeSchedule.id,
-          title: activeSchedule.title,
-          venuePlaceName: activeSchedule.venuePlaceName,
-          startTime: formatWibTime(activeSchedule.startTime),
-          endTime: formatWibTime(activeSchedule.endTime),
-        }
-      : null,
+    activeSchedule,
+    todaySchedules,
     isAlreadyPresent,
-    checkInTime: checkInTimeStr,
+    checkInTime: activeSchedule?.checkInTime ?? null,
   };
 }
 
@@ -1170,7 +1406,7 @@ export async function loadParentMonitorData(userProfile: PresensiUserProfile) {
         ],
       };
 
-      const todaySchedule = await prisma.schedule.findFirst({
+      const todaySchedulesRaw = await prisma.schedule.findMany({
         where: scheduleWhere,
         orderBy: { startTime: 'asc' },
         include: {
@@ -1196,43 +1432,55 @@ export async function loadParentMonitorData(userProfile: PresensiUserProfile) {
         },
       });
 
-      let todayAttendanceStatus:
-        | 'HADIR'
-        | 'TERLAMBAT'
-        | 'IZIN'
-        | 'SAKIT'
-        | 'ALPA'
-        | 'NOT_STARTED' = 'NOT_STARTED';
-      let todayCheckInTime: string | null = null;
-      let todayNotes: string | null = null;
-      let childScheduleInfo: ChildScheduleInfo | null = null;
-
-      if (todaySchedule) {
+      const todaySchedules: ChildDailySessionItem[] = todaySchedulesRaw.map((sched) => {
         const primaryTeacher =
-          todaySchedule.teachers.find((t) => t.isPrimary) || todaySchedule.teachers[0];
-
-        childScheduleInfo = {
-          scheduleId: todaySchedule.id,
-          scheduleTitle: todaySchedule.title,
-          startTime: formatWibTime(todaySchedule.startTime),
-          endTime: formatWibTime(todaySchedule.endTime),
-          venueName: todaySchedule.venuePlaceName,
-          teacherName: primaryTeacher?.teacher?.fullName,
-          isSubstitute: primaryTeacher?.isSubstitute,
-          status: todaySchedule.status as 'ACTIVE' | 'SCHEDULED' | 'COMPLETED',
-          materialTitles: todaySchedule.scheduleMaterials.map((sm) => sm.material.title),
-        };
-
-        const session = todaySchedule.attendanceSessions?.[0];
+          sched.teachers.find((t) => t.isPrimary) || sched.teachers[0];
+        const session = sched.attendanceSessions?.[0];
         const record = session?.records?.[0];
+
+        let statusVal: ChildDailySessionItem['attendanceStatus'] = 'NOT_STARTED';
         if (record) {
-          todayAttendanceStatus = record.status as any;
-          todayNotes = record.notes;
-          todayCheckInTime = record.checkInTime ? formatWibTime(record.checkInTime) : null;
-        } else if (todaySchedule.status === 'ACTIVE') {
-          todayAttendanceStatus = 'ALPA';
+          statusVal = record.status as ChildDailySessionItem['attendanceStatus'];
+        } else if (sched.status === 'ACTIVE') {
+          statusVal = 'ALPA';
         }
-      }
+
+        return {
+          schedule: {
+            scheduleId: sched.id,
+            scheduleTitle: sched.title,
+            startTime: formatWibTime(sched.startTime),
+            endTime: formatWibTime(sched.endTime),
+            venueName: sched.venuePlaceName,
+            teacherName: primaryTeacher?.teacher?.fullName,
+            isSubstitute: primaryTeacher?.isSubstitute,
+            status: sched.status as 'ACTIVE' | 'SCHEDULED' | 'COMPLETED',
+            materialTitles: sched.scheduleMaterials.map((sm) => sm.material.title),
+            cutoffMinutes: session?.cutoffMinutes ?? 15,
+          },
+          attendanceStatus: statusVal,
+          checkInTime: record?.checkInTime ? formatWibTime(record.checkInTime) : null,
+          notes: record?.notes ?? null,
+        };
+      });
+
+      // Prioritaskan sesi ACTIVE / belum hadir di todaySchedule agar ringkas & backward-compatible
+      const primaryItem =
+        todaySchedules.find(
+          (item) =>
+            item.schedule.status === 'ACTIVE' &&
+            item.attendanceStatus !== 'HADIR' &&
+            item.attendanceStatus !== 'TERLAMBAT'
+        ) ||
+        todaySchedules.find((item) => item.schedule.status === 'ACTIVE') ||
+        todaySchedules.find((item) => item.schedule.status === 'SCHEDULED') ||
+        todaySchedules[0] ||
+        null;
+
+      const todayAttendanceStatus = primaryItem ? primaryItem.attendanceStatus : 'NOT_STARTED';
+      const todayCheckInTime = primaryItem?.checkInTime ?? null;
+      const todayNotes = primaryItem?.notes ?? null;
+      const childScheduleInfo: ChildScheduleInfo | null = primaryItem ? primaryItem.schedule : null;
 
       const pastRecords = pastRecordsByStudent.get(student.id) || [];
       const totalSessions = pastRecords.length;
@@ -1255,6 +1503,7 @@ export async function loadParentMonitorData(userProfile: PresensiUserProfile) {
         todayAttendanceStatus,
         todayCheckInTime,
         todayNotes,
+        todaySchedules,
         monthlyStats: {
           totalSessions,
           hadirCount,
@@ -1270,21 +1519,177 @@ export async function loadParentMonitorData(userProfile: PresensiUserProfile) {
   return { childrenData, absenceHistory };
 }
 
+export interface PjTerritorySessionItem {
+  scheduleId: string;
+  sessionId: string | null;
+  title: string;
+  status: 'ACTIVE' | 'SCHEDULED' | 'COMPLETED';
+  isSessionActive: boolean;
+  startTime: string;
+  endTime: string;
+  dateLabel: string;
+  venueName: string;
+  organizationId: string;
+  organizationName: string;
+  organizationType: string;
+  teacherNames: string[];
+  hadirCount: number;
+  terlambatCount: number;
+  izinCount: number;
+  sakitCount: number;
+  alpaCount: number;
+  totalRecorded: number;
+  pendingLeaveCount: number;
+  cutoffMinutes: number;
+}
+
+export interface PjTerritoryOrgOption {
+  id: string;
+  name: string;
+  type: string;
+}
+
 export async function loadPjTerritorySessions(
   roleCodes: UserRole[],
   organizationId: string | null | undefined
-) {
+): Promise<{
+  sessions: PjTerritorySessionItem[];
+  organizations: PjTerritoryOrgOption[];
+  pendingLeaveTotal: number;
+  summary: {
+    activeCount: number;
+    scheduledCount: number;
+    completedCount: number;
+    attendanceRate: number;
+  };
+}> {
   const scopedOrgIds = await getScopedOrganizationIds(roleCodes, organizationId ?? null);
-  return prisma.attendanceSession.findMany({
-    where: {
-      isActive: true,
-      ...(scopedOrgIds ? { schedule: { organizationId: { in: scopedOrgIds } } } : {}),
-    },
-    include: {
-      schedule: true,
-      records: true,
-    },
-    take: 10,
-    orderBy: { createdAt: 'desc' },
+  const { startOfToday, endOfToday } = getWibTodayRange();
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  const startOfPast7Days = new Date(startOfToday.getTime() - sevenDaysMs);
+  const endOfNext7Days = new Date(endOfToday.getTime() + sevenDaysMs);
+
+  const orgFilter = scopedOrgIds ? { organizationId: { in: scopedOrgIds } } : {};
+
+  const [rawSchedules, organizations] = await Promise.all([
+    prisma.schedule.findMany({
+      where: {
+        ...orgFilter,
+        OR: [{ approvalStatus: ApprovalStatus.APPROVED }, { approvalStatus: null }],
+        AND: [
+          {
+            OR: [
+              { status: 'ACTIVE' },
+              {
+                status: 'SCHEDULED',
+                startTime: { gte: startOfToday, lte: endOfNext7Days },
+              },
+              {
+                status: 'COMPLETED',
+                startTime: { gte: startOfPast7Days, lte: endOfNext7Days },
+              },
+            ],
+          },
+        ],
+      },
+      include: {
+        organization: { select: { id: true, name: true, type: true } },
+        teachers: {
+          include: { teacher: { select: { fullName: true } } },
+          orderBy: { isPrimary: 'desc' },
+        },
+        attendanceSessions: {
+          take: 1,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            records: {
+              select: {
+                status: true,
+                absenceConfirmation: { select: { status: true } },
+              },
+            },
+          },
+        },
+      },
+      orderBy: [{ startTime: 'asc' }],
+    }),
+    prisma.organization.findMany({
+      where: scopedOrgIds ? { id: { in: scopedOrgIds } } : {},
+      select: { id: true, name: true, type: true },
+      orderBy: [{ type: 'asc' }, { name: 'asc' }],
+    }),
+  ]);
+
+  const statusPriority = (status: string) =>
+    status === 'ACTIVE' ? 0 : status === 'SCHEDULED' ? 1 : 2;
+
+  const schedules = [...rawSchedules].sort((a, b) => {
+    const rankDiff = statusPriority(a.status) - statusPriority(b.status);
+    if (rankDiff !== 0) return rankDiff;
+    if (a.status === 'COMPLETED') {
+      return b.startTime.getTime() - a.startTime.getTime();
+    }
+    return a.startTime.getTime() - b.startTime.getTime();
   });
+
+  let pendingLeaveTotal = 0;
+  let totalHadirOrLate = 0;
+  let totalAllRecords = 0;
+
+  const sessions: PjTerritorySessionItem[] = schedules.map((s) => {
+    const sess = s.attendanceSessions?.[0] || null;
+    const records = sess?.records || [];
+    const hadirCount = records.filter((r) => r.status === 'HADIR').length;
+    const terlambatCount = records.filter((r) => r.status === 'TERLAMBAT').length;
+    const izinCount = records.filter((r) => r.status === 'IZIN').length;
+    const sakitCount = records.filter((r) => r.status === 'SAKIT').length;
+    const alpaCount = records.filter((r) => r.status === 'ALPA').length;
+    const pendingLeaveCount = records.filter(
+      (r) => r.absenceConfirmation?.status === 'PENDING'
+    ).length;
+
+    pendingLeaveTotal += pendingLeaveCount;
+    totalHadirOrLate += hadirCount + terlambatCount;
+    totalAllRecords += records.length;
+
+    return {
+      scheduleId: s.id,
+      sessionId: sess?.id ?? null,
+      title: s.title,
+      status: (s.status === 'ACTIVE' || s.status === 'COMPLETED' ? s.status : 'SCHEDULED') as
+        | 'ACTIVE'
+        | 'SCHEDULED'
+        | 'COMPLETED',
+      isSessionActive: Boolean(sess?.isActive),
+      startTime: formatWibTime(s.startTime),
+      endTime: formatWibTime(s.endTime),
+      dateLabel: formatWibDate(s.startTime),
+      venueName: s.venuePlaceName || 'Lokasi Pengajian',
+      organizationId: s.organization.id,
+      organizationName: s.organization.name,
+      organizationType: s.organization.type,
+      teacherNames: s.teachers.map((t) => t.teacher.fullName),
+      hadirCount,
+      terlambatCount,
+      izinCount,
+      sakitCount,
+      alpaCount,
+      totalRecorded: records.length,
+      pendingLeaveCount,
+      cutoffMinutes: sess?.cutoffMinutes ?? 15,
+    };
+  });
+
+  return {
+    sessions,
+    organizations,
+    pendingLeaveTotal,
+    summary: {
+      activeCount: sessions.filter((s) => s.status === 'ACTIVE').length,
+      scheduledCount: sessions.filter((s) => s.status === 'SCHEDULED').length,
+      completedCount: sessions.filter((s) => s.status === 'COMPLETED').length,
+      attendanceRate:
+        totalAllRecords > 0 ? Math.round((totalHadirOrLate / totalAllRecords) * 100) : 0,
+    },
+  };
 }
