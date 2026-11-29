@@ -5,10 +5,13 @@ import { requestPrivateRemedial } from '@/app/(protected)/private-remedial/actio
 import { Users, Clock, MapPin, Sparkles, Check, AlertCircle } from 'lucide-react';
 import { useToast } from '@/components/ui/Toast';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { getBaseDisplayName, getDisplayName } from '@/lib/student-name';
 
 interface Student {
   id: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string | null;
   generation?: {
     name: string;
   } | null;
@@ -17,6 +20,7 @@ interface Student {
 interface Teacher {
   id: string;
   fullName: string;
+  nickname?: string | null;
 }
 
 export default function PrivateRemedialForm({
@@ -158,7 +162,7 @@ export default function PrivateRemedialForm({
                 onChange={(val) => setTeacherId(val as string)}
                 options={availableTeachers.map((t) => ({
                   value: t.id,
-                  label: t.fullName,
+                  label: getBaseDisplayName(t),
                 }))}
                 size="sm"
               />
@@ -240,7 +244,7 @@ export default function PrivateRemedialForm({
                     }`}
                   >
                     <div>
-                      <div>{s.fullName}</div>
+                      <div>{getDisplayName(s)}</div>
                       <div className="text-xs text-slate-500 font-normal">
                         {s.generation?.name || 'Caberawit'}
                       </div>

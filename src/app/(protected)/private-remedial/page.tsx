@@ -7,6 +7,10 @@ import { requireProtectedAuth } from '@/lib/auth';
 import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import { formatWibDate, formatWibTime } from '@/lib/utils';
 import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
+import {
   Users,
   Clock,
   MapPin,
@@ -85,6 +89,7 @@ export default async function PrivateRemedialPage() {
           select: {
             id: true,
             fullName: true,
+            nickname: true,
             generation: {
               select: { name: true },
             },
@@ -104,6 +109,7 @@ export default async function PrivateRemedialPage() {
           select: {
             id: true,
             fullName: true,
+            nickname: true,
           },
           orderBy: { fullName: 'asc' },
         })
@@ -117,7 +123,7 @@ export default async function PrivateRemedialPage() {
           },
           include: {
             teachers: {
-              include: { teacher: { select: { id: true, fullName: true } } },
+              include: { teacher: { select: { id: true, fullName: true, nickname: true } } },
             },
           },
           orderBy: { createdAt: 'desc' },
@@ -131,13 +137,19 @@ export default async function PrivateRemedialPage() {
       },
       include: {
         teachers: {
-          include: { teacher: { select: { id: true, fullName: true } } },
+          include: { teacher: { select: { id: true, fullName: true, nickname: true } } },
         },
       },
       orderBy: { startTime: 'desc' },
       take: 10,
     }),
   ]);
+
+  const studentDisplayMap = buildDisambiguatedDisplayNameMap(students);
+  const formattedStudents = students.map((s) => ({
+    ...s,
+    displayName: studentDisplayMap.get(s.id) || getBaseDisplayName(s),
+  }));
 
   return (
     <PageContainer variant="standard" className="space-y-4 sm:space-y-5 animate-fade-in">
@@ -205,7 +217,10 @@ export default async function PrivateRemedialPage() {
                       </div>
                     </div>
                     <div className="text-xs text-slate-500 mt-1">
-                      Diajukan oleh: <span className="font-semibold text-slate-700">{teacher?.fullName || 'Pengajar'}</span>
+                      Diajukan oleh:{' '}
+                      <span className="font-semibold text-slate-700">
+                        {teacher ? getBaseDisplayName(teacher) : 'Pengajar'}
+                      </span>
                     </div>
                   </div>
 
@@ -257,7 +272,7 @@ export default async function PrivateRemedialPage() {
       {/* Form Pembuatan Jadwal Private — khusus Pengajar / Wali Kelas / PJ / Admin */}
       {canPropose && (
         <PrivateRemedialForm
-          availableStudents={students}
+          availableStudents={formattedStudents}
           availableTeachers={teachers}
           currentUserId={effectiveUserId}
         />
@@ -285,7 +300,7 @@ export default async function PrivateRemedialPage() {
                     {formatWibDate(sch.startTime)} • {sch.venuePlaceName}
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5">
-                    Ustadz: {teacher?.fullName || 'Belum ditentukan'} • Kuota: Maks 5 Santri
+                    Ustadz: {teacher ? getBaseDisplayName(teacher) : 'Belum ditentukan'} • Kuota: Maks 5 Santri
                   </div>
                 </div>
 

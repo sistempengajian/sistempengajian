@@ -3,6 +3,7 @@
 import React from 'react';
 import { Crown, Medal, Award, Flame, Star, Sparkles, User as UserIcon } from 'lucide-react';
 import { GamificationPodium, LeaderboardEntry } from '@/app/(protected)/gamifikasi/types';
+import { getDisplayName } from '@/lib/student-name';
 
 interface LeaderboardPodiumProps {
   podium: GamificationPodium;
@@ -75,7 +76,8 @@ function PodiumStep({ entry, rank }: PodiumStepProps) {
   }[rank];
 
   const IconComponent = config.icon;
-  const initials = entry.fullName
+  const entryName = getDisplayName(entry);
+  const initials = entryName
     .split(' ')
     .slice(0, 2)
     .map((n) => n[0])
@@ -102,7 +104,7 @@ function PodiumStep({ entry, rank }: PodiumStepProps) {
             {entry.avatarUrl ? (
               <img
                 src={entry.avatarUrl}
-                alt={entry.fullName}
+                alt={entryName}
                 className="w-full h-full object-cover"
               />
             ) : (
@@ -123,8 +125,8 @@ function PodiumStep({ entry, rank }: PodiumStepProps) {
 
       {/* Student Details */}
       <div className="text-center px-0.5 sm:px-2 mb-1.5 sm:mb-2 w-full max-w-[95px] xs:max-w-[120px] sm:max-w-[160px]">
-        <h4 className="font-bold text-xs xs:text-xs sm:text-sm text-slate-900 truncate" title={entry.fullName}>
-          {entry.fullName}
+        <h4 className="font-bold text-xs xs:text-xs sm:text-sm text-slate-900 truncate" title={entryName}>
+          {entryName}
         </h4>
         <p className="text-xs text-slate-500 truncate">
           {entry.className || entry.generationName || 'Santri'}

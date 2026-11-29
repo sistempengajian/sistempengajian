@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { type RoleTabItem, type RoleTabId } from '@/components/navigation/RoleNavTabs';
+import { getBaseDisplayName } from '@/lib/student-name';
 import { useSyncedPageRole } from '@/components/navigation/ActiveRoleContext';
 import PageContainer from '@/components/ui/PageContainer';
 import StudentTaskView from '@/components/tugas/StudentTaskView';
@@ -104,7 +105,7 @@ export default function TugasClientWrapper({
           {activeRole === 'student' && (
             <StudentTaskView
               assignments={data.assignments}
-              studentName={data.userProfile.fullName}
+              studentName={getBaseDisplayName(data.userProfile)}
             />
           )}
 

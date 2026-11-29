@@ -31,6 +31,7 @@ import ExportPdfModal from './ExportPdfModal';
 import ShareWhatsAppButton from './ShareWhatsAppButton';
 import PageContainer from '@/components/ui/PageContainer';
 import { useToast } from '@/components/ui/Toast';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 
 interface LaporanClientWrapperProps {
   initialReport: ChildDevelopmentReport;
@@ -151,7 +152,10 @@ export default function LaporanClientWrapper({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg sm:text-xl font-black text-slate-900 truncate">
-                  {student.fullName}
+                  <FormalNameWithNickname
+                    fullName={student.fullName}
+                    nickname={student.nickname}
+                  />
                 </h2>
                 {userRoleCategory === 'SANTRI' ? (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300/80">
@@ -181,7 +185,10 @@ export default function LaporanClientWrapper({
                     <span>
                       Wali Kelas:{' '}
                       <strong className="text-slate-700 font-semibold">
-                        {student.homeroomTeacher.fullName}
+                        <FormalNameWithNickname
+                          fullName={student.homeroomTeacher.fullName}
+                          nickname={student.homeroomTeacher.nickname}
+                        />
                       </strong>
                     </span>
                   </>

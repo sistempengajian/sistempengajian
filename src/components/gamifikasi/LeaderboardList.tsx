@@ -3,6 +3,7 @@
 import React from 'react';
 import { Flame, Star, Award, CheckCircle2, User, Sparkles } from 'lucide-react';
 import { LeaderboardEntry } from '@/app/(protected)/gamifikasi/types';
+import { getDisplayName } from '@/lib/student-name';
 
 interface LeaderboardListProps {
   rankings: LeaderboardEntry[];
@@ -42,7 +43,8 @@ export default function LeaderboardList({
 
       <div className="space-y-2">
         {rankings.map((entry) => {
-          const initials = entry.fullName
+          const entryName = getDisplayName(entry);
+          const initials = entryName
             .split(' ')
             .slice(0, 2)
             .map((n) => n[0])
@@ -79,7 +81,7 @@ export default function LeaderboardList({
                     {entry.avatarUrl ? (
                       <img
                         src={entry.avatarUrl}
-                        alt={entry.fullName}
+                        alt={entryName}
                         className="w-full h-full object-cover"
                       />
                     ) : (
@@ -100,9 +102,9 @@ export default function LeaderboardList({
                       className={`font-bold text-xs sm:text-sm truncate ${
                         isCurrentUser ? 'text-emerald-950' : 'text-slate-900'
                       }`}
-                      title={entry.fullName}
+                      title={entryName}
                     >
-                      {entry.fullName}
+                      {entryName}
                     </span>
                     {isCurrentUser && (
                       <span className="px-1.5 py-0.2 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-bold">

@@ -43,6 +43,7 @@ import OverdueActionGuard from '../shared/OverdueActionGuard';
 import { parseHabitData, getHabitProgress, parseMediaUrls, DEFAULT_HABIT_ITEMS } from '@/lib/habitParser';
 import { compressImageToWebP } from '@/lib/imageCompressor';
 import { parseAssignmentConfig, parseQuizSubmission, AssignmentConfig, QuizQuestion } from '@/lib/assignmentConfig';
+import { getDisplayName } from '@/lib/student-name';
 
 // ─── Types ───
 interface StudentDetailData {
@@ -50,6 +51,8 @@ interface StudentDetailData {
   userProfile: {
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
     totalPoints: number;
   };
   assignment: {
@@ -438,7 +441,7 @@ export default function StudentTaskDetail({ data }: { data: StudentDetailData })
   const handleShareWhatsApp = () => {
     const url = getMagicLinkUrl();
     if (!url) return;
-    const msg = `Assalamu'alaikum Ayah/Bunda, ananda ${userProfile.fullName} baru saja menyelesaikan tugas: *${task.title}*.\n\nMohon berkenan membuka tautan di bawah untuk paraf digital:\n${url}\n\nJazakumullahu khairan.`;
+    const msg = `Assalamu'alaikum Ayah/Bunda, ananda ${getDisplayName(userProfile)} baru saja menyelesaikan tugas: *${task.title}*.\n\nMohon berkenan membuka tautan di bawah untuk paraf digital:\n${url}\n\nJazakumullahu khairan.`;
     window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, '_blank');
   };
 

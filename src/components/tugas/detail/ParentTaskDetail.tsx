@@ -36,6 +36,7 @@ import { verifySubmissionByParent } from '@/app/(protected)/tugas/actions';
 import { triggerMicroCsatPrompt } from '@/lib/telemetry-client';
 import { parseHabitData, getHabitProgress, parseMediaUrls } from '@/lib/habitParser';
 import type { OverdueAction, AssignmentConfig } from '@/lib/assignmentConfig';
+import { getDisplayName } from '@/lib/student-name';
 
 interface ParentTaskDetailData {
   role: 'ORANG_TUA';
@@ -46,11 +47,15 @@ interface ParentTaskDetailData {
   childInfo: {
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
     generationName: string;
   } | null;
   allChildren?: {
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
     generationName: string;
   }[];
   activeChildId?: string;
@@ -221,7 +226,7 @@ export default function ParentTaskDetail({ data }: ParentTaskDetailProps) {
             </div>
             {childInfo && (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 mb-2">
-                {childInfo.fullName} ({childInfo.generationName})
+                {getDisplayName(childInfo)} ({childInfo.generationName})
               </span>
             )}
             <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 mb-2 leading-tight">

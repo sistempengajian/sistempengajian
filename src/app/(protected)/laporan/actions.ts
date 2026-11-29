@@ -22,6 +22,7 @@ import {
   isAssignmentForStudent,
 } from '@/lib/analytics-ssot';
 import { classifyCurriculumCategory } from '@/lib/curriculumClassification';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 const studentIdSchema = z.string().uuid('ID santri tidak valid.');
 const reportPeriodSchema = z.string().max(50).default('THIS_MONTH');
@@ -175,6 +176,7 @@ export async function getAccessibleStudents(
     resultStudents.push({
       id: ctx.user.id,
       fullName: ctx.user.fullName,
+      nickname: ctx.user.nickname,
       avatarUrl: ctx.user.avatarUrl,
       generationName: ctx.user.generationName || 'Santri',
       className: clsName,
@@ -185,6 +187,7 @@ export async function getAccessibleStudents(
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         avatarUrl: true,
         organizationId: true,
         generationId: true,
@@ -196,6 +199,7 @@ export async function getAccessibleStudents(
     resultStudents = childrenUsers.map((s) => ({
       id: s.id,
       fullName: s.fullName,
+      nickname: s.nickname,
       avatarUrl: s.avatarUrl,
       generationName: s.generation?.name || 'Santri',
       className:
@@ -215,6 +219,7 @@ export async function getAccessibleStudents(
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           avatarUrl: true,
           organizationId: true,
           generationId: true,
@@ -236,6 +241,7 @@ export async function getAccessibleStudents(
         return {
           id: s.id,
           fullName: s.fullName,
+          nickname: s.nickname,
           avatarUrl: s.avatarUrl,
           generationName: s.generation?.name || 'Santri',
           className: directTeacherClass?.name || batchClassName,
@@ -254,6 +260,7 @@ export async function getAccessibleStudents(
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           avatarUrl: true,
           organizationId: true,
           generationId: true,
@@ -267,6 +274,7 @@ export async function getAccessibleStudents(
       resultStudents = students.map((s) => ({
         id: s.id,
         fullName: s.fullName,
+        nickname: s.nickname,
         avatarUrl: s.avatarUrl,
         generationName: s.generation?.name || 'Santri',
         className:
@@ -345,6 +353,7 @@ export async function getChildDevelopmentReport(
   const studentProfile: StudentProfile = {
     id: student.id,
     fullName: student.fullName,
+    nickname: student.nickname,
     avatarUrl: student.avatarUrl,
     gender: student.gender,
     organizationName: student.organization?.name || 'Lembaga Pengajian',
@@ -355,6 +364,7 @@ export async function getChildDevelopmentReport(
       ? {
         id: studentClass.homeroomTeacher.id,
         fullName: studentClass.homeroomTeacher.fullName,
+        nickname: studentClass.homeroomTeacher.nickname,
         phoneNumber: studentClass.homeroomTeacher.phoneNumber,
       }
       : null,
@@ -966,7 +976,7 @@ export async function getChildDevelopmentReport(
         include: {
           teachers: {
             where: { isPrimary: true },
-            include: { teacher: { select: { fullName: true } } },
+            include: { teacher: { select: { fullName: true, nickname: true } } },
             take: 1,
           },
         },
@@ -1021,8 +1031,9 @@ export async function getChildDevelopmentReport(
           year: 'numeric',
         }),
         sessionTitle,
-        teacherName:
-          ev.schedule?.teachers[0]?.teacher?.fullName || 'Ustadz / Pembina',
+        teacherName: ev.schedule?.teachers[0]?.teacher
+          ? getBaseDisplayName(ev.schedule.teachers[0].teacher)
+          : 'Ustadz / Pembina',
         note: rawNote || 'Santri mengikuti pengajian dengan baik dan tertib.',
         tags,
       });

@@ -11,6 +11,8 @@ export interface LeaderboardFilterOptions {
 export interface LeaderboardEntry {
   studentId: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string | null;
   avatarUrl: string | null;
   generationName?: string;
   className?: string;
@@ -67,6 +69,8 @@ export interface GamificationBadge {
 export interface GamificationUserProfile {
   studentId: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string | null;
   avatarUrl: string | null;
   generationName?: string;
   className?: string;

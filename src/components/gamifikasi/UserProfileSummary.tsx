@@ -11,6 +11,7 @@ import {
   Star,
 } from 'lucide-react';
 import { GamificationUserProfile } from '@/app/(protected)/gamifikasi/types';
+import { getDisplayName } from '@/lib/student-name';
 
 interface UserProfileSummaryProps {
   userProfile?: GamificationUserProfile;
@@ -23,7 +24,9 @@ export default function UserProfileSummary({
 }: UserProfileSummaryProps) {
   if (!userProfile) return null;
 
-  const initials = userProfile.fullName
+  const displayName = getDisplayName(userProfile);
+
+  const initials = displayName
     .split(' ')
     .slice(0, 2)
     .map((n) => n[0])
@@ -46,7 +49,7 @@ export default function UserProfileSummary({
                 {userProfile.avatarUrl ? (
                   <img
                     src={userProfile.avatarUrl}
-                    alt={userProfile.fullName}
+                    alt={displayName}
                     className="w-full h-full object-cover"
                   />
                 ) : (
@@ -66,8 +69,8 @@ export default function UserProfileSummary({
           {/* User Info */}
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 truncate" title={userProfile.fullName}>
-                {userProfile.fullName}
+              <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 truncate" title={displayName}>
+                {displayName}
               </h2>
               <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-semibold border border-emerald-200/70">
                 {userProfile.generationName || 'Santri'}

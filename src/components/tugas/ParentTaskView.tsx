@@ -12,10 +12,13 @@ import {
 import { TaskType, SubmissionStatus } from '@prisma/client';
 import TaskListCard from './list/TaskListCard';
 import { parseAssignmentConfig, AssignmentConfig } from '@/lib/assignmentConfig';
+import { getDisplayName } from '@/lib/student-name';
 
 export interface ChildInfo {
   id: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string | null;
   avatarUrl?: string | null;
   generationName: string;
   totalPoints: number;
@@ -153,7 +156,7 @@ export default function ParentTaskView({
                   : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200/60'
                   }`}
               >
-                <span>{child.fullName}</span>
+                <span>{getDisplayName(child)}</span>
                 <span
                   className={`text-[11px] px-1.5 py-0.2 rounded-md ${isSelected ? 'bg-purple-700 text-purple-100' : 'bg-slate-200/80 text-slate-600'
                     }`}

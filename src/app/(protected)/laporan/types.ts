@@ -1,6 +1,7 @@
 export interface StudentProfile {
   id: string;
   fullName: string;
+  nickname?: string | null;
   avatarUrl: string | null;
   gender: string;
   organizationName: string;
@@ -10,6 +11,7 @@ export interface StudentProfile {
   homeroomTeacher: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     phoneNumber?: string | null;
   } | null;
 }
@@ -205,6 +207,7 @@ export interface ChildDevelopmentReport {
 export interface ChildSelectorItem {
   id: string;
   fullName: string;
+  nickname?: string | null;
   avatarUrl: string | null;
   generationName: string;
   className: string | null;

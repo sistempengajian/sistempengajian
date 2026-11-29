@@ -23,6 +23,7 @@ import { getLeaderboardData } from '@/app/(protected)/gamifikasi/actions';
 import LeaderboardPodium from '@/components/gamifikasi/LeaderboardPodium';
 import LeaderboardList from '@/components/gamifikasi/LeaderboardList';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { getDisplayName } from '@/lib/student-name';
 
 interface LeaderboardClientWrapperProps {
   initialData: LeaderboardDashboardData;
@@ -242,7 +243,7 @@ export default function LeaderboardClientWrapper({
                   Posisi Anda di {data.tierLabel}
                 </span>
                 <span className="font-bold text-xs sm:text-sm text-white truncate block leading-tight mt-0.5">
-                  {data.currentUserRank.fullName} • <span className="text-white">{data.currentUserRank.totalPoints.toLocaleString('id-ID')} XP</span>
+                  {getDisplayName(data.currentUserRank)} • <span className="text-white">{data.currentUserRank.totalPoints.toLocaleString('id-ID')} XP</span>
                 </span>
               </div>
             </div>

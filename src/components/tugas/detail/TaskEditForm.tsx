@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { getBaseDisplayName } from '@/lib/student-name';
 import {
   Calendar,
   Clock,
@@ -971,7 +972,7 @@ export default function TaskEditForm({
                 {assistantGraderIds.length > 0
                   ? availableTeachers
                     .filter((t) => assistantGraderIds.includes(t.id))
-                    .map((t) => t.fullName)
+                    .map((t) => getBaseDisplayName(t))
                     .join(', ')
                   : 'Belum ada pengajar lain yang ditugaskan untuk membantu mengoreksi.'}
               </span>

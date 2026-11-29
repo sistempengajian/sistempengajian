@@ -13,10 +13,12 @@ import {
   Users,
 } from 'lucide-react';
 import { updateAssignmentGraders } from '@/app/(protected)/tugas/actions';
+import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 
 export interface TeacherGraderOption {
   id: string;
   fullName: string;
+  nickname?: string | null;
   avatarUrl?: string | null;
   role?: string;
 }
@@ -60,7 +62,7 @@ export default function ManageGradersModal({
   };
 
   const filteredTeachers = teacherList.filter((t) =>
-    t.fullName.toLowerCase().includes(search.toLowerCase())
+    matchesNameQuery(t, search)
   );
 
   const handleSave = async () => {
@@ -179,11 +181,11 @@ export default function ManageGradersModal({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-9 h-9 rounded-full bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">
-                      {teacher.fullName.charAt(0).toUpperCase()}
+                      {getBaseDisplayName(teacher).charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-slate-900 truncate">
-                        {teacher.fullName}
+                        {getBaseDisplayName(teacher)}
                       </p>
                       <p className="text-xs text-slate-500">Pengajar Organisasi</p>
                     </div>

@@ -84,6 +84,8 @@ interface TeacherAssignmentViewProps {
   availableStudents?: Array<{
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
     generationId?: string | null;
     generationCode?: string | null;
     generationName?: string;

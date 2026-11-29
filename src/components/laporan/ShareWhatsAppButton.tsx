@@ -7,6 +7,7 @@ import { ChildDevelopmentReport } from '@/app/(protected)/laporan/types';
 import { formatWhatsAppUrl } from '@/lib/whatsapp';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 interface ShareWhatsAppButtonProps {
   report: ChildDevelopmentReport;
@@ -27,6 +28,10 @@ export default function ShareWhatsAppButton({ report, userRoleCategory }: ShareW
   useFocusTrap(isModalOpen, modalRef, () => setIsModalOpen(false));
 
   const { student, attendance, curriculum, character } = report;
+  const studentDisplayName = getBaseDisplayName(student);
+  const teacherDisplayName = student.homeroomTeacher
+    ? getBaseDisplayName(student.homeroomTeacher)
+    : 'Wali Kelas';
   const isSantri = userRoleCategory === 'SANTRI';
 
   // Bangun teks pesan WhatsApp rapi
@@ -55,7 +60,7 @@ export default function ShareWhatsAppButton({ report, userRoleCategory }: ShareW
   const messageText = isSantri
     ? `*RAPOR CAPAIAN BELAJAR SANTRI*
 ----------------------------------------
-*Nama:* ${student.fullName}
+*Nama:* ${studentDisplayName}
 *Jenjang:* ${student.generationName} ${student.className ? `(${student.className})` : ''}
 *Lembaga:* ${student.organizationName}
 
@@ -78,7 +83,7 @@ _Alhamdulillah Jazakumullahu Khairan._
 _Sistem Pengajian Terpadu_`
     : `*LAPORAN PERKEMBANGAN SANTRI*
 ----------------------------------------
-*Nama:* ${student.fullName}
+*Nama:* ${studentDisplayName}
 *Jenjang:* ${student.generationName} ${student.className ? `(${student.className})` : ''}
 *Lembaga:* ${student.organizationName}
 
@@ -115,8 +120,8 @@ _Sistem Pengajian Terpadu_`;
     ? formatWhatsAppUrl(
       student.homeroomTeacher.phoneNumber,
       isSantri
-        ? `Assalamu'alaikum Ustadz/Ustadzah ${student.homeroomTeacher.fullName}, saya ${student.fullName}. Ingin berkonsultasi mengenai laporan evaluasi hasil belajar saya.`
-        : `Assalamu'alaikum Ustadz/Ustadzah ${student.homeroomTeacher.fullName}, saya wali dari ananda ${student.fullName}. Ingin berkonsultasi mengenai laporan perkembangan belajar ananda.`
+        ? `Assalamu'alaikum Ustadz/Ustadzah ${teacherDisplayName}, saya ${studentDisplayName}. Ingin berkonsultasi mengenai laporan evaluasi hasil belajar saya.`
+        : `Assalamu'alaikum Ustadz/Ustadzah ${teacherDisplayName}, saya wali dari ananda ${studentDisplayName}. Ingin berkonsultasi mengenai laporan perkembangan belajar ananda.`
     )
     : null;
 

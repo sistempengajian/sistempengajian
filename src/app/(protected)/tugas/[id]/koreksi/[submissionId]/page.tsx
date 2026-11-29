@@ -3,6 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import prisma from '@/lib/prisma';
 import { getSubmissionForGrading } from '@/app/(protected)/tugas/actions';
 import StudentSubmissionGradingView from '@/components/tugas/detail/StudentSubmissionGradingView';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 export async function generateMetadata({
   params,
@@ -14,13 +15,13 @@ export async function generateMetadata({
     const sub = await prisma.assignmentSubmission.findUnique({
       where: { id: submissionId },
       select: {
-        student: { select: { fullName: true } },
+        student: { select: { fullName: true, nickname: true } },
         assignment: { select: { title: true } },
       },
     });
     return {
       title: sub
-        ? `Koreksi: ${sub.student.fullName} - ${sub.assignment.title} | Tugas Pengajian`
+        ? `Koreksi: ${getBaseDisplayName(sub.student)} - ${sub.assignment.title} | Tugas Pengajian`
         : 'Koreksi Tugas Santri',
     };
   } catch {

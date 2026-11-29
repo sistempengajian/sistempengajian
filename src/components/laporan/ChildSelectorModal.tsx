@@ -6,6 +6,8 @@ import { X, Search, Check, Users, UserX } from 'lucide-react';
 import { ChildSelectorItem } from '@/app/(protected)/laporan/types';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
+import { matchesNameQuery } from '@/lib/student-name';
 
 interface ChildSelectorModalProps {
   isOpen: boolean;
@@ -41,7 +43,7 @@ export default function ChildSelectorModal({
 
   const filtered = students.filter(
     (s) =>
-      s.fullName.toLowerCase().includes(search.toLowerCase()) ||
+      matchesNameQuery(s, search) ||
       s.generationName.toLowerCase().includes(search.toLowerCase()) ||
       (s.className && s.className.toLowerCase().includes(search.toLowerCase()))
   );
@@ -156,7 +158,10 @@ export default function ChildSelectorModal({
                           isSelected ? 'font-bold text-teal-950' : 'font-semibold text-slate-900'
                         }`}
                       >
-                        {s.fullName}
+                        <FormalNameWithNickname
+                          fullName={s.fullName}
+                          nickname={s.nickname}
+                        />
                       </p>
                       <div className="flex items-center gap-1.5 mt-0.5 text-xs text-slate-500 truncate">
                         <span className="font-medium text-teal-700">{s.generationName}</span>

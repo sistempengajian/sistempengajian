@@ -14,6 +14,7 @@ import {
   User,
 } from 'lucide-react';
 import { UserRole } from '@prisma/client';
+import { getDisplayName, matchesNameQuery } from '@/lib/student-name';
 
 export interface GenerationOption {
   id: string;
@@ -33,6 +34,8 @@ export interface ClassOption {
 export interface StudentOption {
   id: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string | null;
   generationId?: string | null;
   generationCode?: string | null;
   generationName?: string;
@@ -152,7 +155,7 @@ export default function TargetAudienceModal({
       // 2. Filter input pencarian teks
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const matchName = s.fullName.toLowerCase().includes(q);
+        const matchName = matchesNameQuery(s, q);
         const matchGen = s.generationName?.toLowerCase().includes(q);
         const matchOrg = s.organizationName?.toLowerCase().includes(q);
         return matchName || matchGen || matchOrg;
@@ -474,11 +477,11 @@ export default function TargetAudienceModal({
                             {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
                           </div>
                           <div className="w-7 h-7 rounded-full bg-teal-100 text-teal-800 flex items-center justify-center font-bold text-xs shrink-0">
-                            {s.fullName.charAt(0).toUpperCase()}
+                            {getDisplayName(s).charAt(0).toUpperCase()}
                           </div>
                           <div className="min-w-0">
                             <h5 className="text-xs font-bold truncate text-slate-800">
-                              {s.fullName}
+                              {getDisplayName(s)}
                             </h5>
                             <div className="flex items-center gap-2 mt-0.5">
                               {s.generationName && (

@@ -17,6 +17,10 @@ import {
   AssignmentConfig,
   formatTargetSasaranLabel,
 } from '@/lib/assignmentConfig';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 
 const assignmentIdSchema = z.string().uuid('ID tugas tidak valid.');
 const submissionIdSchema = z.string().uuid('ID pengumpulan tugas tidak valid.');
@@ -198,7 +202,7 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
         ],
       },
       include: {
-        teacher: { select: { id: true, fullName: true, avatarUrl: true } },
+        teacher: { select: { id: true, fullName: true, nickname: true, avatarUrl: true } },
         organization: { select: { id: true, name: true, type: true } },
         class: { select: { id: true, name: true } },
         material: { select: { id: true, title: true } },
@@ -245,7 +249,7 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
           config,
           createdAt: a.createdAt.toISOString(),
           className,
-          teacherName: a.teacher.fullName,
+          teacherName: getBaseDisplayName(a.teacher),
           organizationName: a.organization.name,
           organizationType: a.organization.type || a.tierLevel,
           tierLevel: a.tierLevel,
@@ -326,7 +330,7 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
               ],
             },
         include: {
-          teacher: { select: { id: true, fullName: true } },
+          teacher: { select: { id: true, fullName: true, nickname: true } },
           organization: { select: { id: true, name: true, type: true } },
           class: { select: { id: true, name: true } },
           material: { select: { id: true, title: true } },
@@ -336,13 +340,14 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
                 select: {
                   id: true,
                   fullName: true,
+                  nickname: true,
                   avatarUrl: true,
                   generation: { select: { name: true, code: true } },
                 },
               },
               parentVerification: {
                 include: {
-                  parent: { select: { fullName: true } },
+                  parent: { select: { fullName: true, nickname: true } },
                 },
               },
             },
@@ -370,6 +375,7 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           avatarUrl: true,
           generationId: true,
           generation: { select: { id: true, name: true, code: true } },
@@ -390,6 +396,24 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
       }),
     ]);
 
+    const rosterStudentMap = new Map<
+      string,
+      { id: string; fullName: string; nickname?: string | null }
+    >();
+    for (const rs of rawStudents) {
+      rosterStudentMap.set(rs.id, rs);
+    }
+    for (const a of assignments) {
+      for (const sub of a.submissions) {
+        if (!rosterStudentMap.has(sub.student.id)) {
+          rosterStudentMap.set(sub.student.id, sub.student);
+        }
+      }
+    }
+    const studentDisplayNameMap = buildDisambiguatedDisplayNameMap(
+      Array.from(rosterStudentMap.values())
+    );
+
     // Flat list seluruh submission untuk Antrean Koreksi (Homework Grading Suite)
     const gradingQueue = assignments.flatMap((a) =>
       a.submissions.map((sub) => ({
@@ -400,7 +424,9 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
         pointsReward: a.pointsReward,
         parentBonusPoints: a.parentBonusPoints,
         studentId: sub.student.id,
-        studentName: sub.student.fullName,
+        studentName:
+          studentDisplayNameMap.get(sub.student.id) ||
+          getBaseDisplayName(sub.student),
         generationName: sub.student.generation?.name || 'Santri',
         submissionText: sub.submissionText,
         mediaFileUrl: sub.mediaFileUrl,
@@ -410,7 +436,9 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
         teacherFeedback: sub.teacherFeedback,
         submittedAt: sub.submittedAt.toISOString(),
         isVerifiedByParent: Boolean(sub.parentVerification?.isVerifiedByParent),
-        parentVerifierName: sub.parentVerification?.parent?.fullName || null,
+        parentVerifierName: sub.parentVerification?.parent
+          ? getBaseDisplayName(sub.parentVerification.parent)
+          : null,
         parentFeedback: sub.parentVerification?.parentFeedback || null,
       }))
     );
@@ -458,7 +486,7 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
           createdAt: a.createdAt.toISOString(),
           className,
           materialTitle: a.material?.title || null,
-          teacherName: a.teacher.fullName,
+          teacherName: getBaseDisplayName(a.teacher),
           organizationName: a.organization.name,
           organizationType: a.organization.type || a.tierLevel,
           tierLevel: a.tierLevel,
@@ -495,9 +523,14 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
 
   // 3. DATA UNTUK ORANG TUA
   if (activeRoleKey === 'ORANG_TUA') {
+    const childDisplayMap = buildDisambiguatedDisplayNameMap(
+      userProfile.children.map((c) => c.student)
+    );
     const children = userProfile.children.map((c) => ({
       id: c.student.id,
       fullName: c.student.fullName,
+      nickname: c.student.nickname,
+      displayName: childDisplayMap.get(c.student.id) || getBaseDisplayName(c.student),
       avatarUrl: c.student.avatarUrl || null,
       generationName: c.student.generation?.name || 'Santri',
       totalPoints: c.student.gamification?.totalPoints || 0,
@@ -522,7 +555,7 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
           ],
         },
         include: {
-          teacher: { select: { fullName: true } },
+          teacher: { select: { fullName: true, nickname: true } },
           organization: { select: { id: true, name: true, type: true } },
           class: { select: { id: true, name: true } },
           material: { select: { title: true } },
@@ -564,7 +597,7 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
           config,
           createdAt: a.createdAt.toISOString(),
           className,
-          teacherName: a.teacher.fullName,
+          teacherName: getBaseDisplayName(a.teacher),
           organizationName: a.organization.name,
           organizationType: a.organization.type || a.tierLevel,
           tierLevel: a.tierLevel,
@@ -628,7 +661,7 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
         ? { organizationId: { in: allowedOrgs } }
         : undefined,
       include: {
-        teacher: { select: { fullName: true } },
+        teacher: { select: { fullName: true, nickname: true } },
         organization: { select: { name: true, type: true } },
         class: { select: { name: true, generationId: true } },
         material: { select: { title: true } },
@@ -724,7 +757,7 @@ export async function getAssignmentsData(selectedStudentId?: string, requestedRo
         dueDate: a.dueDate ? a.dueDate.toISOString() : null,
         pointsReward: a.pointsReward,
         parentBonusPoints: a.parentBonusPoints,
-        teacherName: a.teacher.fullName,
+        teacherName: getBaseDisplayName(a.teacher),
         organizationName: a.organization.name,
         organizationType: a.organization.type || a.tierLevel,
         tierLevel: a.tierLevel,
@@ -1411,7 +1444,7 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
   const assignment = await prisma.assignment.findUnique({
     where: { id: assignmentId },
     include: {
-      teacher: { select: { id: true, fullName: true, avatarUrl: true } },
+      teacher: { select: { id: true, fullName: true, nickname: true, avatarUrl: true } },
       organization: { select: { id: true, name: true, type: true } },
       class: { select: { id: true, name: true } },
       material: { select: { id: true, title: true } },
@@ -1421,13 +1454,14 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               avatarUrl: true,
               generation: { select: { id: true, name: true, code: true } },
             },
           },
           parentVerification: {
             include: {
-              parent: { select: { fullName: true } },
+              parent: { select: { fullName: true, nickname: true } },
             },
           },
         },
@@ -1446,6 +1480,9 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
     select: { id: true, code: true, name: true },
   });
   const className = formatTargetSasaranLabel(config, assignment.class, generations);
+  const submissionDisplayMap = buildDisambiguatedDisplayNameMap(
+    assignment.submissions.map((s) => s.student)
+  );
 
   // ─── SANTRI: hanya submission sendiri ───
   if (isSantri) {
@@ -1455,6 +1492,8 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
       userProfile: {
         id: userProfile.id,
         fullName: userProfile.fullName,
+        nickname: userProfile.nickname,
+        displayName: getBaseDisplayName(userProfile),
         totalPoints: userProfile.gamification?.totalPoints || 0,
       },
       assignment: {
@@ -1469,7 +1508,7 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
         attachmentUrl: assignment.attachmentUrl,
         config,
         createdAt: assignment.createdAt.toISOString(),
-        teacherName: assignment.teacher.fullName,
+        teacherName: getBaseDisplayName(assignment.teacher),
         teacherId: assignment.teacher.id,
         organizationName: assignment.organization.name,
         organizationType: assignment.organization.type || assignment.tierLevel,
@@ -1513,6 +1552,7 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         avatarUrl: true,
       },
       orderBy: { fullName: 'asc' },
@@ -1529,6 +1569,7 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
       userProfile: {
         id: userProfile.id,
         fullName: userProfile.fullName,
+        nickname: userProfile.nickname,
       },
       assignment: {
         id: assignment.id,
@@ -1546,7 +1587,7 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
         materialTitle: assignment.material?.title || null,
         materialId: assignment.materialId || null,
         teacherId: assignment.teacher.id,
-        teacherName: assignment.teacher.fullName,
+        teacherName: getBaseDisplayName(assignment.teacher),
         organizationName: assignment.organization.name,
         organizationType: assignment.organization.type || assignment.tierLevel,
         tierLevel: assignment.tierLevel,
@@ -1554,7 +1595,9 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
       submissions: assignment.submissions.map((sub) => ({
         id: sub.id,
         studentId: sub.student.id,
-        studentName: sub.student.fullName,
+        studentName:
+          submissionDisplayMap.get(sub.student.id) ||
+          getBaseDisplayName(sub.student),
         studentAvatar: sub.student.avatarUrl,
         generationName: sub.student.generation?.name || 'Santri',
         submissionText: sub.submissionText,
@@ -1564,7 +1607,9 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
         teacherFeedback: sub.teacherFeedback,
         submittedAt: sub.submittedAt.toISOString(),
         isVerifiedByParent: Boolean(sub.parentVerification?.isVerifiedByParent),
-        parentVerifierName: sub.parentVerification?.parent?.fullName || null,
+        parentVerifierName: sub.parentVerification?.parent
+          ? getBaseDisplayName(sub.parentVerification.parent)
+          : null,
         parentFeedback: sub.parentVerification?.parentFeedback || null,
       })),
       stats: {
@@ -1587,9 +1632,14 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
 
   // ─── ORANG TUA: submission anak ───
   if (isOrangTua) {
+    const childDisplayMap = buildDisambiguatedDisplayNameMap(
+      userProfile.children.map((c) => c.student)
+    );
     const childrenList = userProfile.children.map((c) => ({
       id: c.student.id,
       fullName: c.student.fullName,
+      nickname: c.student.nickname,
+      displayName: childDisplayMap.get(c.student.id) || getBaseDisplayName(c.student),
       generationName: c.student.generation?.name || 'Santri',
     }));
 
@@ -1611,11 +1661,14 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
       userProfile: {
         id: userProfile.id,
         fullName: userProfile.fullName,
+        nickname: userProfile.nickname,
       },
       childInfo: activeChild
         ? {
             id: activeChild.id,
             fullName: activeChild.fullName,
+            nickname: activeChild.nickname,
+            displayName: activeChild.displayName,
             generationName: activeChild.generationName,
           }
         : null,
@@ -1633,7 +1686,7 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
         attachmentUrl: assignment.attachmentUrl,
         config,
         createdAt: assignment.createdAt.toISOString(),
-        teacherName: assignment.teacher.fullName,
+        teacherName: getBaseDisplayName(assignment.teacher),
         organizationName: assignment.organization.name,
         organizationType: assignment.organization.type || assignment.tierLevel,
         tierLevel: assignment.tierLevel,
@@ -1649,7 +1702,9 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
             score: childSub.score,
             teacherFeedback: childSub.teacherFeedback,
             submittedAt: childSub.submittedAt.toISOString(),
-            studentName: childSub.student.fullName,
+            studentName:
+              submissionDisplayMap.get(childSub.student.id) ||
+              getBaseDisplayName(childSub.student),
             parentVerification: childSub.parentVerification
               ? {
                   id: childSub.parentVerification.id,
@@ -1692,6 +1747,7 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
     userProfile: {
       id: userProfile.id,
       fullName: userProfile.fullName,
+      nickname: userProfile.nickname,
     },
     assignment: {
       id: assignment.id,
@@ -1706,7 +1762,7 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
       config,
       createdAt: assignment.createdAt.toISOString(),
       teacherId: assignment.teacher.id,
-      teacherName: assignment.teacher.fullName,
+      teacherName: getBaseDisplayName(assignment.teacher),
       organizationName: assignment.organization.name,
       organizationType: assignment.organization.type,
       className: pjClassName,
@@ -1714,7 +1770,9 @@ export async function getAssignmentDetail(assignmentId: string, selectedStudentI
     },
     submissions: assignment.submissions.map((sub) => ({
       id: sub.id,
-      studentName: sub.student.fullName,
+      studentName:
+        submissionDisplayMap.get(sub.student.id) ||
+        getBaseDisplayName(sub.student),
       generationName: sub.student.generation?.name || 'Santri',
       status: sub.status,
       score: sub.score,
@@ -1941,6 +1999,7 @@ export async function getAssignmentFormData(assignmentId?: string) {
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           avatarUrl: true,
           generationId: true,
           generation: { select: { id: true, name: true, code: true } },
@@ -1957,6 +2016,7 @@ export async function getAssignmentFormData(assignmentId?: string) {
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           avatarUrl: true,
         },
         orderBy: { fullName: 'asc' },
@@ -1971,10 +2031,13 @@ export async function getAssignmentFormData(assignmentId?: string) {
         : Promise.resolve(null),
     ]);
 
+  const studentDisplayMap = buildDisambiguatedDisplayNameMap(rawStudents);
+
   return {
     userProfile: {
       id: userProfile.id,
       fullName: userProfile.fullName,
+      nickname: userProfile.nickname,
       organizationName: userProfile.organization?.name || '',
     },
     availableGenerations: generations.map((g) => ({
@@ -2000,6 +2063,8 @@ export async function getAssignmentFormData(assignmentId?: string) {
     availableStudents: rawStudents.map((s) => ({
       id: s.id,
       fullName: s.fullName,
+      nickname: s.nickname,
+      displayName: studentDisplayMap.get(s.id) || getBaseDisplayName(s),
       generationId: s.generationId,
       generationCode: s.generation?.code || null,
       generationName: s.generation?.name || 'Santri',
@@ -2124,7 +2189,7 @@ export async function getSubmissionForGrading(assignmentId: string, submissionId
   const assignment = await prisma.assignment.findUnique({
     where: { id: assignmentId },
     include: {
-      teacher: { select: { id: true, fullName: true, avatarUrl: true } },
+      teacher: { select: { id: true, fullName: true, nickname: true, avatarUrl: true } },
       organization: { select: { id: true, name: true, type: true } },
       material: { select: { id: true, title: true } },
       submissions: {
@@ -2132,7 +2197,7 @@ export async function getSubmissionForGrading(assignmentId: string, submissionId
           id: true,
           status: true,
           score: true,
-          student: { select: { id: true, fullName: true } },
+          student: { select: { id: true, fullName: true, nickname: true } },
         },
         orderBy: { submittedAt: 'asc' },
       },
@@ -2150,13 +2215,14 @@ export async function getSubmissionForGrading(assignmentId: string, submissionId
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           avatarUrl: true,
           generation: { select: { id: true, name: true, code: true } },
         },
       },
       parentVerification: {
         include: {
-          parent: { select: { fullName: true } },
+          parent: { select: { fullName: true, nickname: true } },
         },
       },
     },
@@ -2180,6 +2246,11 @@ export async function getSubmissionForGrading(assignmentId: string, submissionId
   const nextSubmissionId =
     currentIndex >= 0 && currentIndex < allSubIds.length - 1 ? allSubIds[currentIndex + 1] : null;
 
+  const submissionDisplayMap = buildDisambiguatedDisplayNameMap([
+    ...assignment.submissions.map((s) => s.student),
+    submission.student,
+  ]);
+
   return {
     canGrade,
     isOwner,
@@ -2193,14 +2264,16 @@ export async function getSubmissionForGrading(assignmentId: string, submissionId
       pointsReward: assignment.pointsReward,
       parentBonusPoints: assignment.parentBonusPoints,
       dueDate: assignment.dueDate ? assignment.dueDate.toISOString() : null,
-      teacherName: assignment.teacher.fullName,
+      teacherName: getBaseDisplayName(assignment.teacher),
       materialTitle: assignment.material?.title || null,
       config,
     },
     submission: {
       id: submission.id,
       studentId: submission.student.id,
-      studentName: submission.student.fullName,
+      studentName:
+        submissionDisplayMap.get(submission.student.id) ||
+        getBaseDisplayName(submission.student),
       studentAvatar: submission.student.avatarUrl,
       generationName: submission.student.generation?.name || 'Santri',
       submissionText: submission.submissionText,
@@ -2210,7 +2283,9 @@ export async function getSubmissionForGrading(assignmentId: string, submissionId
       teacherFeedback: submission.teacherFeedback,
       submittedAt: submission.submittedAt.toISOString(),
       isVerifiedByParent: Boolean(submission.parentVerification?.isVerifiedByParent),
-      parentVerifierName: submission.parentVerification?.parent?.fullName || null,
+      parentVerifierName: submission.parentVerification?.parent
+        ? getBaseDisplayName(submission.parentVerification.parent)
+        : null,
       parentFeedback: submission.parentVerification?.parentFeedback || null,
     },
     navigation: {
@@ -2220,7 +2295,9 @@ export async function getSubmissionForGrading(assignmentId: string, submissionId
       nextSubmissionId,
       allSubmissions: assignment.submissions.map((s) => ({
         id: s.id,
-        studentName: s.student.fullName,
+        studentName:
+          submissionDisplayMap.get(s.student.id) ||
+          getBaseDisplayName(s.student),
         status: s.status,
         score: s.score,
       })),

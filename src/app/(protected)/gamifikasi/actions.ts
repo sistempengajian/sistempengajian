@@ -7,6 +7,10 @@ import { revalidatePath } from 'next/cache';
 import { getEffectiveAuthUser } from '@/lib/auth';
 import { invalidateUserProfileCache } from '@/lib/cache';
 import { formatZodError } from '@/lib/security-utils';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 
 const claimMissionSchema = z.object({
   studentId: z.string().uuid('ID santri tidak valid.'),
@@ -630,6 +634,7 @@ export async function getLeaderboardData(
     return {
       studentId: std.id,
       fullName: std.fullName,
+      nickname: std.nickname,
       avatarUrl: std.avatarUrl,
       generationName: genName,
       className: `${genName} • ${orgName}`,
@@ -644,6 +649,12 @@ export async function getLeaderboardData(
       badgesCount: std.badges.length,
       isCurrentUser: std.id === activeStudentId,
     };
+  });
+
+  const displayNameMap = buildDisambiguatedDisplayNameMap(students);
+  leaderboardEntries.forEach((entry) => {
+    entry.displayName =
+      displayNameMap.get(entry.studentId) || getBaseDisplayName(entry);
   });
 
   // Sort Leaderboard: Total Points desc, Streak desc, Attendance Rate desc
@@ -772,6 +783,8 @@ export async function getStudentGamificationData(
   const userProfile: GamificationUserProfile = {
     studentId: targetStudent?.id || '',
     fullName: targetStudent?.fullName || 'Santri Generasi',
+    nickname: targetStudent?.nickname || null,
+    displayName: targetStudent ? getBaseDisplayName(targetStudent) : 'Santri Generasi',
     avatarUrl: targetStudent?.avatarUrl || null,
     generationName: targetStudent?.generation?.name || 'Santri',
     className: targetStudent?.organization?.name,
