@@ -307,9 +307,44 @@ export function resolveMaterialForSchedule(
           return;
         }
 
-        const overrideDesa = (desaCust?.itemOverrides as Record<string, any>)?.[item.id];
-        const overrideKelompok = (kelompokCust?.itemOverrides as Record<string, any>)?.[item.id];
-        const activeOverride = overrideKelompok || overrideDesa;
+        const itemOverridesDesa = desaCust?.itemOverrides as
+          | Record<string, { itemTitle?: string; description?: string | null; pointsWeight?: number; completionTierLevel?: string }>
+          | undefined;
+        const itemOverridesKelompok = kelompokCust?.itemOverrides as
+          | Record<string, { itemTitle?: string; description?: string | null; pointsWeight?: number; completionTierLevel?: string }>
+          | undefined;
+        const overrideDesa = itemOverridesDesa?.[item.id];
+        const overrideKelompok = itemOverridesKelompok?.[item.id];
+
+        type ItemOverrideShape = {
+          itemTitle?: string;
+          description?: string | null;
+          pointsWeight?: number;
+          completionTierLevel?: string;
+        };
+
+        const cleanedDesaOverride: ItemOverrideShape = {};
+        if (overrideDesa) {
+          if (overrideDesa.itemTitle !== undefined) cleanedDesaOverride.itemTitle = overrideDesa.itemTitle;
+          if (overrideDesa.description !== undefined) cleanedDesaOverride.description = overrideDesa.description;
+          if (overrideDesa.pointsWeight !== undefined) cleanedDesaOverride.pointsWeight = overrideDesa.pointsWeight;
+          if (overrideDesa.completionTierLevel !== undefined) cleanedDesaOverride.completionTierLevel = overrideDesa.completionTierLevel;
+        }
+
+        const cleanedKelompokOverride: ItemOverrideShape = {};
+        if (overrideKelompok) {
+          if (overrideKelompok.itemTitle !== undefined) cleanedKelompokOverride.itemTitle = overrideKelompok.itemTitle;
+          if (overrideKelompok.description !== undefined) cleanedKelompokOverride.description = overrideKelompok.description;
+          if (overrideKelompok.pointsWeight !== undefined) cleanedKelompokOverride.pointsWeight = overrideKelompok.pointsWeight;
+          if (overrideKelompok.completionTierLevel !== undefined) cleanedKelompokOverride.completionTierLevel = overrideKelompok.completionTierLevel;
+        }
+
+        const hasDesaKeys = Object.keys(cleanedDesaOverride).length > 0;
+        const hasKelompokKeys = Object.keys(cleanedKelompokOverride).length > 0;
+        const activeOverride: ItemOverrideShape | undefined =
+          hasDesaKeys || hasKelompokKeys
+            ? { ...cleanedDesaOverride, ...cleanedKelompokOverride }
+            : undefined;
 
         resolvedItems.push({
           id: item.id,
@@ -322,7 +357,7 @@ export function resolveMaterialForSchedule(
           completionTierLevel: activeOverride?.completionTierLevel || item.completionTierLevel,
           orderIndex: item.orderIndex,
           isOverridden: Boolean(activeOverride),
-          overriddenBy: overrideKelompok ? 'KELOMPOK' : overrideDesa ? 'DESA' : undefined,
+          overriddenBy: hasKelompokKeys ? 'KELOMPOK' : hasDesaKeys ? 'DESA' : undefined,
         });
       } else if (isDesaItem) {
         // Cek apakah butir Desa dikecualikan oleh Kelompok

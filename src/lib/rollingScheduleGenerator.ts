@@ -1,11 +1,17 @@
 /**
- * Rolling Schedule Generator Engine — Tahap 4
+ * Rolling Schedule Generator Engine — Terpadu (Mendukung Berurutan, Auto-Resume, & Acak Adil)
  *
  * Mengkonversi blueprint RollingPengajian + parameter jadwal menjadi
  * array sesi konkret yang siap disimpan ke tabel Schedule.
  */
 
 import type { RollingIntervalType } from "@prisma/client";
+import {
+  collectCalendarDatesInRange,
+  parseCalendarDateInTz,
+  type CalendarDateWib,
+  type MonthlyWeekOrdinal,
+} from "./schedule-wib";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -56,6 +62,8 @@ export interface GeneratorInput {
   blueprint: RollingBlueprint;
   /** 0=Ahad, 1=Sen, ..., 6=Sab */
   selectedDays: number[];
+  /** Opsional filter urutan pekan dalam bulan kalender (1..4 atau 'LAST'); kosong = tiap pekan */
+  monthlyWeeks?: MonthlyWeekOrdinal[];
   startTime: string; // "HH:mm"
   endTime: string; // "HH:mm"
   startDate: Date | string;
@@ -64,6 +72,12 @@ export interface GeneratorInput {
   startMaterialStep?: number;
   /** Indeks awal antrean pengajar (0-based, default 0) */
   startTeacherStep?: number;
+  /** Mode Acak Adil per Siklus (Fisher-Yates + anti-dobel batas siklus) */
+  shuffleTeachers?: boolean;
+  /** Seed deterministik agar hasil Preview identik 100% dengan hasil Simpan */
+  shuffleSeed?: number;
+  /** Izinkan sesi lewat tengah malam (default false agar salah ketik jam tertolak) */
+  allowOvernight?: boolean;
   /** ID batch unik untuk grouping (akan di-generate jika tidak diberikan) */
   batchId?: string;
   /** Timezone name (default: "Asia/Jakarta") */
@@ -117,10 +131,12 @@ export interface GeneratorSummarySession {
   materialTitle: string;
   teacherName: string;
   stepOrder: number;
+  teacherStepOrder: number;
 }
 
 export interface GeneratorResult {
   batchId: string;
+  shuffleSeed: number;
   sessions: GeneratedSession[];
   /** Ringkasan untuk preview */
   summary: {
@@ -134,15 +150,25 @@ export interface GeneratorResult {
 
 // ── Calendar Date Helpers ─────────────────────────────────────────────────────
 
-export interface CalendarDate {
-  year: number;
-  month: number; // 1-12
-  day: number; // 1-31
-  dayOfWeek: number; // 0=Ahad, 1=Sen, ..., 6=Sab
-  dateString: string; // "YYYY-MM-DD"
-}
+export type CalendarDate = CalendarDateWib;
+export type { MonthlyWeekOrdinal };
 
 const DAY_NAMES_ID = ['Ahad', 'Senin', 'Selasa', 'Rabu', 'Kamis', "Jum'at", 'Sabtu'];
+
+/**
+ * PRNG deterministik ringan (Mulberry32) agar urutan Acak Adil dapat direproduksi persis
+ * antara panggilan Dry-Run Preview dan Eksekusi Simpan ke database.
+ */
+function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0 || 1;
+  return () => {
+    state |= 0;
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 /**
  * Parsing input tanggal (string "YYYY-MM-DD", ISO string, atau objek Date)
@@ -152,111 +178,66 @@ export function parseCalendarDate(
   input: string | Date,
   timeZone: string = 'Asia/Jakarta'
 ): CalendarDate {
-  let year: number;
-  let month: number;
-  let day: number;
-
-  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
-    const parts = input.trim().split('-').map(Number);
-    year = parts[0];
-    month = parts[1];
-    day = parts[2];
-  } else {
-    const dateObj = typeof input === 'string' ? new Date(input) : input;
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    const parts = formatter.format(dateObj); // "YYYY-MM-DD"
-    const [y, m, d] = parts.split('-').map(Number);
-    year = y;
-    month = m;
-    day = d;
-  }
-
-  // Hari dalam seminggu dihitung deterministik via UTC date
-  const utcDate = new Date(Date.UTC(year, month - 1, day));
-  const dayOfWeek = utcDate.getUTCDay(); // 0 = Ahad, 1 = Senin, ...
-  const dateString = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-
-  return { year, month, day, dayOfWeek, dateString };
+  return parseCalendarDateInTz(input, timeZone);
 }
 
 /**
  * Kumpulkan semua tanggal kalender dalam rentang [startDate, endDate]
- * yang cocok dengan hari yang dipilih (selectedDays: 0=Ahad..6=Sabtu).
+ * yang cocok dengan hari yang dipilih (selectedDays: 0=Ahad..6=Sabtu)
+ * serta opsional filter pekan dalam bulan kalender (monthlyWeeks: 1..4 | 'LAST').
  */
 export function collectSessionCalendarDates(
   startDateInput: string | Date,
   endDateInput: string | Date,
   selectedDays: number[],
-  timeZone: string = 'Asia/Jakarta'
+  timeZone: string = 'Asia/Jakarta',
+  monthlyWeeks?: MonthlyWeekOrdinal[] | null
 ): CalendarDate[] {
-  const start = parseCalendarDate(startDateInput, timeZone);
-  const end = parseCalendarDate(endDateInput, timeZone);
-
-  const curUtc = new Date(Date.UTC(start.year, start.month - 1, start.day));
-  const endUtc = new Date(Date.UTC(end.year, end.month - 1, end.day));
-
-  const results: CalendarDate[] = [];
-
-  while (curUtc <= endUtc) {
-    const dow = curUtc.getUTCDay();
-    if (selectedDays.includes(dow)) {
-      const year = curUtc.getUTCFullYear();
-      const month = curUtc.getUTCMonth() + 1;
-      const day = curUtc.getUTCDate();
-      const dateString = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      results.push({
-        year,
-        month,
-        day,
-        dayOfWeek: dow,
-        dateString,
-      });
-    }
-    curUtc.setUTCDate(curUtc.getUTCDate() + 1);
-  }
-
-  return results;
+  return collectCalendarDatesInRange({
+    startDate: startDateInput,
+    endDate: endDateInput,
+    selectedDays,
+    monthlyWeeks,
+    timeZone,
+  });
 }
 
 /**
- * Menggabungkan tanggal kalender dan string jam "HH:mm" menjadi objek Date
- * dengan timezone offset yang eksplisit (+07:00 untuk Asia/Jakarta / WIB).
+ * Menggabungkan tanggal kalender dan string jam "HH:mm" menjadi objek Date WIB (+07:00).
  */
 export function buildDateTimeWithTimezone(
   dateInfo: CalendarDate,
-  timeStr: string,
-  timeZone: string = 'Asia/Jakarta'
+  timeStr: string
 ): Date {
   const [hoursStr, minutesStr] = timeStr.split(':');
   const hours = String(Number(hoursStr) || 0).padStart(2, '0');
   const minutes = String(Number(minutesStr) || 0).padStart(2, '0');
-  const offset = timeZone === 'Asia/Jakarta' ? '+07:00' : '+07:00';
-  return new Date(`${dateInfo.dateString}T${hours}:${minutes}:00${offset}`);
+  return new Date(`${dateInfo.dateString}T${hours}:${minutes}:00+07:00`);
+}
+
+function parseTimeMinutes(timeStr: string): number {
+  const [h, m] = timeStr.split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
 }
 
 /**
  * Menggabungkan tanggal kalender dan jam selesai "HH:mm".
- * Jika jam selesai lebih awal atau sama dengan jam mulai (misal 23:00 - 00:00),
- * jam selesai otomatis berpindah ke keesokan harinya.
+ * Menolak jam selesai <= jam mulai kecuali `allowOvernight` eksplisit true.
  */
 export function buildEndDateTimeWithTimezone(
   dateInfo: CalendarDate,
   startTimeStr: string,
   endTimeStr: string,
-  timeZone: string = 'Asia/Jakarta'
+  allowOvernight = false
 ): Date {
-  const [startH, startM] = startTimeStr.split(':').map(Number);
-  const [endH, endM] = endTimeStr.split(':').map(Number);
-
-  const isNextDay = endH < startH || (endH === startH && endM <= startM);
+  const isNextDay = parseTimeMinutes(endTimeStr) <= parseTimeMinutes(startTimeStr);
 
   if (!isNextDay) {
-    return buildDateTimeWithTimezone(dateInfo, endTimeStr, timeZone);
+    return buildDateTimeWithTimezone(dateInfo, endTimeStr);
+  }
+
+  if (!allowOvernight) {
+    throw new Error('Jam selesai harus lebih lambat dari jam mulai.');
   }
 
   const nextUtc = new Date(Date.UTC(dateInfo.year, dateInfo.month - 1, dateInfo.day));
@@ -269,10 +250,43 @@ export function buildEndDateTimeWithTimezone(
     dateString: `${nextUtc.getUTCFullYear()}-${String(nextUtc.getUTCMonth() + 1).padStart(2, '0')}-${String(nextUtc.getUTCDate()).padStart(2, '0')}`,
   };
 
-  return buildDateTimeWithTimezone(nextDateInfo, endTimeStr, timeZone);
+  return buildDateTimeWithTimezone(nextDateInfo, endTimeStr);
 }
 
-/** Hitung indeks antrian berdasarkan tipe rolling secara deterministik murni */
+/** Menghitung nomor blok interval (per sesi, pekan kalender Senin, atau bulan kalender) */
+function computeIntervalBlockNumber(params: {
+  sessionIndex: number;
+  sessionDateInfo: CalendarDate;
+  startDateInfo: CalendarDate;
+  rollingType: RollingIntervalType;
+}): number {
+  const { sessionIndex, sessionDateInfo, startDateInfo, rollingType } = params;
+
+  switch (rollingType) {
+    case 'PER_PENGAJIAN':
+      return sessionIndex;
+
+    case 'MINGGUAN': {
+      const startUtc = Date.UTC(startDateInfo.year, startDateInfo.month - 1, startDateInfo.day);
+      const sessionUtc = Date.UTC(sessionDateInfo.year, sessionDateInfo.month - 1, sessionDateInfo.day);
+      const daysDiff = Math.round((sessionUtc - startUtc) / 86400000);
+      const startDowMon = (startDateInfo.dayOfWeek + 6) % 7; // Senin = 0
+      return Math.max(0, Math.floor((daysDiff + startDowMon) / 7));
+    }
+
+    case 'BULANAN': {
+      const monthsDiff =
+        (sessionDateInfo.year - startDateInfo.year) * 12 +
+        (sessionDateInfo.month - startDateInfo.month);
+      return Math.max(0, monthsDiff);
+    }
+
+    default:
+      return sessionIndex;
+  }
+}
+
+/** Hitung indeks antrian berurutan berdasarkan tipe rolling secara deterministik */
 export function resolveQueueStepIndex(params: {
   sessionIndex: number;
   sessionDateInfo: CalendarDate;
@@ -281,41 +295,91 @@ export function resolveQueueStepIndex(params: {
   totalSteps: number;
   startStep: number;
 }): number {
-  const { sessionIndex, sessionDateInfo, startDateInfo, rollingType, totalSteps, startStep } = params;
+  const { totalSteps, startStep } = params;
   if (totalSteps === 0) return 0;
 
-  let rawStep: number;
+  const blockOffset = computeIntervalBlockNumber(params);
+  const rawStep = startStep + blockOffset;
+  return ((rawStep % totalSteps) + totalSteps) % totalSteps;
+}
 
-  switch (rollingType) {
-    case 'PER_PENGAJIAN':
-      rawStep = startStep + sessionIndex;
-      break;
+/**
+ * Menghasilkan urutan indeks pengajar mode Acak Adil (Balanced Cycle Shuffle):
+ * - Setiap siklus penuh N pengajar mengundi semua kandidat tepat 1x (adil merata).
+ * - Elemen pertama siklus tidak pernah sama dengan elemen terakhir siklus sebelumnya
+ *   (serta menghindari pengajar terakhir periode sebelumnya jika startStep > 0).
+ */
+function buildBalancedTeacherStepMap(params: {
+  sessionCalendarDates: CalendarDate[];
+  startDateInfo: CalendarDate;
+  rollingType: RollingIntervalType;
+  totalSteps: number;
+  startTeacherStep: number;
+  seed: number;
+}): number[] {
+  const {
+    sessionCalendarDates,
+    startDateInfo,
+    rollingType,
+    totalSteps,
+    startTeacherStep,
+    seed,
+  } = params;
 
-    case 'MINGGUAN': {
-      // Hitung selisih minggu kalender berbasis Senin
-      const startUtc = Date.UTC(startDateInfo.year, startDateInfo.month - 1, startDateInfo.day);
-      const sessionUtc = Date.UTC(sessionDateInfo.year, sessionDateInfo.month - 1, sessionDateInfo.day);
-      const daysDiff = Math.round((sessionUtc - startUtc) / 86400000);
-      const startDowMon = (startDateInfo.dayOfWeek + 6) % 7; // Senin = 0, Ahad = 6
-      const weeksDiff = Math.floor((daysDiff + startDowMon) / 7);
-      rawStep = startStep + Math.max(0, weeksDiff);
-      break;
-    }
-
-    case 'BULANAN': {
-      // Hitung selisih bulan kalender dari bulan mulai
-      const monthsDiff =
-        (sessionDateInfo.year - startDateInfo.year) * 12 +
-        (sessionDateInfo.month - startDateInfo.month);
-      rawStep = startStep + Math.max(0, monthsDiff);
-      break;
-    }
-
-    default:
-      rawStep = startStep + sessionIndex;
+  if (totalSteps <= 1) {
+    return sessionCalendarDates.map(() => 0);
   }
 
-  return ((rawStep % totalSteps) + totalSteps) % totalSteps;
+  // Kelompokkan sessionIndex ke blok interval unik sesuai urutan tampil
+  const blockIdsPerSession = sessionCalendarDates.map((sessionDateInfo, sessionIndex) =>
+    computeIntervalBlockNumber({
+      sessionIndex,
+      sessionDateInfo,
+      startDateInfo,
+      rollingType,
+    })
+  );
+
+  const uniqueBlocks: number[] = [];
+  const blockToOrdinal = new Map<number, number>();
+  for (const b of blockIdsPerSession) {
+    if (!blockToOrdinal.has(b)) {
+      blockToOrdinal.set(b, uniqueBlocks.length);
+      uniqueBlocks.push(b);
+    }
+  }
+
+  const rng = createSeededRng(seed);
+  const totalBlocks = uniqueBlocks.length;
+  const blockStepAssignments: number[] = [];
+
+  // Jika ada startTeacherStep (dari Auto-Resume), hindari mengulang step persis sebelum startTeacherStep
+  let previousStep: number | null =
+    startTeacherStep > 0
+      ? ((startTeacherStep - 1) % totalSteps + totalSteps) % totalSteps
+      : null;
+
+  for (let offset = 0; offset < totalBlocks; offset += totalSteps) {
+    const cycle = Array.from({ length: totalSteps }, (_, i) => i);
+    // Fisher-Yates shuffle dengan RNG seeded
+    for (let i = cycle.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [cycle[i], cycle[j]] = [cycle[j], cycle[i]];
+    }
+
+    // Cegah pengulangan berturut-turut pada perbatasan siklus
+    if (previousStep !== null && cycle[0] === previousStep && cycle.length > 1) {
+      const swapIdx = 1 + Math.floor(rng() * (cycle.length - 1));
+      [cycle[0], cycle[swapIdx]] = [cycle[swapIdx], cycle[0]];
+    }
+
+    for (let k = 0; k < cycle.length && blockStepAssignments.length < totalBlocks; k++) {
+      blockStepAssignments.push(cycle[k]);
+      previousStep = cycle[k];
+    }
+  }
+
+  return blockIdsPerSession.map((b) => blockStepAssignments[blockToOrdinal.get(b) ?? 0] ?? 0);
 }
 
 // ── Main Generator ────────────────────────────────────────────────────────────
@@ -326,22 +390,39 @@ export function generateRollingScheduleSessions(
   const {
     blueprint,
     selectedDays,
+    monthlyWeeks,
     startTime,
     endTime,
     startDate,
     endDate,
     startMaterialStep = 0,
     startTeacherStep = 0,
+    shuffleTeachers = false,
+    shuffleSeed,
+    allowOvernight = false,
     timeZone = 'Asia/Jakarta',
   } = input;
 
+  const effectiveSeed = shuffleSeed ?? 20261129;
   const batchId = input.batchId ?? crypto.randomUUID();
 
+  // Validasi jam mulai vs selesai sebelum memproses seluruh rentang tanggal
+  if (!allowOvernight && parseTimeMinutes(endTime) <= parseTimeMinutes(startTime)) {
+    throw new Error('Jam selesai harus lebih lambat dari jam mulai.');
+  }
+
   // 1. Kumpulkan semua tanggal sesi kalender
-  const sessionCalendarDates = collectSessionCalendarDates(startDate, endDate, selectedDays, timeZone);
+  const sessionCalendarDates = collectSessionCalendarDates(
+    startDate,
+    endDate,
+    selectedDays,
+    timeZone,
+    monthlyWeeks
+  );
   if (sessionCalendarDates.length === 0) {
     return {
       batchId,
+      shuffleSeed: effectiveSeed,
       sessions: [],
       summary: {
         totalSessions: 0,
@@ -356,13 +437,34 @@ export function generateRollingScheduleSessions(
   const startDateInfo = parseCalendarDate(startDate, timeZone);
 
   const matQueues = blueprint.materialRolling?.queues
-    ? blueprint.materialRolling.queues.sort((a, b) => a.stepOrder - b.stepOrder)
+    ? [...blueprint.materialRolling.queues].sort((a, b) => a.stepOrder - b.stepOrder)
     : [];
-  const tchQueues = blueprint.teacherRolling.queues.sort(
+  const tchQueues = [...blueprint.teacherRolling.queues].sort(
     (a, b) => a.stepOrder - b.stepOrder
   );
 
-  // 2. Siapkan target kelas dan target generasi untuk sesi gabungan
+  // Hitung daftar step pengajar (Berurutan atau Acak Adil per Siklus)
+  const teacherStepsPerSession = shuffleTeachers
+    ? buildBalancedTeacherStepMap({
+        sessionCalendarDates,
+        startDateInfo,
+        rollingType: blueprint.teacherRolling.rollingType,
+        totalSteps: tchQueues.length,
+        startTeacherStep,
+        seed: effectiveSeed,
+      })
+    : sessionCalendarDates.map((dateInfo, sessionIndex) =>
+        resolveQueueStepIndex({
+          sessionIndex,
+          sessionDateInfo: dateInfo,
+          startDateInfo,
+          rollingType: blueprint.teacherRolling.rollingType,
+          totalSteps: tchQueues.length,
+          startStep: startTeacherStep,
+        })
+      );
+
+  // 2. Siapkan target kelas dan target generasi
   const targetClassIds =
     blueprint.targetScope === "KELAS"
       ? blueprint.targetClasses.map((tc) => tc.classId)
@@ -381,7 +483,6 @@ export function generateRollingScheduleSessions(
   const sessions: GeneratedSession[] = [];
 
   sessionCalendarDates.forEach((dateInfo, sessionIndex) => {
-    // Resolve material step
     const matStepIdx =
       blueprint.materialRolling && matQueues.length > 0
         ? resolveQueueStepIndex({
@@ -394,23 +495,14 @@ export function generateRollingScheduleSessions(
           })
         : 0;
 
-    // Resolve teacher step
-    const tchStepIdx = resolveQueueStepIndex({
-      sessionIndex,
-      sessionDateInfo: dateInfo,
-      startDateInfo,
-      rollingType: blueprint.teacherRolling.rollingType,
-      totalSteps: tchQueues.length,
-      startStep: startTeacherStep,
-    });
+    const tchStepIdx = teacherStepsPerSession[sessionIndex] ?? 0;
 
     const matQueue = matQueues[matStepIdx];
     const tchQueue = tchQueues[tchStepIdx];
 
-    // Materi sesi ini
     const scheduleMaterials =
       matQueue && blueprint.materialRolling
-        ? matQueue.items
+        ? [...matQueue.items]
             .sort((a, b) => a.slotIndex - b.slotIndex)
             .slice(0, blueprint.materialRolling.itemsPerSession)
             .map((item) => ({
@@ -420,13 +512,11 @@ export function generateRollingScheduleSessions(
             }))
         : [];
 
-    // Pengajar sesi ini (seluruh slot aktif)
-    const sortedTchItems = (tchQueue?.items || [])
-      .slice()
+    const sortedTchItems = [...(tchQueue?.items || [])]
       .sort((a, b) => a.slotIndex - b.slotIndex)
       .slice(0, blueprint.teacherRolling.teachersPerSession || 1);
 
-    if (sortedTchItems.length === 0) return; // skip jika tidak ada pengajar
+    if (sortedTchItems.length === 0) return;
 
     const sessionTeachers: GeneratedSessionTeacher[] = sortedTchItems.map((item, idx) => ({
       slotIndex: item.slotIndex,
@@ -438,15 +528,16 @@ export function generateRollingScheduleSessions(
     }));
 
     const primaryItem = sessionTeachers[0];
-
-    // Judul sesi: Cukup nama blueprint saja sesuai instruksi user
-    const title = blueprint.name;
-
-    const startDateTime = buildDateTimeWithTimezone(dateInfo, startTime, timeZone);
-    const endDateTime = buildEndDateTimeWithTimezone(dateInfo, startTime, endTime, timeZone);
+    const startDateTime = buildDateTimeWithTimezone(dateInfo, startTime);
+    const endDateTime = buildEndDateTimeWithTimezone(
+      dateInfo,
+      startTime,
+      endTime,
+      allowOvernight
+    );
 
     sessions.push({
-      title,
+      title: blueprint.name,
       organizationId: blueprint.organizationId,
       tierLevel: blueprint.tierLevel,
       classId: primaryClassId,
@@ -460,7 +551,7 @@ export function generateRollingScheduleSessions(
       endTime: endDateTime,
       rollingPengajianId: blueprint.id,
       rollingBatchId: batchId,
-      rollingMaterialStepOrder: matQueue ? matQueue.stepOrder : matStepIdx + 1,
+      rollingMaterialStepOrder: matQueue ? matQueue.stepOrder : 0,
       rollingTeacherStepOrder: tchQueue ? tchQueue.stepOrder : tchStepIdx + 1,
       scheduleMaterials,
       teachers: sessionTeachers,
@@ -471,33 +562,34 @@ export function generateRollingScheduleSessions(
     });
   });
 
-  // 4. Hitung statistik & sample sesi untuk preview
-  const matStepSet = new Set(sessions.map((s) => s.rollingMaterialStepOrder));
+  // 4. Hitung statistik & sample sesi untuk preview (tampilkan seluruh jadwal hingga 24 baris awal agar hasil acak langsung terbaca jelas)
+  const matStepSet = new Set(
+    sessions
+      .map((s) => s.rollingMaterialStepOrder)
+      .filter((order) => order > 0)
+  );
   const tchStepSet = new Set(sessions.map((s) => s.rollingTeacherStepOrder));
 
-  const sampleSessions: GeneratorSummarySession[] = [];
-  const seenStepOrders = new Set<number>();
-
-  sessions.forEach((s, idx) => {
-    const isFirstFew = idx < 3;
-    const isNewRotation = !seenStepOrders.has(s.rollingMaterialStepOrder);
-    seenStepOrders.add(s.rollingMaterialStepOrder);
-
-    if ((isFirstFew || isNewRotation) && sampleSessions.length < 12) {
+  const sampleSessions: GeneratorSummarySession[] = sessions
+    .slice(0, 24)
+    .map((s) => {
       const cal = parseCalendarDate(s.startTime, timeZone);
-      sampleSessions.push({
+      return {
         date: cal.dateString,
         dayName: DAY_NAMES_ID[cal.dayOfWeek] || '',
         timeRange: `${startTime} - ${endTime} WIB`,
-        materialTitle: s.scheduleMaterials.map((m) => m.materialTitle).join(', ') || 'Kurikulum Bulanan',
+        materialTitle:
+          s.scheduleMaterials.map((m) => m.materialTitle).join(', ') ||
+          'Kurikulum Bulanan',
         teacherName: s.primaryTeacherName,
-        stepOrder: s.rollingMaterialStepOrder,
-      });
-    }
-  });
+        stepOrder: s.rollingMaterialStepOrder || s.rollingTeacherStepOrder,
+        teacherStepOrder: s.rollingTeacherStepOrder,
+      };
+    });
 
   return {
     batchId,
+    shuffleSeed: effectiveSeed,
     sessions,
     summary: {
       totalSessions: sessions.length,

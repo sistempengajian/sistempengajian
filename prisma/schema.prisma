@@ -184,6 +184,12 @@ enum WhatsAppMessageType {
   CUSTOM_DIRECT
 }
 
+enum ChecklistProgressStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+}
+
 // ==============================================================================
 // 2. CORE MODELS (14 DOMAINS)
 // ==============================================================================
@@ -736,9 +742,10 @@ model MaterialChecklistProgress {
   scheduleId      String?  @map("schedule_id") @db.Uuid
   score           Int?     // 0-100
   feedbackTags    String[] @default([]) @map("feedback_tags")
-  teacherFeedback String?  @map("teacher_feedback") @db.Text
-  isCompleted     Boolean  @default(false) @map("is_completed")
-  evaluatedAt     DateTime @default(now()) @map("evaluated_at") @db.Timestamptz(6)
+  teacherFeedback String?                 @map("teacher_feedback") @db.Text
+  isCompleted     Boolean                 @default(false) @map("is_completed")
+  status          ChecklistProgressStatus @default(NOT_STARTED)
+  evaluatedAt     DateTime                @default(now()) @map("evaluated_at") @db.Timestamptz(6)
 
   checklistItem MaterialChecklistItem @relation(fields: [checklistItemId], references: [id], onDelete: Cascade)
   student       User                  @relation("StudentProgress", fields: [studentId], references: [id], onDelete: Cascade)

@@ -26,15 +26,34 @@ export const offlineDb = typeof window !== 'undefined' ? new PengajianOfflineDat
 
 /**
  * Menyimpan data absensi ke antrean offline IndexedDB jika jaringan terputus
+ * Melakukan deduplikasi per (sessionId, studentId) untuk item yang belum tersinkron.
  */
 export async function queueOfflineAttendance(
   item: Omit<OfflineAttendanceItem, 'id' | 'synced'>
 ): Promise<number | null> {
   if (!offlineDb) return null;
   try {
-    return await offlineDb.attendanceQueue.add({
-      ...item,
-      synced: false,
+    return await offlineDb.transaction('rw', offlineDb.attendanceQueue, async () => {
+      const existing = await offlineDb!.attendanceQueue
+        .where('sessionId')
+        .equals(item.sessionId)
+        .filter((row) => row.studentId === item.studentId && !row.synced)
+        .first();
+
+      if (existing && existing.id !== undefined) {
+        await offlineDb!.attendanceQueue.update(existing.id, {
+          status: item.status,
+          method: item.method,
+          notes: item.notes,
+          timestamp: item.timestamp,
+        });
+        return existing.id;
+      }
+
+      return await offlineDb!.attendanceQueue.add({
+        ...item,
+        synced: false,
+      });
     });
   } catch (error) {
     console.error('Gagal menyimpan ke IndexedDB offline:', error);
@@ -48,7 +67,7 @@ export async function queueOfflineAttendance(
 export async function getUnsyncedAttendance(): Promise<OfflineAttendanceItem[]> {
   if (!offlineDb) return [];
   try {
-    return await offlineDb.attendanceQueue.where('synced').equals(0).toArray();
+    return await offlineDb.attendanceQueue.filter((row) => !row.synced).toArray();
   } catch (error) {
     console.error('Gagal membaca antrean IndexedDB:', error);
     return [];

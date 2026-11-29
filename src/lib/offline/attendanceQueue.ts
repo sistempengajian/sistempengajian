@@ -11,21 +11,38 @@ export interface EnqueueAttendanceParams {
 }
 
 /**
- * Menyimpan mutasi presensi ke antrean offline IndexedDB
+ * Menyimpan mutasi presensi ke antrean offline IndexedDB dengan deduplikasi per (sessionId, studentId)
  */
 export async function enqueueOfflineAttendance(
   params: EnqueueAttendanceParams
 ): Promise<number | null> {
   if (!offlineDb) return null;
   try {
-    return await offlineDb.attendanceQueue.add({
-      sessionId: params.sessionId,
-      studentId: params.studentId,
-      status: params.status,
-      method: params.method || 'MANUAL_TEACHER',
-      notes: params.notes,
-      timestamp: new Date().toISOString(),
-      synced: false,
+    return await offlineDb.transaction('rw', offlineDb.attendanceQueue, async () => {
+      const existing = await offlineDb!.attendanceQueue
+        .where('sessionId')
+        .equals(params.sessionId)
+        .filter((row) => row.studentId === params.studentId && !row.synced)
+        .first();
+
+      const payload = {
+        sessionId: params.sessionId,
+        studentId: params.studentId,
+        status: params.status,
+        method: params.method || ('MANUAL_TEACHER' as const),
+        notes: params.notes,
+        timestamp: new Date().toISOString(),
+      };
+
+      if (existing && existing.id !== undefined) {
+        await offlineDb!.attendanceQueue.update(existing.id, payload);
+        return existing.id;
+      }
+
+      return await offlineDb!.attendanceQueue.add({
+        ...payload,
+        synced: false,
+      });
     });
   } catch (error) {
     console.error('[OfflineQueue] Gagal menyimpan ke antrean offline:', error);
