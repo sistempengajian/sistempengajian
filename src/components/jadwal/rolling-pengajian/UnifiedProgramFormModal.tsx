@@ -1,0 +1,1569 @@
+'use client';
+
+import React, { useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  X,
+  Building2,
+  Users,
+  BookOpen,
+  Search,
+  Check,
+  Shuffle,
+  ArrowUp,
+  ArrowDown,
+  Plus,
+  Trash2,
+  UserCheck,
+  AlertCircle,
+  Loader2,
+  Sparkles,
+  UserPlus,
+} from 'lucide-react';
+import type { RollingIntervalType, RollingTargetScope } from '@prisma/client';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import {
+  saveUnifiedRollingProgram,
+  type UnifiedProgramInput,
+} from '@/app/(protected)/jadwal/rolling-pengajian/actions';
+import {
+  resolveRollingUiAccent,
+  ROLLING_FIELD_INPUT_CLASS,
+  ROLLING_FIELD_SELECT_CLASS,
+  ROLLING_FIELD_LABEL_CLASS,
+  getTierLabelId,
+  computeAllowedOrgSet,
+  shuffleFisherYates,
+  type RollingScopedOrganization,
+} from '../rolling-shared/rollingTheme';
+
+interface TeacherOption {
+  id: string;
+  fullName: string;
+  avatarUrl?: string | null;
+  organizationId?: string | null;
+  organization?: { id: string; name: string; type: string } | null;
+}
+
+interface MaterialOption {
+  id: string;
+  title: string;
+  creatorTierLevel: string;
+  targetGeneration?: { id: string; name: string } | null;
+}
+
+interface InlineTeacherQueueState {
+  title: string;
+  slots: {
+    teacher: TeacherOption | null;
+    substitute: TeacherOption | null;
+  }[];
+}
+
+interface InlineMaterialQueueState {
+  title: string;
+  slots: (MaterialOption | null)[];
+}
+
+interface UnifiedProgramFormModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  programToEdit?: any | null;
+  referenceData: {
+    classes: any[];
+    generations: any[];
+    materialRollings: any[];
+    teacherRollings: any[];
+    teachers?: TeacherOption[];
+    materials?: MaterialOption[];
+  } | null;
+  scopedOrganizations?: RollingScopedOrganization[];
+  userOrganizationId?: string | null;
+  roleCodes?: string[];
+  onSaved: (savedProgramId: string, openGeneratorAfter: boolean) => void;
+}
+
+const SCOPE_OPTIONS: { value: RollingTargetScope; label: string }[] = [
+  { value: 'WILAYAH_UMUM', label: 'Umum' },
+  { value: 'KELAS', label: 'Kelas' },
+  { value: 'GENERASI', label: 'Jenjang' },
+];
+
+export default function UnifiedProgramFormModal({
+  isOpen,
+  onClose,
+  programToEdit,
+  referenceData,
+  scopedOrganizations = [],
+  userOrganizationId = null,
+  roleCodes = [],
+  onSaved,
+}: UnifiedProgramFormModalProps) {
+  const isEditMode = Boolean(programToEdit);
+  const accent = useMemo(() => resolveRollingUiAccent(roleCodes), [roleCodes]);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
+  const [isPending, startTransition] = useTransition();
+
+  // Identitas & Sasaran
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [organizationId, setOrganizationId] = useState('');
+  const [venuePlaceName, setVenuePlaceName] = useState('');
+  const [venueType, setVenueType] = useState('MASJID');
+  const [targetScope, setTargetScope] = useState<RollingTargetScope>('WILAYAH_UMUM');
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
+  const [selectedGenerationIds, setSelectedGenerationIds] = useState<string[]>([]);
+  const [classSearch, setClassSearch] = useState('');
+
+  // Pengajar
+  const [teacherSourceMode, setTeacherSourceMode] = useState<'INLINE' | 'TEMPLATE'>('INLINE');
+  const [teacherTemplateId, setTeacherTemplateId] = useState('');
+  const [teacherRollingType, setTeacherRollingType] =
+    useState<RollingIntervalType>('PER_PENGAJIAN');
+  const [teachersPerSession, setTeachersPerSession] = useState<number>(1);
+  const [teacherQueues, setTeacherQueues] = useState<InlineTeacherQueueState[]>([
+    { title: 'Antrean #1', slots: [{ teacher: null, substitute: null }] },
+    { title: 'Antrean #2', slots: [{ teacher: null, substitute: null }] },
+  ]);
+
+  // Materi
+  const [materialSourceMode, setMaterialSourceMode] = useState<
+    'MONTHLY_CURRICULUM' | 'INLINE' | 'TEMPLATE'
+  >('MONTHLY_CURRICULUM');
+  const [materialTemplateId, setMaterialTemplateId] = useState('');
+  const [materialRollingType, setMaterialRollingType] =
+    useState<RollingIntervalType>('PER_PENGAJIAN');
+  const [itemsPerSession, setItemsPerSession] = useState<number>(1);
+  const [materialQueues, setMaterialQueues] = useState<InlineMaterialQueueState[]>([
+    { title: 'Antrean #1', slots: [null] },
+    { title: 'Antrean #2', slots: [null] },
+  ]);
+
+  // Picker modal state
+  const [teacherPickerTarget, setTeacherPickerTarget] = useState<{
+    queueIdx: number;
+    slotIdx: number;
+    isSubstitute: boolean;
+  } | null>(null);
+  const [teacherSearchQuery, setTeacherSearchQuery] = useState('');
+  const [includeAllUnitTeachers, setIncludeAllUnitTeachers] = useState(false);
+
+  const [materialPickerTarget, setMaterialPickerTarget] = useState<{
+    queueIdx: number;
+    slotIdx: number;
+  } | null>(null);
+  const [materialSearchQuery, setMaterialSearchQuery] = useState('');
+
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const hasSubPickerOpen = Boolean(teacherPickerTarget || materialPickerTarget);
+
+  useBodyModalLock(isOpen && mounted);
+  useFocusTrap(
+    isOpen && mounted && !hasSubPickerOpen,
+    modalRef,
+    isPending ? undefined : onClose
+  );
+
+  const classes = useMemo(() => referenceData?.classes || [], [referenceData]);
+  const generations = useMemo(() => referenceData?.generations || [], [referenceData]);
+  const teacherRollings = useMemo(
+    () => referenceData?.teacherRollings || [],
+    [referenceData]
+  );
+  const materialRollings = useMemo(
+    () => referenceData?.materialRollings || [],
+    [referenceData]
+  );
+  const allTeachers = useMemo(
+    () => referenceData?.teachers || [],
+    [referenceData]
+  );
+  const allMaterials = useMemo(
+    () => referenceData?.materials || [],
+    [referenceData]
+  );
+
+  // Init form values saat modal dibuka
+  useEffect(() => {
+    if (!isOpen) return;
+
+    if (programToEdit) {
+      setName(programToEdit.name || '');
+      setDescription(programToEdit.description || '');
+      setOrganizationId(
+        programToEdit.organizationId ||
+          programToEdit.organization?.id ||
+          userOrganizationId ||
+          scopedOrganizations[0]?.id ||
+          ''
+      );
+      setVenuePlaceName(programToEdit.venuePlaceName || '');
+      setVenueType(programToEdit.venueType || 'MASJID');
+      setTargetScope(programToEdit.targetScope || 'WILAYAH_UMUM');
+
+      setSelectedClassIds(
+        programToEdit.targetClasses?.map((tc: any) => tc.classId || tc.class?.id).filter(Boolean) ||
+          []
+      );
+      setSelectedGenerationIds(
+        programToEdit.targetGenerations
+          ?.map((tg: any) => tg.generationId || tg.generation?.id)
+          .filter(Boolean) || []
+      );
+
+      // Pengajar
+      const tr = programToEdit.teacherRolling;
+      setTeacherSourceMode('INLINE');
+      setTeacherTemplateId(programToEdit.teacherRollingId || '');
+      if (tr) {
+        const count = tr.teachersPerSession || 1;
+        setTeacherRollingType(tr.rollingType || 'PER_PENGAJIAN');
+        setTeachersPerSession(count);
+        const mappedQ: InlineTeacherQueueState[] =
+          tr.queues?.length >= 2
+            ? tr.queues.map((q: any, idx: number) => {
+                const slots = Array.from({ length: count }, () => ({
+                  teacher: null as TeacherOption | null,
+                  substitute: null as TeacherOption | null,
+                }));
+                q.items?.forEach((it: any) => {
+                  if (it.slotIndex < count && it.teacher) {
+                    slots[it.slotIndex] = {
+                      teacher: {
+                        id: it.teacher.id,
+                        fullName: it.teacher.fullName,
+                        avatarUrl: it.teacher.avatarUrl,
+                        organizationId: it.teacher.organizationId,
+                        organization: it.teacher.organization,
+                      },
+                      substitute: it.substituteTeacher
+                        ? {
+                            id: it.substituteTeacher.id,
+                            fullName: it.substituteTeacher.fullName,
+                            avatarUrl: it.substituteTeacher.avatarUrl,
+                            organizationId: it.substituteTeacher.organizationId,
+                            organization: it.substituteTeacher.organization,
+                          }
+                        : null,
+                    };
+                  }
+                });
+                return {
+                  title: q.title || `Antrean #${idx + 1}`,
+                  slots,
+                };
+              })
+            : [
+                { title: 'Antrean #1', slots: [{ teacher: null, substitute: null }] },
+                { title: 'Antrean #2', slots: [{ teacher: null, substitute: null }] },
+              ];
+        setTeacherQueues(mappedQ);
+      }
+
+      // Materi (null = Kurikulum Bulanan Otomatis)
+      const mr = programToEdit.materialRolling;
+      if (!mr) {
+        setMaterialSourceMode('MONTHLY_CURRICULUM');
+        setMaterialTemplateId('');
+        setMaterialRollingType('PER_PENGAJIAN');
+        setItemsPerSession(1);
+        setMaterialQueues([
+          { title: 'Antrean #1', slots: [null] },
+          { title: 'Antrean #2', slots: [null] },
+        ]);
+      } else {
+        setMaterialSourceMode('INLINE');
+        setMaterialTemplateId(mr.id);
+        const mCount = mr.itemsPerSession || 1;
+        setMaterialRollingType(mr.rollingType || 'PER_PENGAJIAN');
+        setItemsPerSession(mCount);
+        setMaterialQueues(
+          mr.queues?.length >= 2
+            ? mr.queues.map((q: any, idx: number) => {
+                const slots: (MaterialOption | null)[] = Array(mCount).fill(null);
+                q.items?.forEach((it: any) => {
+                  if (it.slotIndex < mCount && it.material) {
+                    slots[it.slotIndex] = {
+                      id: it.material.id,
+                      title: it.material.title,
+                      creatorTierLevel: it.material.creatorTierLevel,
+                      targetGeneration: it.material.targetGeneration,
+                    };
+                  }
+                });
+                return { title: q.title || `Antrean #${idx + 1}`, slots };
+              })
+            : [
+                { title: 'Antrean #1', slots: Array(mCount).fill(null) },
+                { title: 'Antrean #2', slots: Array(mCount).fill(null) },
+              ]
+        );
+      }
+    } else {
+      setName('');
+      setDescription('');
+      const defaultOrgId =
+        (userOrganizationId &&
+          scopedOrganizations.some((o) => o.id === userOrganizationId) &&
+          userOrganizationId) ||
+        scopedOrganizations[0]?.id ||
+        userOrganizationId ||
+        '';
+      setOrganizationId(defaultOrgId);
+      setVenuePlaceName('');
+      setVenueType('MASJID');
+      setTargetScope('WILAYAH_UMUM');
+      setSelectedClassIds([]);
+      setSelectedGenerationIds([]);
+
+      setTeacherSourceMode('INLINE');
+      setTeacherTemplateId(teacherRollings[0]?.id || '');
+      setTeacherRollingType('PER_PENGAJIAN');
+      setTeachersPerSession(1);
+      setTeacherQueues([
+        { title: 'Antrean #1', slots: [{ teacher: null, substitute: null }] },
+        { title: 'Antrean #2', slots: [{ teacher: null, substitute: null }] },
+      ]);
+
+      setMaterialSourceMode('MONTHLY_CURRICULUM');
+      setMaterialTemplateId(materialRollings[0]?.id || '');
+      setMaterialRollingType('PER_PENGAJIAN');
+      setItemsPerSession(1);
+      setMaterialQueues([
+        { title: 'Antrean #1', slots: [null] },
+        { title: 'Antrean #2', slots: [null] },
+      ]);
+    }
+
+    setClassSearch('');
+    setTeacherPickerTarget(null);
+    setMaterialPickerTarget(null);
+    setErrorMessage(null);
+  }, [
+    isOpen,
+    programToEdit,
+    userOrganizationId,
+    scopedOrganizations,
+    teacherRollings,
+    materialRollings,
+  ]);
+
+  const allowedOrgIds = useMemo(
+    () => computeAllowedOrgSet(organizationId, scopedOrganizations),
+    [organizationId, scopedOrganizations]
+  );
+
+  const selectedOrgObj = useMemo(
+    () => scopedOrganizations.find((o) => o.id === organizationId) || null,
+    [scopedOrganizations, organizationId]
+  );
+
+  const filteredClasses = useMemo(() => {
+    const q = classSearch.trim().toLowerCase();
+    return classes.filter((c) => {
+      if (allowedOrgIds && !allowedOrgIds.has(c.organizationId)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        (c.generation?.name || '').toLowerCase().includes(q) ||
+        (c.organization?.name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [classes, allowedOrgIds, classSearch]);
+
+  const scopedTeachers = useMemo(() => {
+    if (!allowedOrgIds) return allTeachers;
+    return allTeachers.filter(
+      (t) => t.organizationId && allowedOrgIds.has(t.organizationId)
+    );
+  }, [allTeachers, allowedOrgIds]);
+
+  const pickerCandidateTeachers = useMemo(() => {
+    const pool =
+      includeAllUnitTeachers || scopedTeachers.length === 0
+        ? allTeachers
+        : scopedTeachers;
+    const q = teacherSearchQuery.trim().toLowerCase();
+    return pool.filter((t) => !q || t.fullName.toLowerCase().includes(q));
+  }, [
+    includeAllUnitTeachers,
+    scopedTeachers,
+    allTeachers,
+    teacherSearchQuery,
+  ]);
+
+  const pickerCandidateMaterials = useMemo(() => {
+    const q = materialSearchQuery.trim().toLowerCase();
+    return allMaterials.filter(
+      (m) =>
+        !q ||
+        m.title.toLowerCase().includes(q) ||
+        (m.targetGeneration?.name || '').toLowerCase().includes(q)
+    );
+  }, [allMaterials, materialSearchQuery]);
+
+  const handleOrgChange = (nextOrgId: string) => {
+    setOrganizationId(nextOrgId);
+    const nextAllowed = computeAllowedOrgSet(nextOrgId, scopedOrganizations);
+    if (nextAllowed) {
+      setSelectedClassIds((prev) =>
+        prev.filter((id) => {
+          const cls = classes.find((c) => c.id === id);
+          return Boolean(cls && nextAllowed.has(cls.organizationId));
+        })
+      );
+    }
+  };
+
+  // Teacher Queue helpers
+  const handleTeachersPerSessionChange = (newCount: number) => {
+    setTeachersPerSession(newCount);
+    setTeacherQueues((prev) =>
+      prev.map((q) => {
+        const nextSlots = [...q.slots];
+        while (nextSlots.length < newCount) {
+          nextSlots.push({ teacher: null, substitute: null });
+        }
+        if (nextSlots.length > newCount) {
+          nextSlots.length = newCount;
+        }
+        return { ...q, slots: nextSlots };
+      })
+    );
+  };
+
+  const handleMoveTeacherQueue = (idx: number, delta: -1 | 1) => {
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= teacherQueues.length) return;
+    setTeacherQueues((prev) => {
+      const next = [...prev];
+      [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
+      return next.map((q, i) => ({
+        ...q,
+        title: q.title.startsWith('Antrean #') ? `Antrean #${i + 1}` : q.title,
+      }));
+    });
+  };
+
+  const handleShuffleTeacherQueues = () => {
+    setTeacherQueues((prev) =>
+      shuffleFisherYates(prev).map((q, i) => ({
+        ...q,
+        title: q.title.startsWith('Antrean #') ? `Antrean #${i + 1}` : q.title,
+      }))
+    );
+  };
+
+  const handleMoveMaterialQueue = (idx: number, delta: -1 | 1) => {
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= materialQueues.length) return;
+    setMaterialQueues((prev) => {
+      const next = [...prev];
+      [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
+      return next.map((q, i) => ({
+        ...q,
+        title: q.title.startsWith('Antrean #') ? `Antrean #${i + 1}` : q.title,
+      }));
+    });
+  };
+
+  const handleSubmit = (openGeneratorAfter: boolean) => {
+    setErrorMessage(null);
+
+    if (!name.trim()) {
+      setErrorMessage('Nama program pengajian wajib diisi.');
+      return;
+    }
+    if (!venuePlaceName.trim()) {
+      setErrorMessage('Nama tempat / masjid pelaksanaan wajib diisi.');
+      return;
+    }
+    if (targetScope === 'KELAS' && selectedClassIds.length === 0) {
+      setErrorMessage('Pilih minimal satu kelas sasaran.');
+      return;
+    }
+    if (targetScope === 'GENERASI' && selectedGenerationIds.length === 0) {
+      setErrorMessage('Pilih minimal satu jenjang usia santri.');
+      return;
+    }
+
+    if (teacherSourceMode === 'TEMPLATE' && !teacherTemplateId) {
+      setErrorMessage('Pilih salah satu template Ustadz dari Pustaka.');
+      return;
+    }
+
+    if (teacherSourceMode === 'INLINE') {
+      if (teacherQueues.length < 2) {
+        setErrorMessage('Rotasi Ustadz minimal harus memiliki 2 antrean giliran.');
+        return;
+      }
+      for (let i = 0; i < teacherQueues.length; i++) {
+        for (let s = 0; s < teachersPerSession; s++) {
+          if (!teacherQueues[i].slots[s]?.teacher) {
+            setErrorMessage(
+              `Antrean Ustadz #${i + 1} (Slot ${s + 1}) belum dipilih.`
+            );
+            return;
+          }
+        }
+      }
+    }
+
+    if (materialSourceMode === 'TEMPLATE' && !materialTemplateId) {
+      setErrorMessage('Pilih salah satu template Materi dari Pustaka.');
+      return;
+    }
+
+    if (materialSourceMode === 'INLINE') {
+      for (let i = 0; i < materialQueues.length; i++) {
+        if (!materialQueues[i].slots.some(Boolean)) {
+          setErrorMessage(`Antrean materi #${i + 1} belum memilih materi.`);
+          return;
+        }
+      }
+    }
+
+    const payload: UnifiedProgramInput = {
+      programId: programToEdit?.id || null,
+      name: name.trim(),
+      description: description.trim() || null,
+      organizationId: organizationId || null,
+      targetScope,
+      classIds: targetScope === 'KELAS' ? selectedClassIds : [],
+      generationIds: targetScope === 'GENERASI' ? selectedGenerationIds : [],
+      venuePlaceName: venuePlaceName.trim(),
+      venueType,
+      teacherSourceMode,
+      teacherRollingId: teacherSourceMode === 'TEMPLATE' ? teacherTemplateId : null,
+      inlineTeacherConfig:
+        teacherSourceMode === 'INLINE'
+          ? {
+              rollingType: teacherRollingType,
+              teachersPerSession,
+              queues: teacherQueues.map((q) => ({
+                title: q.title,
+                items: q.slots
+                  .slice(0, teachersPerSession)
+                  .map((s, sIdx) => ({
+                    slotIndex: sIdx,
+                    teacherId: s.teacher!.id,
+                    substituteTeacherId: s.substitute?.id || null,
+                  })),
+              })),
+            }
+          : undefined,
+      materialSourceMode,
+      materialRollingId:
+        materialSourceMode === 'TEMPLATE' ? materialTemplateId : null,
+      inlineMaterialConfig:
+        materialSourceMode === 'INLINE'
+          ? {
+              rollingType: materialRollingType,
+              itemsPerSession,
+              queues: materialQueues.map((q) => ({
+                title: q.title,
+                items: q.slots
+                  .map((m, sIdx) =>
+                    m ? { slotIndex: sIdx, materialId: m.id } : null
+                  )
+                  .filter(Boolean) as { slotIndex: number; materialId: string }[],
+              })),
+            }
+          : undefined,
+    };
+
+    startTransition(async () => {
+      const res = await saveUnifiedRollingProgram(payload);
+      if (res.error) {
+        setErrorMessage(res.error);
+      } else if (res.data) {
+        onSaved(res.data.id, openGeneratorAfter);
+      }
+    });
+  };
+
+  if (!isOpen || !mounted) return null;
+
+  const showOrgSelector = scopedOrganizations.length > 1;
+
+  return createPortal(
+    <>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="unified-program-title"
+        className="!mt-0 fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 animate-in fade-in duration-150"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !isPending && !hasSubPickerOpen) {
+            onClose();
+          }
+        }}
+      >
+        <div
+          ref={modalRef}
+          tabIndex={-1}
+          className="w-full max-w-3xl bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200/90 flex flex-col max-h-[93dvh] sm:max-h-[89dvh] overflow-hidden outline-none animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+        >
+          {/* Header */}
+          <div className="px-4 sm:px-6 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0 bg-white">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2
+                  id="unified-program-title"
+                  className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight"
+                >
+                  {isEditMode ? 'Edit Program Rolling' : 'Buat Program Rolling'}
+                </h2>
+                {!showOrgSelector && selectedOrgObj && (
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200 flex items-center gap-1">
+                    <Building2 className="w-3 h-3 text-slate-500" />
+                    {getTierLabelId(selectedOrgObj.type)} · {selectedOrgObj.name}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Atur kegiatan, rotasi ustadz, serta materi dalam 1 formulir terpadu.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isPending}
+              aria-label="Tutup form program"
+              className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Form Scrollable Body */}
+          <div className="flex-1 overflow-y-auto bg-white divide-y divide-slate-100">
+            {/* Section 1: Kegiatan & Sasaran */}
+            <div className="px-4 sm:px-6 py-4 space-y-3.5">
+              <span className="block text-xs font-extrabold text-slate-800 uppercase tracking-wider">
+                1. Kegiatan &amp; Sasaran Peserta
+              </span>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className={ROLLING_FIELD_LABEL_CLASS}>
+                    Nama Program Pengajian <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Mis. Pengajian Rutin Remaja Malam Senin"
+                    className={`${ROLLING_FIELD_INPUT_CLASS} font-semibold ${accent.inputFocus}`}
+                  />
+                </div>
+
+                {showOrgSelector && (
+                  <div className="sm:col-span-2">
+                    <label className={ROLLING_FIELD_LABEL_CLASS}>
+                      Unit Wilayah Pelaksana
+                    </label>
+                    <select
+                      value={organizationId}
+                      onChange={(e) => handleOrgChange(e.target.value)}
+                      className={`${ROLLING_FIELD_SELECT_CLASS} ${accent.inputFocus}`}
+                    >
+                      {scopedOrganizations.map((org) => (
+                        <option key={org.id} value={org.id}>
+                          {getTierLabelId(org.type)} — {org.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className={ROLLING_FIELD_LABEL_CLASS}>
+                    Tempat Bawaan <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={venuePlaceName}
+                    onChange={(e) => setVenuePlaceName(e.target.value)}
+                    placeholder="Mis. Masjid Baitul Makmur"
+                    className={`${ROLLING_FIELD_INPUT_CLASS} ${accent.inputFocus}`}
+                  />
+                </div>
+
+                <div>
+                  <label className={ROLLING_FIELD_LABEL_CLASS}>Tipe Lokasi</label>
+                  <select
+                    value={venueType}
+                    onChange={(e) => setVenueType(e.target.value)}
+                    className={`${ROLLING_FIELD_SELECT_CLASS} ${accent.inputFocus}`}
+                  >
+                    <option value="MASJID">Masjid / Musholla</option>
+                    <option value="AULA">Aula</option>
+                    <option value="RUMAH">Rumah Binaan</option>
+                    <option value="LAINNYA">Lainnya</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Target Scope */}
+              <div className="space-y-2 pt-1">
+                <span className={ROLLING_FIELD_LABEL_CLASS}>Sasaran Peserta</span>
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/60">
+                  {SCOPE_OPTIONS.map((opt) => {
+                    const active = targetScope === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setTargetScope(opt.value)}
+                        className={`min-h-[38px] rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                          active
+                            ? 'bg-white text-slate-900 shadow-2xs border border-slate-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {targetScope === 'WILAYAH_UMUM' && (
+                  <p className="text-xs text-slate-500 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/70">
+                    Terbuka untuk seluruh santri &amp; jamaah di{' '}
+                    <span className="font-semibold text-slate-700">
+                      {selectedOrgObj?.name || 'unit pelaksana'}
+                    </span>
+                    .
+                  </p>
+                )}
+
+                {targetScope === 'KELAS' && (
+                  <div className="space-y-2">
+                    {classes.length > 4 && (
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={classSearch}
+                          onChange={(e) => setClassSearch(e.target.value)}
+                          placeholder="Cari nama kelas atau jenjang..."
+                          className={`${ROLLING_FIELD_INPUT_CLASS} pl-9 ${accent.inputFocus}`}
+                        />
+                      </div>
+                    )}
+
+                    <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/40 divide-y divide-slate-100">
+                      {filteredClasses.length === 0 ? (
+                        <div className="p-3 text-center text-xs text-slate-500">
+                          Belum ada kelas di unit wilayah ini.
+                        </div>
+                      ) : (
+                        filteredClasses.map((cls) => {
+                          const checked = selectedClassIds.includes(cls.id);
+                          const count = cls.studentCount ?? 0;
+                          return (
+                            <button
+                              key={cls.id}
+                              type="button"
+                              onClick={() =>
+                                setSelectedClassIds((prev) =>
+                                  checked
+                                    ? prev.filter((id) => id !== cls.id)
+                                    : [...prev, cls.id]
+                                )
+                              }
+                              className={`w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer ${
+                                checked ? 'bg-white' : 'hover:bg-white/70'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                                    checked
+                                      ? accent.activePill
+                                      : 'bg-white border-slate-300'
+                                  }`}
+                                >
+                                  {checked && <Check className="w-3 h-3" />}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-xs sm:text-sm font-semibold text-slate-800 truncate">
+                                    {cls.name}
+                                  </div>
+                                  <div className="text-xs text-slate-500 truncate">
+                                    {[cls.generation?.name, cls.organization?.name]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </div>
+                                </div>
+                              </div>
+                              <span
+                                className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-semibold ${
+                                  count > 0
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-slate-100 text-slate-500 border border-slate-200'
+                                }`}
+                              >
+                                {count} Santri
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {targetScope === 'GENERASI' && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {generations.map((gen) => {
+                      const active = selectedGenerationIds.includes(gen.id);
+                      return (
+                        <button
+                          key={gen.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedGenerationIds((prev) =>
+                              active
+                                ? prev.filter((id) => id !== gen.id)
+                                : [...prev, gen.id]
+                            )
+                          }
+                          className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer ${
+                            active
+                              ? accent.softBadge
+                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white'
+                          }`}
+                        >
+                          <span className="truncate">{gen.name}</span>
+                          {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Section 2: Rotasi Ustadz Inline (+ Acak Urutan & Opsional Muat Template) */}
+            <div className="px-4 sm:px-6 py-4 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                    <Users className={`w-4 h-4 ${accent.iconColor}`} />
+                    2. Urutan Rotasi Ustadz
+                  </span>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Tambahkan minimal 2 antrean giliran ustadz (atau muat dari pustaka template).
+                  </p>
+                </div>
+
+                {teacherRollings.length > 0 && (
+                  <div className="inline-flex p-0.5 rounded-xl bg-slate-100 border border-slate-200/70">
+                    <button
+                      type="button"
+                      onClick={() => setTeacherSourceMode('INLINE')}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        teacherSourceMode === 'INLINE'
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Susun Langsung
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTeacherSourceMode('TEMPLATE')}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        teacherSourceMode === 'TEMPLATE'
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Pakai Template
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {teacherSourceMode === 'TEMPLATE' ? (
+                <select
+                  value={teacherTemplateId}
+                  onChange={(e) => setTeacherTemplateId(e.target.value)}
+                  className={`${ROLLING_FIELD_SELECT_CLASS} font-semibold ${accent.inputFocus}`}
+                >
+                  <option value="">-- Pilih Template Ustadz --</option>
+                  {teacherRollings.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.queues?.length || 0} Antrean · {t.rollingType})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className={ROLLING_FIELD_LABEL_CLASS}>Pola Pergantian</label>
+                      <select
+                        value={teacherRollingType}
+                        onChange={(e) =>
+                          setTeacherRollingType(e.target.value as RollingIntervalType)
+                        }
+                        className={`${ROLLING_FIELD_SELECT_CLASS} font-semibold ${accent.inputFocus}`}
+                      >
+                        <option value="PER_PENGAJIAN">Per Pengajian (Tiap Sesi)</option>
+                        <option value="MINGGUAN">Mingguan (Tiap Pekan)</option>
+                        <option value="BULANAN">Bulanan (Tiap Bulan)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className={ROLLING_FIELD_LABEL_CLASS}>
+                        Jumlah Ustadz / Sesi
+                      </label>
+                      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/70">
+                        {[1, 2, 3].map((cnt) => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() => handleTeachersPerSessionChange(cnt)}
+                            className={`min-h-[34px] rounded-lg text-xs font-bold cursor-pointer ${
+                              teachersPerSession === cnt
+                                ? 'bg-white text-slate-900 shadow-2xs border border-slate-200'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {cnt} Ustadz
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Toolbar Susunan + Acak Urutan */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-600">
+                      {teacherQueues.length} Antrean Giliran
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleShuffleTeacherQueues}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs font-bold cursor-pointer active:scale-95 transition-all"
+                    >
+                      <Shuffle className="w-3.5 h-3.5" />
+                      <span>Acak Urutan</span>
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                    {teacherQueues.map((q, qIdx) => (
+                      <div key={qIdx} className="p-3 bg-white space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-lg border text-xs font-bold ${accent.softBadge}`}
+                          >
+                            Antrean #{qIdx + 1}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveTeacherQueue(qIdx, -1)}
+                              disabled={qIdx === 0}
+                              aria-label="Naikkan urutan"
+                              className="min-w-[34px] min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 hover:bg-white text-slate-700 flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveTeacherQueue(qIdx, 1)}
+                              disabled={qIdx === teacherQueues.length - 1}
+                              aria-label="Turunkan urutan"
+                              className="min-w-[34px] min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 hover:bg-white text-slate-700 flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            {teacherQueues.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTeacherQueues((prev) =>
+                                    prev.filter((_, i) => i !== qIdx)
+                                  )
+                                }
+                                aria-label="Hapus antrean"
+                                className="min-w-[34px] min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 hover:bg-rose-50 hover:text-rose-600 text-slate-500 flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {Array.from({ length: teachersPerSession }).map(
+                            (_, sIdx) => {
+                              const slot = q.slots[sIdx] || {
+                                teacher: null,
+                                substitute: null,
+                              };
+                              return (
+                                <div
+                                  key={sIdx}
+                                  className="p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setTeacherSearchQuery('');
+                                        setTeacherPickerTarget({
+                                          queueIdx: qIdx,
+                                          slotIdx: sIdx,
+                                          isSubstitute: false,
+                                        });
+                                      }}
+                                      className="flex-1 text-left min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-slate-300 text-xs font-semibold text-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                                    >
+                                      <span className="truncate">
+                                        {slot.teacher
+                                          ? slot.teacher.fullName
+                                          : `Pilih Ustadz ${
+                                              teachersPerSession > 1
+                                                ? `#${sIdx + 1}`
+                                                : ''
+                                            }...`}
+                                      </span>
+                                      <UserPlus className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                    </button>
+                                  </div>
+
+                                  {slot.teacher && (
+                                    <div className="flex items-center justify-between text-xs px-1">
+                                      {slot.substitute ? (
+                                        <>
+                                          <span className="text-amber-700 font-medium flex items-center gap-1 truncate">
+                                            <UserCheck className="w-3 h-3 shrink-0" />
+                                            Badal: {slot.substitute.fullName}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setTeacherQueues((prev) =>
+                                                prev.map((row, rI) =>
+                                                  rI === qIdx
+                                                    ? {
+                                                        ...row,
+                                                        slots: row.slots.map(
+                                                          (sl, slI) =>
+                                                            slI === sIdx
+                                                              ? {
+                                                                  ...sl,
+                                                                  substitute: null,
+                                                                }
+                                                              : sl
+                                                        ),
+                                                      }
+                                                    : row
+                                                )
+                                              )
+                                            }
+                                            className="text-slate-500 hover:text-rose-600 font-semibold shrink-0 ml-2 cursor-pointer"
+                                          >
+                                            Hapus
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setTeacherSearchQuery('');
+                                            setTeacherPickerTarget({
+                                              queueIdx: qIdx,
+                                              slotIdx: sIdx,
+                                              isSubstitute: true,
+                                            });
+                                          }}
+                                          className="text-slate-500 hover:text-amber-700 font-medium cursor-pointer"
+                                        >
+                                          + Badal cadangan (opsional)
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            }
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTeacherQueues((prev) => [
+                        ...prev,
+                        {
+                          title: `Antrean #${prev.length + 1}`,
+                          slots: Array.from(
+                            { length: teachersPerSession },
+                            () => ({ teacher: null, substitute: null })
+                          ),
+                        },
+                      ])
+                    }
+                    className="w-full min-h-[42px] rounded-xl border border-dashed border-slate-300 hover:border-slate-400 text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Tambah Antrean Ustadz (#{teacherQueues.length + 1})</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Section 3: Materi Kajian (Opsional — Default Kurikulum Bulanan) */}
+            <div className="px-4 sm:px-6 py-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <BookOpen className={`w-4 h-4 ${accent.iconColor}`} />
+                  3. Materi Kajian
+                </span>
+                <span className="text-xs text-slate-500">Opsional jika pakai target bulanan</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setMaterialSourceMode('MONTHLY_CURRICULUM')}
+                  className={`p-3 rounded-xl border text-left space-y-1 cursor-pointer transition-all ${
+                    materialSourceMode === 'MONTHLY_CURRICULUM'
+                      ? accent.softBadge
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900">
+                      Kurikulum Bulanan Otomatis
+                    </span>
+                    {materialSourceMode === 'MONTHLY_CURRICULUM' && (
+                      <Check className="w-4 h-4 shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Materi tiap sesi otomatis mengikuti target kurikulum bulanan berjalan.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMaterialSourceMode('INLINE')}
+                  className={`p-3 rounded-xl border text-left space-y-1 cursor-pointer transition-all ${
+                    materialSourceMode !== 'MONTHLY_CURRICULUM'
+                      ? accent.softBadge
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900">
+                      Putar Silabus / Kitab Khusus
+                    </span>
+                    {materialSourceMode !== 'MONTHLY_CURRICULUM' && (
+                      <Check className="w-4 h-4 shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Susun daftar kitab bergilir langsung atau pakai template dari Pustaka.
+                  </p>
+                </button>
+              </div>
+
+              {materialSourceMode !== 'MONTHLY_CURRICULUM' && (
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex p-0.5 rounded-lg bg-white border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => setMaterialSourceMode('INLINE')}
+                        className={`px-2.5 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                          materialSourceMode === 'INLINE'
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        Susun Silabus Langsung
+                      </button>
+                      {materialRollings.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setMaterialSourceMode('TEMPLATE')}
+                          className={`px-2.5 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                            materialSourceMode === 'TEMPLATE'
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          Pakai Template Materi
+                        </button>
+                      )}
+                    </div>
+
+                    {materialSourceMode === 'INLINE' && (
+                      <select
+                        value={materialRollingType}
+                        onChange={(e) =>
+                          setMaterialRollingType(
+                            e.target.value as RollingIntervalType
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-800"
+                      >
+                        <option value="PER_PENGAJIAN">Ganti Tiap Sesi</option>
+                        <option value="MINGGUAN">Ganti Mingguan</option>
+                        <option value="BULANAN">Ganti Bulanan</option>
+                      </select>
+                    )}
+                  </div>
+
+                  {materialSourceMode === 'TEMPLATE' ? (
+                    <select
+                      value={materialTemplateId}
+                      onChange={(e) => setMaterialTemplateId(e.target.value)}
+                      className={`${ROLLING_FIELD_SELECT_CLASS} bg-white font-semibold`}
+                    >
+                      <option value="">-- Pilih Template Materi --</option>
+                      {materialRollings.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} ({m.queues?.length || 0} Antrean · {m.rollingType})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="space-y-2">
+                      {materialQueues.map((q, qIdx) => (
+                        <div
+                          key={qIdx}
+                          className="p-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMaterialSearchQuery('');
+                              setMaterialPickerTarget({ queueIdx: qIdx, slotIdx: 0 });
+                            }}
+                            className="flex-1 text-left text-xs font-semibold text-slate-800 truncate cursor-pointer"
+                          >
+                            <span className="text-slate-400 mr-1.5">
+                              #{qIdx + 1}
+                            </span>
+                            {q.slots[0] ? (
+                              <span>{q.slots[0].title}</span>
+                            ) : (
+                              <span className="text-slate-400">
+                                Klik untuk pilih materi...
+                              </span>
+                            )}
+                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveMaterialQueue(qIdx, -1)}
+                              disabled={qIdx === 0}
+                              className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveMaterialQueue(qIdx, 1)}
+                              disabled={qIdx === materialQueues.length - 1}
+                              className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            {materialQueues.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMaterialQueues((prev) =>
+                                    prev.filter((_, i) => i !== qIdx)
+                                  )
+                                }
+                                className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMaterialQueues((prev) => [
+                            ...prev,
+                            {
+                              title: `Antrean #${prev.length + 1}`,
+                              slots: Array(itemsPerSession).fill(null),
+                            },
+                          ])
+                        }
+                        className="w-full min-h-[38px] rounded-xl border border-dashed border-slate-300 bg-white text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        + Tambah Materi (#{materialQueues.length + 1})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {errorMessage && (
+            <div className="px-4 sm:px-6 py-2.5 border-t border-slate-100 bg-white">
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{errorMessage}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Sticky Footer */}
+          <div className="border-t border-slate-200/80 bg-white px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shrink-0">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <span className="text-xs text-slate-500">
+                {teacherSourceMode === 'INLINE'
+                  ? `${teacherQueues.length} Giliran Ustadz`
+                  : 'Template Ustadz'}{' '}
+                ·{' '}
+                {materialSourceMode === 'MONTHLY_CURRICULUM'
+                  ? 'Kurikulum Bulanan'
+                  : 'Silabus Khusus'}
+              </span>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSubmit(false)}
+                  disabled={isPending}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {isPending ? 'Menyimpan...' : 'Simpan Program'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSubmit(true)}
+                  disabled={isPending}
+                  className={`min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50 flex items-center gap-1.5 ${accent.primaryButton}`}
+                >
+                  {isPending ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>Simpan &amp; Generate →</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-Modal: Pilih Ustadz Cepat */}
+      {teacherPickerTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="!mt-0 fixed inset-0 z-[85] bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTeacherPickerTarget(null);
+          }}
+        >
+          <div className="w-full max-w-lg bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[82dvh]">
+            <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                {teacherPickerTarget.isSubstitute
+                  ? 'Pilih Ustadz Badal Cadangan'
+                  : `Pilih Ustadz — Antrean #${teacherPickerTarget.queueIdx + 1}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTeacherPickerTarget(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-slate-100 space-y-2">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={teacherSearchQuery}
+                  onChange={(e) => setTeacherSearchQuery(e.target.value)}
+                  placeholder="Cari nama Ustadz..."
+                  className={`${ROLLING_FIELD_INPUT_CLASS} pl-9 ${accent.inputFocus}`}
+                />
+              </div>
+              {allTeachers.length > scopedTeachers.length && (
+                <button
+                  type="button"
+                  onClick={() => setIncludeAllUnitTeachers((p) => !p)}
+                  className={`text-xs font-semibold cursor-pointer ${accent.iconColor}`}
+                >
+                  {includeAllUnitTeachers
+                    ? `Tampilkan pengajar unit ini saja (${scopedTeachers.length})`
+                    : `Tampilkan lintas unit & wilayah induk (${allTeachers.length})`}
+                </button>
+              )}
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {pickerCandidateTeachers.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Tidak ada Ustadz yang cocok.
+                </div>
+              ) : (
+                pickerCandidateTeachers.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      const { queueIdx, slotIdx, isSubstitute } =
+                        teacherPickerTarget;
+                      setTeacherQueues((prev) =>
+                        prev.map((q, qI) =>
+                          qI === queueIdx
+                            ? {
+                                ...q,
+                                slots: q.slots.map((sl, slI) =>
+                                  slI === slotIdx
+                                    ? isSubstitute
+                                      ? { ...sl, substitute: t }
+                                      : { ...sl, teacher: t }
+                                    : sl
+                                ),
+                              }
+                            : q
+                        )
+                      );
+                      setTeacherPickerTarget(null);
+                    }}
+                    className="w-full min-h-[46px] px-4 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                        {t.fullName}
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        {t.organization?.name || 'Pusat'}
+                      </p>
+                    </div>
+                    <Plus className="w-4 h-4 text-slate-400 shrink-0" />
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sub-Modal: Pilih Materi Cepat */}
+      {materialPickerTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="!mt-0 fixed inset-0 z-[85] bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMaterialPickerTarget(null);
+          }}
+        >
+          <div className="w-full max-w-lg bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[82dvh]">
+            <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Pilih Materi — Antrean #{materialPickerTarget.queueIdx + 1}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMaterialPickerTarget(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-slate-100">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={materialSearchQuery}
+                  onChange={(e) => setMaterialSearchQuery(e.target.value)}
+                  placeholder="Cari judul materi atau jenjang..."
+                  className={`${ROLLING_FIELD_INPUT_CLASS} pl-9 ${accent.inputFocus}`}
+                />
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {pickerCandidateMaterials.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Tidak ada materi yang cocok.
+                </div>
+              ) : (
+                pickerCandidateMaterials.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      const { queueIdx, slotIdx } = materialPickerTarget;
+                      setMaterialQueues((prev) =>
+                        prev.map((q, qI) =>
+                          qI === queueIdx
+                            ? {
+                                ...q,
+                                slots: q.slots.map((sl, slI) =>
+                                  slI === slotIdx ? m : sl
+                                ),
+                              }
+                            : q
+                        )
+                      );
+                      setMaterialPickerTarget(null);
+                    }}
+                    className="w-full min-h-[46px] px-4 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                        {m.title}
+                      </p>
+                      {m.targetGeneration && (
+                        <p className="text-xs text-slate-500 truncate">
+                          Jenjang: {m.targetGeneration.name}
+                        </p>
+                      )}
+                    </div>
+                    <Plus className="w-4 h-4 text-slate-400 shrink-0" />
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>,
+    document.body
+  );
+}

@@ -1,48 +1,34 @@
 import React from 'react';
-import { redirect } from 'next/navigation';
-import { createClient } from '@/lib/supabase/server';
-import prisma from '@/lib/prisma';
-import TeacherRollingListView from '@/components/jadwal/rolling-pengajar/TeacherRollingListView';
 import PageContainer from '@/components/ui/PageContainer';
+import TeacherRollingListView from '@/components/jadwal/rolling-pengajar/TeacherRollingListView';
+import { requireRollingPageContext } from '@/app/(protected)/jadwal/lib/rolling-auth';
 import { getTeacherRollings } from './actions';
 
+export const dynamic = 'force-dynamic';
+
 export const metadata = {
-  title: 'Rolling Pengajar Pengajian | Sistem Pengajian Terstruktur',
+  title: 'Pustaka Template Pengajar Rolling | Sistem Pengajian Terstruktur',
   description: 'Konfigurasi antrean dewan pengajar/ustadz bergulir per pengajian, mingguan, dan bulanan.',
 };
 
-import { getAuthUserLean as getEffectiveAuthUser } from '@/lib/auth';
+interface PageProps {
+  searchParams: Promise<{ role?: string }>;
+}
 
-export default async function RollingPengajarPage() {
-  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
+export default async function RollingPengajarPage({ searchParams }: PageProps) {
+  const resolvedParams = await searchParams;
+  const ctx = await requireRollingPageContext(resolvedParams?.role);
 
-  if (!user || !userProfile || !effectiveUserId) {
-    redirect('/login');
-  }
-
-  const roleCodes = userProfile.roles.map((r) => r.role);
-  const canManage =
-    roleCodes.includes('ADMIN_MASTER') ||
-    roleCodes.includes('PJ_DAERAH') ||
-    roleCodes.includes('PJ_DESA') ||
-    roleCodes.includes('PJ_KELOMPOK');
-
-  if (!canManage) {
-    redirect('/jadwal');
-  }
-
-  // Ambil data rolling pengajar
-  const { data: rollings = [] } = await getTeacherRollings({
-    userId: effectiveUserId,
-    organizationId: userProfile.organizationId,
-    roleCodes: roleCodes as any,
-  });
+  const rollingsRes = await getTeacherRollings();
 
   return (
     <PageContainer variant="wide" className="px-3 sm:px-6 space-y-6">
       <TeacherRollingListView
-        initialRollings={rollings}
-        canManage={canManage}
+        initialRollings={rollingsRes.data || []}
+        canManage={true}
+        scopedOrganizations={ctx.scopedOrganizations}
+        userOrganizationId={ctx.userOrganizationId}
+        roleCodes={ctx.roleCodes}
       />
     </PageContainer>
   );

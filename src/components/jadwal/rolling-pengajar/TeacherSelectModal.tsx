@@ -78,7 +78,7 @@ export default function TeacherSelectModal({
       .finally(() => {
         setIsLoading(false);
       });
-  }, [isOpen]);
+  }, [isOpen, initialSelectedIds]);
 
   // Filter pengajar berdasarkan pencarian, tingkatan wilayah, dan peran
   const filteredTeachers = useMemo(() => {
@@ -182,7 +182,7 @@ export default function TeacherSelectModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 sm:p-6 overflow-y-auto animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-[85] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-xs sm:p-4 overflow-y-auto animate-in fade-in duration-150">
       <div className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl border border-slate-100 flex flex-col max-h-[90vh] overflow-hidden">
         {/* Header Modal */}
         <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between bg-white sticky top-0 z-10">

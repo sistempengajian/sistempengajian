@@ -1,104 +1,114 @@
 'use client';
 
-import React, { useState, useEffect, useTransition, useCallback } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useTransition,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Calendar,
   Clock,
   Sparkles,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Loader2,
-  Eye,
   Zap,
-  Info,
   ChevronDown,
   ChevronRight,
   MapPin,
-  Users,
-  BookOpen,
+  Shuffle,
+  ListOrdered,
+  RefreshCw,
 } from 'lucide-react';
 import { DateRangePicker, type DateRange } from '@/components/ui/DateRangePicker';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import {
   getRollingPengajianForSchedule,
   previewRollingScheduleSessions,
   generateAndSaveRollingSchedule,
   type PreviewInput,
+  type RollingBatchConflictItem,
 } from '@/app/(protected)/jadwal/rolling-jadwal/actions';
-import { getRoleRollingTheme } from '@/lib/theme';
-
-// ── Types ─────────────────────────────────────────────────────────────────────
+import {
+  addDaysToWibDateStr,
+  addMinutesToWibTime,
+  computeEndDateForMonthsWib,
+  formatWibDateInput,
+  getWibDurationMinutes,
+  parseWibDateTime,
+  type MonthlyWeekOrdinal,
+} from '@/lib/schedule-wib';
+import {
+  resolveRollingUiAccent,
+  ROLLING_FIELD_INPUT_CLASS,
+  ROLLING_FIELD_SELECT_CLASS,
+  ROLLING_FIELD_LABEL_CLASS,
+  getIntervalLabel,
+} from '../rolling-shared/rollingTheme';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: () => void;
-  /** Jika diberikan, langsung pre-pilih blueprint ini */
   initialBlueprintId?: string | null;
   roleCodes?: string[];
 }
 
-type BlueprintOption = Awaited<
-  ReturnType<typeof getRollingPengajianForSchedule>
->['data'] extends infer D ? (D extends any[] ? D[number] : never) : never;
+type BlueprintOption = NonNullable<
+  Awaited<ReturnType<typeof getRollingPengajianForSchedule>>['data']
+>[number];
 
 type PreviewData = {
   totalSessions: number;
   totalMaterialRotations: number;
   totalTeacherRotations: number;
-  sessionDates: string[]; // ISO strings
-  sampleSessions?: {
+  sessionDates: string[];
+  sampleSessions: {
     date: string;
     dayName: string;
     timeRange: string;
     materialTitle: string;
     teacherName: string;
     stepOrder: number;
+    teacherStepOrder: number;
   }[];
 };
 
-// ── Constants ─────────────────────────────────────────────────────────────────
-
 const DAY_LABELS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', "Jum'", 'Sab'];
-const DAY_COLORS = [
-  'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
-  'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
-  'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
-  'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
-  'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
-  'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
-  'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
+const DURATION_PRESETS = [60, 90, 120] as const;
+const MONTHLY_WEEK_OPTIONS: Array<{ value: MonthlyWeekOrdinal; label: string }> = [
+  { value: 1, label: 'Ke-1' },
+  { value: 2, label: 'Ke-2' },
+  { value: 3, label: 'Ke-3' },
+  { value: 4, label: 'Ke-4' },
+  { value: 'LAST', label: 'Terakhir' },
 ];
-const DAY_ACTIVE = [
-  'bg-emerald-600 border-emerald-600 text-white shadow-xs',
-  'bg-emerald-600 border-emerald-600 text-white shadow-xs',
-  'bg-emerald-600 border-emerald-600 text-white shadow-xs',
-  'bg-emerald-600 border-emerald-600 text-white shadow-xs',
-  'bg-emerald-600 border-emerald-600 text-white shadow-xs',
-  'bg-emerald-600 border-emerald-600 text-white shadow-xs',
-  'bg-emerald-600 border-emerald-600 text-white shadow-xs',
-];
+const RANGE_MONTH_PRESETS = [1, 3, 6, 12] as const;
 
-function formatDate(iso: string) {
+function parseYmdToPickerDate(ymd: string): Date {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+function formatShortWibDate(iso: string) {
   return new Date(iso).toLocaleDateString('id-ID', {
-    weekday: 'short', day: 'numeric', month: 'short',
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
     timeZone: 'Asia/Jakarta',
   });
 }
 
-const SCOPE_LABELS: Record<string, string> = {
-  KELAS: 'Per Kelas',
-  GENERASI: 'Per Generasi',
-  WILAYAH_UMUM: 'Umum Se-wilayah',
-};
-
-const ROLLING_TYPE_LABELS: Record<string, string> = {
-  PER_PENGAJIAN: 'Per Pengajian',
-  MINGGUAN: 'Mingguan',
-  BULANAN: 'Bulanan',
-};
-
-// ── Component ─────────────────────────────────────────────────────────────────
+function makeFreshSeed(): number {
+  return Math.floor(Date.now() % 2147483647) || 13579;
+}
 
 export default function RollingScheduleGeneratorModal({
   isOpen,
@@ -107,513 +117,868 @@ export default function RollingScheduleGeneratorModal({
   initialBlueprintId,
   roleCodes = [],
 }: Props) {
-  const theme = getRoleRollingTheme(roleCodes);
+  const accent = useMemo(() => resolveRollingUiAccent(roleCodes), [roleCodes]);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
 
-  // ── Data ──────────────────────────────────────────────────────────────────
   const [blueprints, setBlueprints] = useState<BlueprintOption[]>([]);
   const [isLoadingBlueprints, setIsLoadingBlueprints] = useState(false);
 
-  // ── Form state ────────────────────────────────────────────────────────────
-  const [selectedBlueprintId, setSelectedBlueprintId] = useState(initialBlueprintId ?? '');
-  const [selectedDays, setSelectedDays] = useState<number[]>([0]); // Ahad default
-  const [startTime, setStartTime] = useState('18:30');
-  const [endTime, setEndTime] = useState('20:00');
-  const [dateRange, setDateRange] = useState<DateRange>({ startDate: null, endDate: null });
+  // Form state
+  const [selectedBlueprintId, setSelectedBlueprintId] = useState('');
+  const [selectedDays, setSelectedDays] = useState<number[]>([0]);
+  const [frequencyMode, setFrequencyMode] = useState<'ALL_WEEKS' | 'MONTHLY_ORDINAL'>('ALL_WEEKS');
+  const [monthlyWeeks, setMonthlyWeeks] = useState<MonthlyWeekOrdinal[]>([1]);
+  const [startTime, setStartTime] = useState('19:30');
+  const [endTime, setEndTime] = useState('21:00');
+  const [dateRange, setDateRange] = useState<DateRange>({
+    startDate: null,
+    endDate: null,
+  });
   const [startMaterialStep, setStartMaterialStep] = useState(0);
   const [startTeacherStep, setStartTeacherStep] = useState(0);
+  const [shuffleTeachers, setShuffleTeachers] = useState(false);
+  const [shuffleSeed, setShuffleSeed] = useState<number>(20261129);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  // ── Preview state ─────────────────────────────────────────────────────────
+  // Preview state
   const [preview, setPreview] = useState<PreviewData | null>(null);
+  const [conflicts, setConflicts] = useState<RollingBatchConflictItem[]>([]);
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [isPreviewPending, startPreviewTransition] = useTransition();
 
-  // ── Submit state ──────────────────────────────────────────────────────────
+  // Submit state
   const [isSubmitPending, startSubmitTransition] = useTransition();
   const [submitResult, setSubmitResult] = useState<{
     success: boolean;
     message: string;
   } | null>(null);
 
-  // ── Load blueprints on open ───────────────────────────────────────────────
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useBodyModalLock(isOpen && mounted);
+  useFocusTrap(
+    isOpen && mounted,
+    modalRef,
+    isSubmitPending ? undefined : onClose
+  );
+
+  const applyBlueprintDefaults = useCallback((bp: BlueprintOption) => {
+    const cursor = bp.resumeCursor;
+    setStartMaterialStep(cursor.nextMaterialStep);
+    setStartTeacherStep(cursor.nextTeacherStep);
+    setStartTime(cursor.suggestedStartTime || '19:30');
+    setEndTime(cursor.suggestedEndTime || '21:00');
+
+    const startWib = parseWibDateTime(cursor.suggestedStartDate, '12:00');
+    const endWibStr = addDaysToWibDateStr(cursor.suggestedStartDate, 27);
+    setDateRange({
+      startDate: parseYmdToPickerDate(cursor.suggestedStartDate),
+      endDate: parseYmdToPickerDate(endWibStr),
+    });
+    setSelectedDays([startWib.getDay()]);
+    setShuffleSeed(makeFreshSeed());
+  }, []);
+
+  // Selalu muat blueprint terbaru tiap modal dibuka (cegah stale cache)
   useEffect(() => {
     if (!isOpen) return;
-    if (blueprints.length > 0) return;
+
+    let cancelled = false;
     setIsLoadingBlueprints(true);
+    setPreview(null);
+    setConflicts([]);
+    setPreviewError(null);
+    setSubmitResult(null);
+    setShuffleTeachers(false);
+    setFrequencyMode('ALL_WEEKS');
+    setMonthlyWeeks([1]);
+    setShowAdvanced(false);
+
     getRollingPengajianForSchedule().then((res) => {
+      if (cancelled) return;
       if (res.success && res.data) {
         setBlueprints(res.data);
-        if (initialBlueprintId) {
-          const found = res.data.find((b) => b.id === initialBlueprintId);
-          if (found) setSelectedBlueprintId(found.id);
+        const preferred =
+          (initialBlueprintId &&
+            res.data.find((b) => b.id === initialBlueprintId)) ||
+          (res.data.length === 1 ? res.data[0] : null);
+        if (preferred) {
+          setSelectedBlueprintId(preferred.id);
+          applyBlueprintDefaults(preferred);
+        } else {
+          setSelectedBlueprintId('');
         }
+      } else if (res.error) {
+        setPreviewError(res.error);
       }
       setIsLoadingBlueprints(false);
     });
-  }, [isOpen, initialBlueprintId, blueprints.length]);
 
-  // ── Reset on close ────────────────────────────────────────────────────────
-  useEffect(() => {
-    if (!isOpen) {
-      setPreview(null);
-      setPreviewError(null);
-      setSubmitResult(null);
-      setSelectedBlueprintId(initialBlueprintId ?? '');
-      setSelectedDays([0]);
-      setStartTime('18:30');
-      setEndTime('20:00');
-      setDateRange({ startDate: null, endDate: null });
-      setStartMaterialStep(0);
-      setStartTeacherStep(0);
-      setShowAdvanced(false);
-    }
-  }, [isOpen, initialBlueprintId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, initialBlueprintId, applyBlueprintDefaults]);
 
-  const selectedBlueprint = blueprints.find((b) => b.id === selectedBlueprintId) ?? null;
+  const selectedBlueprint = useMemo(
+    () => blueprints.find((b) => b.id === selectedBlueprintId) ?? null,
+    [blueprints, selectedBlueprintId]
+  );
 
-  // ── Build preview input ───────────────────────────────────────────────────
+  const durationMinutes = useMemo(() => {
+    const baseDate = formatWibDateInput(new Date());
+    const s = parseWibDateTime(baseDate, startTime);
+    const e = parseWibDateTime(baseDate, endTime);
+    return getWibDurationMinutes(s, e);
+  }, [startTime, endTime]);
+
+  const isTimeValid = useMemo(() => {
+    const baseDate = formatWibDateInput(new Date());
+    const s = parseWibDateTime(baseDate, startTime);
+    const e = parseWibDateTime(baseDate, endTime);
+    return e > s;
+  }, [startTime, endTime]);
+
+  const isMonthlyOrdinalValid =
+    frequencyMode === 'ALL_WEEKS' || monthlyWeeks.length > 0;
+
+  const isFormValid =
+    Boolean(selectedBlueprintId) &&
+    selectedDays.length > 0 &&
+    isMonthlyOrdinalValid &&
+    Boolean(dateRange.startDate) &&
+    Boolean(dateRange.endDate) &&
+    isTimeValid;
+
   const buildInput = useCallback((): PreviewInput | null => {
-    if (!selectedBlueprintId || selectedDays.length === 0 || !dateRange.startDate || !dateRange.endDate) return null;
+    if (
+      !selectedBlueprintId ||
+      selectedDays.length === 0 ||
+      !isMonthlyOrdinalValid ||
+      !dateRange.startDate ||
+      !dateRange.endDate ||
+      !isTimeValid
+    ) {
+      return null;
+    }
 
     const toYMD = (val: Date | string | null | undefined): string => {
       if (!val) return '';
       if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val)) return val;
-      const d = typeof val === 'string' ? new Date(val) : val;
-      const year = d.getFullYear();
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${year}-${month}-${day}`;
+      if (val instanceof Date) {
+        const y = val.getFullYear();
+        const m = String(val.getMonth() + 1).padStart(2, '0');
+        const d = String(val.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+      return formatWibDateInput(val);
     };
 
     return {
       rollingPengajianId: selectedBlueprintId,
       selectedDays,
+      monthlyWeeks:
+        frequencyMode === 'MONTHLY_ORDINAL' ? monthlyWeeks : undefined,
       startTime,
       endTime,
       startDate: toYMD(dateRange.startDate),
       endDate: toYMD(dateRange.endDate),
       startMaterialStep,
       startTeacherStep,
+      shuffleTeachers,
+      shuffleSeed,
       timeZone: 'Asia/Jakarta',
     };
-  }, [selectedBlueprintId, selectedDays, startTime, endTime, dateRange, startMaterialStep, startTeacherStep]);
+  }, [
+    selectedBlueprintId,
+    selectedDays,
+    isMonthlyOrdinalValid,
+    frequencyMode,
+    monthlyWeeks,
+    startTime,
+    endTime,
+    dateRange,
+    startMaterialStep,
+    startTeacherStep,
+    shuffleTeachers,
+    shuffleSeed,
+    isTimeValid,
+  ]);
 
-  // ── Preview handler ───────────────────────────────────────────────────────
-  function handlePreview() {
+  // Auto-Preview (debounced) setiap parameter lengkap berubah
+  useEffect(() => {
+    if (!isOpen || !isFormValid) {
+      setPreview(null);
+      setConflicts([]);
+      return;
+    }
+
     const inp = buildInput();
     if (!inp) return;
-    setPreviewError(null);
-    startPreviewTransition(async () => {
-      const res = await previewRollingScheduleSessions(inp);
-      if (res.success && res.data) {
-        setPreview({
-          totalSessions: res.data.summary.totalSessions,
-          totalMaterialRotations: res.data.summary.totalMaterialRotations,
-          totalTeacherRotations: res.data.summary.totalTeacherRotations,
-          sessionDates: res.data.summary.sessionDates.map((d) =>
-            d instanceof Date ? d.toISOString() : String(d)
-          ),
-          sampleSessions: res.data.summary.sampleSessions,
-        });
-      } else {
-        setPreviewError(res.error ?? 'Gagal memuat preview');
-      }
-    });
-  }
 
-  // ── Submit handler ────────────────────────────────────────────────────────
+    const timer = setTimeout(() => {
+      setPreviewError(null);
+      startPreviewTransition(async () => {
+        const res = await previewRollingScheduleSessions(inp);
+        if (res.success && res.data) {
+          setPreview({
+            totalSessions: res.data.summary.totalSessions,
+            totalMaterialRotations: res.data.summary.totalMaterialRotations,
+            totalTeacherRotations: res.data.summary.totalTeacherRotations,
+            sessionDates: res.data.summary.sessionDates.map((d) =>
+              d instanceof Date ? d.toISOString() : String(d)
+            ),
+            sampleSessions: res.data.summary.sampleSessions,
+          });
+          setConflicts(res.conflicts || []);
+        } else {
+          setPreviewError(res.error ?? 'Gagal menghitung preview.');
+        }
+      });
+    }, 220);
+
+    return () => clearTimeout(timer);
+  }, [isOpen, isFormValid, buildInput]);
+
+  const handleApplyDuration = (mins: number) => {
+    const base = formatWibDateInput(new Date());
+    const next = addMinutesToWibTime(base, startTime || '19:30', mins);
+    setEndTime(next.dateStr !== base ? '23:59' : next.timeStr);
+  };
+
+  const handleApplyMonthRangePreset = (months: number) => {
+    const startStr = dateRange.startDate
+      ? `${dateRange.startDate.getFullYear()}-${String(dateRange.startDate.getMonth() + 1).padStart(2, '0')}-${String(dateRange.startDate.getDate()).padStart(2, '0')}`
+      : formatWibDateInput(new Date());
+    const endStr =
+      months === 1
+        ? addDaysToWibDateStr(startStr, 27)
+        : computeEndDateForMonthsWib(startStr, months);
+    setDateRange({
+      startDate: parseYmdToPickerDate(startStr),
+      endDate: parseYmdToPickerDate(endStr),
+    });
+  };
+
   function handleGenerate() {
     const inp = buildInput();
     if (!inp) return;
     startSubmitTransition(async () => {
       const res = await generateAndSaveRollingSchedule(inp);
       if (res.success) {
-        setSubmitResult({ success: true, message: `Berhasil membuat ${res.totalCreated} sesi jadwal rolling!` });
+        setSubmitResult({
+          success: true,
+          message: `Berhasil membuat ${res.totalCreated} sesi jadwal rolling ke kalender!`,
+        });
         onSuccess?.();
       } else {
-        setSubmitResult({ success: false, message: res.error ?? 'Terjadi kesalahan' });
+        setSubmitResult({
+          success: false,
+          message: res.error ?? 'Gagal menyimpan jadwal rolling.',
+        });
       }
     });
   }
 
-  const isFormValid = !!selectedBlueprintId && selectedDays.length > 0 && !!dateRange.startDate && !!dateRange.endDate;
+  if (!isOpen || !mounted) return null;
 
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-white/95 backdrop-blur-xl animate-fade-in flex flex-col justify-between">
-      {/* Container Utama */}
-      <div className="max-w-7xl mx-auto w-full px-4 sm:px-8 py-6 sm:py-8 flex-1 flex flex-col justify-between space-y-6">
-        {/* ── Top Header Navigation Bar ── */}
-        <div className="flex items-center justify-between pb-5 border-b border-slate-200">
-          <div className="flex items-center gap-3.5">
-            <div></div>
-            <div>
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight">
-                  Generator Jadwal Rolling
-                </h2>
-              </div>
-              <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                Buat sesi jadwal otomatis dari blueprint Pengajian Rolling ke kalender terpadu.
-              </p>
-            </div>
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="generator-modal-title"
+      className="!mt-0 fixed inset-0 z-[75] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 animate-in fade-in duration-150"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isSubmitPending) onClose();
+      }}
+    >
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="w-full max-w-5xl bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200/90 flex flex-col max-h-[94dvh] sm:max-h-[90dvh] overflow-hidden outline-none animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+      >
+        {/* Header */}
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0 bg-white">
+          <div className="min-w-0">
+            <h2
+              id="generator-modal-title"
+              className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate"
+            >
+              Generate Periode Jadwal Rolling
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 truncate">
+              Simulasi otomatis &amp; pemeriksaan bentrok jadwal sebelum masuk ke kalender.
+            </p>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-600 hover:text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 transition-all cursor-pointer shadow-2xs"
-            aria-label="Tutup Modal"
+            disabled={isSubmitPending}
+            aria-label="Tutup generator jadwal"
+            className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-50"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* ── Body ── */}
-        <div className="flex-1 space-y-6">
-          {/* ── Pilih Blueprint ── */}
-          <section>
-            <h3 className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-blue-600" />
-              Pilih Blueprint Pengajian Rolling
-            </h3>
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto bg-white divide-y divide-slate-100">
+          {/* Pilihan Program */}
+          <div className="px-4 sm:px-6 py-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                1. Program Pengajian
+              </span>
+              {selectedBlueprint && (
+                <span className="text-xs text-slate-500 flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                  {selectedBlueprint.venuePlaceName}
+                </span>
+              )}
+            </div>
+
             {isLoadingBlueprints ? (
-              <div className="flex items-center gap-2 text-slate-500 text-sm py-4 bg-slate-50 border border-slate-200 rounded-2xl justify-center">
-                <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                Memuat daftar blueprint pengajian rolling...
+              <div className="flex items-center justify-center gap-2 py-4 text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/80">
+                <Loader2 className="w-4 h-4 animate-spin text-slate-500" />
+                <span>Memuat program pengajian...</span>
               </div>
             ) : blueprints.length === 0 ? (
-              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 text-center">
-                <p className="text-amber-800 text-sm font-medium">
-                  Belum ada blueprint Pengajian Rolling. Buat terlebih dahulu pada menu <strong>Pengajian Rolling (Tahap 3)</strong>.
-                </p>
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                Belum ada Program Pengajian Rolling aktif. Buat terlebih dahulu melalui tombol{' '}
+                <strong>+ Buat Program</strong>.
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {blueprints.map((bp) => {
-                  const isSelected = bp.id === selectedBlueprintId;
-                  return (
-                    <button
-                      key={bp.id}
-                      type="button"
-                      onClick={() => { setSelectedBlueprintId(bp.id); setStartMaterialStep(0); setStartTeacherStep(0); setPreview(null); }}
-                      className={`text-left w-full p-3.5 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between ${isSelected
-                        ? 'border-blue-500 bg-blue-50/70 ring-2 ring-blue-400/30 shadow-xs'
-                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 shadow-2xs'
-                        }`}
-                    >
-                      <div>
-                        <div className="flex flex-col items-start gap-2">
-                          <p className={`text-sm font-bold ${isSelected ? 'text-blue-900' : 'text-slate-800'}`}>
-                            {bp.name}
-                          </p>
-                          <div className="flex items-center gap-1 text-xs text-slate-500 shrink-0">
-                            <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                            <span className="">{bp.venuePlaceName}</span>
-                          </div>
-                        </div>
+              <select
+                value={selectedBlueprintId}
+                onChange={(e) => {
+                  const found = blueprints.find((b) => b.id === e.target.value);
+                  setSelectedBlueprintId(e.target.value);
+                  if (found) applyBlueprintDefaults(found);
+                }}
+                className={`${ROLLING_FIELD_SELECT_CLASS} font-semibold ${accent.inputFocus}`}
+              >
+                <option value="">-- Pilih Program Pengajian --</option>
+                {blueprints.map((bp) => (
+                  <option key={bp.id} value={bp.id}>
+                    {bp.name} ({bp.venuePlaceName} ·{' '}
+                    {bp.materialRolling ? 'Silabus Khusus' : 'Kurikulum Bulanan'})
+                  </option>
+                ))}
+              </select>
+            )}
 
-                        <div className="flex flex-wrap gap-1.5 mt-2">
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
-                            {SCOPE_LABELS[bp.targetScope] ?? bp.targetScope}
-                          </span>
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
-                            Materi: {bp.materialRolling ? ROLLING_TYPE_LABELS[bp.materialRolling.rollingType] : 'Kurikulum Bulanan'}
-                          </span>
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-semibold">
-                            Pengajar: {ROLLING_TYPE_LABELS[bp.teacherRolling.rollingType]}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Target classes/generations preview */}
-                      {isSelected && (
-                        <div className="mt-3 pt-2.5 border-t border-blue-200/60 flex flex-wrap gap-1">
-                          {bp.targetClasses.map((tc) => (
-                            <span key={tc.classId} className="text-[11px] px-1.5 py-0.5 bg-blue-100 text-blue-800 rounded font-medium">
-                              {tc.class.name}
-                            </span>
-                          ))}
-                          {bp.targetGenerations.map((tg) => (
-                            <span key={tg.generationId} className="text-[11px] px-1.5 py-0.5 bg-purple-100 text-purple-800 rounded font-medium">
-                              {tg.generation.name}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
+            {/* Banner Auto-Resume */}
+            {selectedBlueprint?.resumeCursor.hasPrevious && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="space-y-0.5 text-emerald-900">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Auto-Resume Giliran Terakhir Aktif</span>
+                  </p>
+                  <p className="text-emerald-800">
+                    Sesi lalu: {selectedBlueprint.resumeCursor.lastSessionDateLabel} (
+                    {selectedBlueprint.resumeCursor.lastTeacherName || 'Ustadz'} · Antrean #
+                    {selectedBlueprint.resumeCursor.lastTeacherStepOrder ?? 1}). Mulai otomatis di{' '}
+                    <strong>Antrean #{selectedBlueprint.resumeCursor.nextTeacherStep + 1}</strong>.
+                  </p>
+                </div>
               </div>
             )}
-          </section>
+          </div>
 
-          {selectedBlueprintId && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* ── Left Column: Konfigurasi Parameter (7 cols) ── */}
-              <div className="lg:col-span-7 space-y-6">
-                {/* ── Hari Rutin ── */}
-                <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <Calendar className="w-4 h-4 text-blue-600" />
-                    Hari Pengajian Rutin
-                  </h3>
-                  <div className="flex flex-wrap gap-2">
-                    {DAY_LABELS.map((label, idx) => {
-                      const active = selectedDays.includes(idx);
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => {
-                            setSelectedDays((prev) =>
-                              active ? prev.filter((d) => d !== idx) : [...prev, idx]
-                            );
-                            setPreview(null);
-                          }}
-                          className={`px-3.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${active ? DAY_ACTIVE[idx] : DAY_COLORS[idx]
-                            }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
+          {selectedBlueprint && (
+            <div className="px-4 sm:px-6 py-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Kiri: Parameter Jadwal */}
+              <div className="lg:col-span-6 space-y-4">
+                {/* Mode Rotasi Ustadz: Berurutan vs Acak Adil */}
+                <div className="space-y-2">
+                  <span className={ROLLING_FIELD_LABEL_CLASS}>
+                    Urutan Penugasan Ustadz
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200/70">
+                    <button
+                      type="button"
+                      onClick={() => setShuffleTeachers(false)}
+                      className={`min-h-[38px] px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                        !shuffleTeachers
+                          ? 'bg-white text-slate-900 shadow-2xs border border-slate-200'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <ListOrdered className="w-3.5 h-3.5" />
+                      <span>Berurutan</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShuffleTeachers(true);
+                        if (!shuffleTeachers) setShuffleSeed(makeFreshSeed());
+                      }}
+                      className={`min-h-[38px] px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                        shuffleTeachers
+                          ? 'bg-white text-slate-900 shadow-2xs border border-slate-200'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Shuffle className="w-3.5 h-3.5" />
+                      <span>Acak Adil</span>
+                    </button>
                   </div>
-                  {selectedDays.length === 0 && (
-                    <p className="text-xs text-red-600 flex items-center gap-1 font-medium">
-                      <AlertCircle className="w-3.5 h-3.5" /> Pilih minimal 1 hari rutin
-                    </p>
-                  )}
-                </section>
+                  <p className="text-xs text-slate-500">
+                    {shuffleTeachers
+                      ? 'Setiap putaran siklus mengundi semua ustadz secara adil 1x tanpa jadwal berurutan yang sama.'
+                      : 'Mengikuti nomor antrean #1 sampai akhir secara berurutan.'}
+                  </p>
+                </div>
 
-                {/* ── Jam ── */}
-                <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-blue-600" />
-                    Jam Pengajian
-                  </h3>
-                  <div className="grid grid-cols-2 gap-3">
+                {/* Hari Rutin & Pola Pekan dalam Bulan */}
+                <div className="space-y-2.5">
+                  <div>
+                    <span className={ROLLING_FIELD_LABEL_CLASS}>Hari Rutin</span>
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {DAY_LABELS.map((label, idx) => {
+                        const active = selectedDays.includes(idx);
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() =>
+                              setSelectedDays((prev) =>
+                                active
+                                  ? prev.filter((d) => d !== idx)
+                                  : [...prev, idx].sort()
+                              )
+                            }
+                            className={`min-h-[40px] rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                              active
+                                ? accent.activePill
+                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {selectedDays.length === 0 && (
+                      <p className="text-xs text-rose-600 font-medium mt-1">
+                        Pilih minimal 1 hari pelaksanaan.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Frekuensi Pekan dalam Bulan */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-slate-600">
+                        Pekan dalam Bulan
+                      </span>
+                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 border border-slate-200/70">
+                        <button
+                          type="button"
+                          onClick={() => setFrequencyMode('ALL_WEEKS')}
+                          className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                            frequencyMode === 'ALL_WEEKS'
+                              ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Setiap Pekan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFrequencyMode('MONTHLY_ORDINAL')}
+                          className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                            frequencyMode === 'MONTHLY_ORDINAL'
+                              ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Pekan Tertentu
+                        </button>
+                      </div>
+                    </div>
+
+                    {frequencyMode === 'MONTHLY_ORDINAL' && (
+                      <div className="p-2.5 rounded-xl bg-slate-50/90 border border-slate-200/80 space-y-2">
+                        <div className="grid grid-cols-5 gap-1.5">
+                          {MONTHLY_WEEK_OPTIONS.map((opt) => {
+                            const active = monthlyWeeks.includes(opt.value);
+                            return (
+                              <button
+                                key={String(opt.value)}
+                                type="button"
+                                onClick={() =>
+                                  setMonthlyWeeks((prev) =>
+                                    active
+                                      ? prev.filter((w) => w !== opt.value)
+                                      : [...prev, opt.value]
+                                  )
+                                }
+                                className={`min-h-[38px] px-1.5 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                                  active
+                                    ? accent.activePill
+                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          {monthlyWeeks.length === 0 ? (
+                            <span className="text-rose-600 font-medium">
+                              Pilih minimal 1 pekan dalam bulan (mis. Ke-1).
+                            </span>
+                          ) : (
+                            'Mis. pilih Sab + Ke-1 untuk tiap Sabtu pertama di bulan kalender.'
+                          )}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Jam Mulai & Selesai WIB */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className={ROLLING_FIELD_LABEL_CLASS}>
+                      Waktu Pelaksanaan (WIB)
+                    </span>
+                    {durationMinutes > 0 && isTimeValid && (
+                      <span className="text-xs text-slate-500 font-medium">
+                        {durationMinutes} menit
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1.5">Jam Mulai</label>
+                      <span className="block text-xs text-slate-500 mb-1">Mulai</span>
                       <input
                         type="time"
                         value={startTime}
-                        onChange={(e) => { setStartTime(e.target.value); setPreview(null); }}
-                        className="w-full bg-slate-50/70 border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        onChange={(e) => setStartTime(e.target.value)}
+                        className={`${ROLLING_FIELD_INPUT_CLASS} tabular-nums ${accent.inputFocus}`}
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1.5">Jam Selesai</label>
+                      <span className="block text-xs text-slate-500 mb-1">Selesai</span>
                       <input
                         type="time"
                         value={endTime}
-                        onChange={(e) => { setEndTime(e.target.value); setPreview(null); }}
-                        className="w-full bg-slate-50/70 border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        onChange={(e) => setEndTime(e.target.value)}
+                        className={`${ROLLING_FIELD_INPUT_CLASS} tabular-nums ${accent.inputFocus}`}
                       />
                     </div>
                   </div>
-                </section>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs text-slate-500">Durasi:</span>
+                    {DURATION_PRESETS.map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => handleApplyDuration(mins)}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                          isTimeValid && durationMinutes === mins
+                            ? accent.softBadge
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-white'
+                        }`}
+                      >
+                        +{mins}m
+                      </button>
+                    ))}
+                  </div>
+                  {!isTimeValid && (
+                    <p className="text-xs text-rose-600 font-medium">
+                      Jam selesai harus lebih lambat dari jam mulai.
+                    </p>
+                  )}
+                </div>
 
-                {/* ── Rentang Tanggal ── */}
-                <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <Calendar className="w-4 h-4 text-blue-600" />
-                    Rentang Periode Tanggal
-                  </h3>
-                  <div className="bg-slate-50/50 border border-slate-200/80 rounded-2xl p-4 sm:p-5">
+                {/* Rentang Tanggal + Preset Durasi Periode */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-slate-600">
+                      Rentang Periode Tanggal
+                    </span>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {RANGE_MONTH_PRESETS.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => handleApplyMonthRangePreset(m)}
+                          className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-white text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+                        >
+                          +{m === 12 ? '1 Thn' : `${m} Bln`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="p-3 sm:p-4 rounded-xl bg-slate-50/70 border border-slate-200/80">
                     <DateRangePicker
                       value={dateRange}
-                      onChange={(range) => { setDateRange(range); setPreview(null); }}
+                      onChange={setDateRange}
                     />
                   </div>
-                </section>
+                </div>
 
-                {/* ── Advanced / Titik Awal Antrean ── */}
-                <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs">
+                {/* Pengaturan Lanjutan (Override Start Cursor) */}
+                <div>
                   <button
                     type="button"
-                    onClick={() => setShowAdvanced(!showAdvanced)}
-                    className="flex items-center gap-2 text-xs font-bold text-slate-700 hover:text-blue-600 transition-colors cursor-pointer"
+                    onClick={() => setShowAdvanced((p) => !p)}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-slate-900 cursor-pointer"
                   >
-                    {showAdvanced ? <ChevronDown className="w-4 h-4 text-blue-600" /> : <ChevronRight className="w-4 h-4 text-slate-400" />}
-                    Pengaturan Lanjutan (Titik Awal Antrean)
+                    {showAdvanced ? (
+                      <ChevronDown className="w-4 h-4" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4" />
+                    )}
+                    <span>Ubah Titik Awal Antrean Manual</span>
                   </button>
+
                   {showAdvanced && (
-                    <div className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
+                    <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
                       <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1.5">Mulai Antrean Materi</label>
-                        <select
-                          value={startMaterialStep}
-                          onChange={(e) => setStartMaterialStep(Number(e.target.value))}
-                          className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none"
-                        >
-                          {selectedBlueprint?.materialRolling ? (
-                            selectedBlueprint.materialRolling.queues.map((q, idx) => (
-                              <option key={q.stepOrder} value={idx}>
-                                Antrean #{q.stepOrder} {q.title ? `— ${q.title}` : ''}
-                              </option>
-                            ))
-                          ) : (
-                            <option value={0}>Otomatis Kurikulum Bulanan</option>
-                          )}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1.5">Mulai Antrean Pengajar</label>
+                        <label className={ROLLING_FIELD_LABEL_CLASS}>
+                          Mulai Antrean Ustadz
+                        </label>
                         <select
                           value={startTeacherStep}
-                          onChange={(e) => setStartTeacherStep(Number(e.target.value))}
-                          className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none"
+                          onChange={(e) =>
+                            setStartTeacherStep(Number(e.target.value))
+                          }
+                          className={`${ROLLING_FIELD_SELECT_CLASS} bg-white`}
                         >
-                          {selectedBlueprint?.teacherRolling.queues.map((q, idx) => (
+                          {selectedBlueprint.teacherRolling.queues.map((q, idx) => (
                             <option key={q.stepOrder} value={idx}>
-                              Antrean #{q.stepOrder} {q.title ? `— ${q.title}` : ''}
+                              Antrean #{q.stepOrder} —{' '}
+                              {q.items[0]?.teacher?.fullName || q.title}
                             </option>
                           ))}
                         </select>
                       </div>
+
+                      <div>
+                        <label className={ROLLING_FIELD_LABEL_CLASS}>
+                          Mulai Antrean Materi
+                        </label>
+                        <select
+                          value={startMaterialStep}
+                          onChange={(e) =>
+                            setStartMaterialStep(Number(e.target.value))
+                          }
+                          disabled={!selectedBlueprint.materialRolling}
+                          className={`${ROLLING_FIELD_SELECT_CLASS} bg-white disabled:opacity-60`}
+                        >
+                          {selectedBlueprint.materialRolling ? (
+                            selectedBlueprint.materialRolling.queues.map(
+                              (q, idx) => (
+                                <option key={q.stepOrder} value={idx}>
+                                  Antrean #{q.stepOrder} —{' '}
+                                  {q.items[0]?.material?.title || q.title}
+                                </option>
+                              )
+                            )
+                          ) : (
+                            <option value={0}>Kurikulum Bulanan Otomatis</option>
+                          )}
+                        </select>
+                      </div>
                     </div>
                   )}
-                </section>
+                </div>
               </div>
 
-              {/* ── Right Column: Preview Sesi & Summary (5 cols) ── */}
-              <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-8">
-                {/* ── Preview Sesi ── */}
-                <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                      <Eye className="w-4 h-4 text-blue-600" />
-                      Preview & Simulasi Sesi
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={handlePreview}
-                      disabled={!isFormValid || isPreviewPending}
-                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95"
-                    >
-                      {isPreviewPending ? (
-                        <><Loader2 className="w-3 h-3 animate-spin" /> Menghitung...</>
-                      ) : (
-                        <><></> Hitung Preview</>
+              {/* Kanan: Live Auto-Preview & Peringatan Bentrok */}
+              <div className="lg:col-span-6 space-y-3 lg:sticky lg:top-4">
+                <div className="rounded-2xl border border-slate-200/90 bg-white overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/70">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                      <Calendar className={`w-4 h-4 ${accent.iconColor}`} />
+                      <span>Preview Hasil Generate</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {isPreviewPending && (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />
                       )}
-                    </button>
+                      {shuffleTeachers && (
+                        <button
+                          type="button"
+                          onClick={() => setShuffleSeed(makeFreshSeed())}
+                          disabled={isPreviewPending}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer active:scale-95"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Acak Ulang</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {previewError && (
-                    <div className="flex items-center gap-2 bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-700">
+                    <div className="p-3 m-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
                       <AlertCircle className="w-4 h-4 shrink-0" />
-                      {previewError}
+                      <span>{previewError}</span>
                     </div>
                   )}
 
-                  {preview && !previewError && (
-                    <div className="bg-slate-50 border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
-                      {/* Summary chips */}
-                      <div className="grid grid-cols-3 divide-x divide-slate-200 bg-white">
-                        <div className="px-3 py-3 text-center">
-                          <p className="text-2xl font-black text-blue-600">{preview.totalSessions}</p>
-                          <p className="text-xs font-bold text-slate-500 mt-0.5">Total Sesi</p>
+                  {preview && !previewError ? (
+                    <div>
+                      <div className="grid grid-cols-3 divide-x divide-slate-100 border-b border-slate-100 text-center py-3">
+                        <div>
+                          <p className="text-xl font-black text-slate-900">
+                            {preview.totalSessions}
+                          </p>
+                          <p className="text-xs text-slate-500 font-medium">
+                            Total Sesi
+                          </p>
                         </div>
-                        <div className="px-3 py-3 text-center">
-                          <p className="text-2xl font-black text-emerald-600">{preview.totalMaterialRotations}</p>
-                          <p className="text-xs font-bold text-slate-500 mt-0.5">Rotasi Materi</p>
+                        <div>
+                          <p className="text-xl font-black text-slate-900">
+                            {preview.totalTeacherRotations}
+                          </p>
+                          <p className="text-xs text-slate-500 font-medium">
+                            Rotasi Ustadz
+                          </p>
                         </div>
-                        <div className="px-3 py-3 text-center">
-                          <p className="text-2xl font-black text-amber-600">{preview.totalTeacherRotations}</p>
-                          <p className="text-xs font-bold text-slate-500 mt-0.5">Rotasi Pengajar</p>
+                        <div>
+                          <p
+                            className={`text-xl font-black ${
+                              conflicts.length > 0
+                                ? 'text-amber-600'
+                                : 'text-emerald-600'
+                            }`}
+                          >
+                            {conflicts.length}
+                          </p>
+                          <p className="text-xs text-slate-500 font-medium">
+                            Bentrok
+                          </p>
                         </div>
                       </div>
 
-                      {/* Sample Session Simulation Preview */}
-                      {preview.sampleSessions && preview.sampleSessions.length > 0 && (
-                        <div className="border-t border-slate-200 bg-white p-3.5 space-y-2.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                              <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                              Simulasi Rotasi & Waktu Pertemuan:
+                      {conflicts.length > 0 && (
+                        <div className="m-3 p-3 rounded-xl bg-amber-50 border border-amber-300/80 text-xs text-amber-900 space-y-1">
+                          <p className="font-bold flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                            <span>
+                              {conflicts.length} potensi bentrok jadwal terdeteksi (non-blokir):
                             </span>
-                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-semibold">
-                              {startTime} - {endTime} WIB
-                            </span>
-                          </div>
-                          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                            {preview.sampleSessions.map((samp, sIdx) => (
-                              <div
-                                key={sIdx}
-                                className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2 rounded-xl bg-slate-50 border border-slate-100 hover:bg-slate-100/70 transition-colors text-xs"
-                              >
-                                <div className="flex items-center gap-2">
-                                  <span className="font-bold text-slate-800 w-28 shrink-0">
-                                    {samp.dayName}, {samp.date.split('-').reverse().join('/')}
-                                  </span>
-                                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold shrink-0">
-                                    Antrean #{samp.stepOrder}
-                                  </span>
-                                  <span className="text-slate-700 font-medium truncate max-w-[200px]" title={samp.materialTitle}>
-                                    {samp.materialTitle}
-                                  </span>
-                                </div>
-                                <div className="text-xs text-slate-500 shrink-0 sm:text-right">
-                                  Ust. {samp.teacherName}
-                                </div>
-                              </div>
+                          </p>
+                          <ul className="space-y-0.5 pl-5 max-h-24 overflow-y-auto text-amber-800">
+                            {conflicts.map((c, idx) => (
+                              <li key={`${c.existingScheduleId}-${idx}`}>
+                                <strong>{c.generatedDate}</strong>: bentrok dengan{' '}
+                                <span className="font-semibold">{c.existingTitle}</span> (
+                                {c.existingTimeLabel}) — {c.reasons.join(', ')}
+                              </li>
                             ))}
-                          </div>
+                          </ul>
                         </div>
                       )}
 
-                      {/* Session date list */}
+                      {preview.sampleSessions.length > 0 && (
+                        <div className="p-3 space-y-1.5 max-h-64 overflow-y-auto">
+                          {preview.sampleSessions.map((s, idx) => {
+                            const hasConflict = conflicts.some(
+                              (c) => c.generatedDate === s.date
+                            );
+                            return (
+                              <div
+                                key={`${s.date}-${idx}`}
+                                className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                                  hasConflict
+                                    ? 'bg-amber-50/70 border-amber-300/80'
+                                    : 'bg-slate-50/70 border-slate-200/70'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold text-slate-900 truncate">
+                                    {s.dayName}, {s.date.split('-').reverse().join('/')} ·{' '}
+                                    <span className="text-slate-500 font-normal">
+                                      {s.timeRange}
+                                    </span>
+                                  </div>
+                                  <div className="text-slate-600 truncate">
+                                    {s.materialTitle}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`shrink-0 px-2 py-0.5 rounded-lg border text-xs font-bold ${
+                                    hasConflict
+                                      ? 'bg-white border-amber-300 text-amber-800'
+                                      : accent.softBadge
+                                  }`}
+                                >
+                                  #{s.teacherStepOrder} {s.teacherName}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
                       {preview.sessionDates.length > 0 && (
-                        <div className="border-t border-slate-200 bg-slate-50">
+                        <div className="border-t border-slate-100 bg-slate-50/60">
                           <button
                             type="button"
-                            onClick={() => setPreviewExpanded(!previewExpanded)}
-                            className="w-full flex items-center justify-between px-4 py-2.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+                            onClick={() => setPreviewExpanded((p) => !p)}
+                            className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
                           >
                             <span>
-                              {previewExpanded ? 'Sembunyikan' : 'Lihat'} semua tanggal sesi ({preview.sessionDates.length} hari)
+                              {previewExpanded
+                                ? 'Sembunyikan semua tanggal'
+                                : `Lihat seluruh ${preview.sessionDates.length} tanggal sesi`}
                             </span>
-                            {previewExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                            {previewExpanded ? (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            )}
                           </button>
                           {previewExpanded && (
-                            <div className="px-4 pb-3 max-h-56 overflow-y-auto">
-                              <div className="flex flex-wrap gap-1.5">
-                                {preview.sessionDates.map((d) => (
-                                  <span key={d} className="text-[11px] px-2 py-0.5 bg-blue-50 text-blue-700 rounded-md border border-blue-200 font-medium">
-                                    {formatDate(d)}
-                                  </span>
-                                ))}
-                              </div>
+                            <div className="px-3.5 pb-3 flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
+                              {preview.sessionDates.map((d) => (
+                                <span
+                                  key={d}
+                                  className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700"
+                                >
+                                  {formatShortWibDate(d)}
+                                </span>
+                              ))}
                             </div>
                           )}
                         </div>
                       )}
                     </div>
+                  ) : (
+                    !previewError && (
+                      <div className="p-6 text-center text-xs text-slate-500">
+                        Lengkapi hari, jam, dan rentang tanggal untuk melihat simulasi otomatis.
+                      </div>
+                    )
                   )}
+                </div>
 
-                  {!preview && !previewError && !isPreviewPending && isFormValid && (
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500 flex items-start gap-2">
-                      <Info className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
-                      <span>
-                        Parameter form lengkap. Klik <strong>&ldquo;Hitung Preview&rdquo;</strong> untuk melihat simulasi jumlah sesi dan rotasi sebelum dieksekusi.
-                      </span>
-                    </div>
-                  )}
-                </section>
-
-                {/* ── Result message ── */}
                 {submitResult && (
-                  <div className={`flex items-center gap-2 rounded-2xl p-4 text-sm border ${submitResult.success
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold'
-                    : 'bg-red-50 border-red-200 text-red-800'
-                    }`}>
+                  <div
+                    role="alert"
+                    className={`p-3.5 rounded-xl border text-xs sm:text-sm font-semibold flex items-center gap-2 ${
+                      submitResult.success
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
                     {submitResult.success ? (
-                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     ) : (
-                      <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
                     )}
                     <span>{submitResult.message}</span>
                   </div>
@@ -623,37 +988,71 @@ export default function RollingScheduleGeneratorModal({
           )}
         </div>
 
-        {/* ── Footer ── */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-6 border-t border-slate-200">
-          <div className="flex items-center gap-2 text-xs text-slate-500 text-center sm:text-left">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
-            <span>Semua sesi jadwal yang digenerate akan terdistribusi ke kalender pengajian wilayah Anda secara otomatis.</span>
-          </div>
+        {/* Sticky Footer */}
+        <div className="border-t border-slate-200/80 bg-white px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shrink-0">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <span className="text-xs text-slate-500">
+              {selectedBlueprint
+                ? `Interval Ustadz: ${getIntervalLabel(
+                    selectedBlueprint.teacherRolling.rollingType
+                  )} · Materi: ${
+                    selectedBlueprint.materialRolling
+                      ? getIntervalLabel(selectedBlueprint.materialRolling.rollingType)
+                      : 'Kurikulum Bulanan'
+                  }`
+                : 'Pilih program terlebih dahulu'}
+            </span>
 
-          <div className="flex items-center gap-3 w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-300 transition-all cursor-pointer shadow-2xs"
-            >
-              Tutup
-            </button>
-
-            <button
-              type="button"
-              onClick={handleGenerate}
-              disabled={!isFormValid || isSubmitPending || !!submitResult?.success}
-              className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r ${theme.card4Button} ${theme.card4ButtonShadow} border ${theme.card4ButtonBorder} disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer active:scale-95`}
-            >
-              {isSubmitPending ? (
-                <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Membuat Sesi...</>
-              ) : (
-                <><Zap className="w-3.5 h-3.5" /> Generate Jadwal</>
-              )}
-            </button>
+            <div className="flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={isSubmitPending}
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                onClick={handleGenerate}
+                disabled={
+                  !isFormValid ||
+                  !preview ||
+                  preview.totalSessions === 0 ||
+                  isSubmitPending ||
+                  Boolean(submitResult?.success)
+                }
+                className={`min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all active:scale-95 disabled:opacity-50 disabled:pointer-events-none cursor-pointer flex items-center gap-2 ${
+                  conflicts.length > 0
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : accent.primaryButton
+                }`}
+              >
+                {isSubmitPending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Menyimpan...</span>
+                  </>
+                ) : conflicts.length > 0 ? (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    <span>
+                      Tetap Generate {preview?.totalSessions ?? 0} Sesi ({conflicts.length}{' '}
+                      Peringatan)
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-4 h-4" />
+                    <span>Generate {preview?.totalSessions ?? 0} Sesi</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
-      </div >
-    </div >
+      </div>
+    </div>,
+    document.body
   );
 }

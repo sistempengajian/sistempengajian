@@ -180,7 +180,7 @@ export default function MaterialSelectModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-[85] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 animate-in fade-in duration-150">
       <div className="bg-white w-full max-w-2xl max-h-[90vh] rounded-3xl shadow-xl border border-slate-200/80 flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
         {/* Header Modal */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3 bg-slate-50/70">

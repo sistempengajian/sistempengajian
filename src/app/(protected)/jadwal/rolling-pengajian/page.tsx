@@ -1,54 +1,59 @@
 import React from 'react';
-import { redirect } from 'next/navigation';
-import { createClient } from '@/lib/supabase/server';
-import prisma from '@/lib/prisma';
-import RollingPengajianListView from '@/components/jadwal/rolling-pengajian/RollingPengajianListView';
 import PageContainer from '@/components/ui/PageContainer';
+import UnifiedRollingHub, {
+  type UnifiedRollingTab,
+} from '@/components/jadwal/rolling-pengajian/UnifiedRollingHub';
+import { requireRollingPageContext } from '@/app/(protected)/jadwal/lib/rolling-auth';
 import { getRollingPengajianList, getRollingReferenceData } from './actions';
+import { getRollingJadwalBatches } from '../rolling-jadwal/actions';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata = {
-  title: 'Pengajian Rolling | Sistem Pengajian Terstruktur',
-  description: 'Blueprint terpadu kegiatan pengajian bergulir memadukan silabus materi dan dewan pengajar.',
+  title: 'Program Rolling Pengajian | Sistem Pengajian Terstruktur',
+  description:
+    'Pusat konfigurasi Program Pengajian Rolling, rotasi pengajar & materi, serta generator jadwal otomatis.',
 };
 
-import { getAuthUserLean as getEffectiveAuthUser } from '@/lib/auth';
+interface PageProps {
+  searchParams: Promise<{ role?: string; tab?: string }>;
+}
 
-export default async function RollingPengajianPage() {
-  const { authUser: user, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
+const VALID_TABS: UnifiedRollingTab[] = ['programs', 'history', 'templates'];
 
-  if (!user || !userProfile || !effectiveUserId) {
-    redirect('/login');
-  }
+export default async function RollingPengajianPage({ searchParams }: PageProps) {
+  const resolvedParams = await searchParams;
+  const ctx = await requireRollingPageContext(resolvedParams?.role);
 
-  const roleCodes = userProfile.roles.map((r) => r.role);
-  const canManage =
-    roleCodes.includes('ADMIN_MASTER') ||
-    roleCodes.includes('PJ_DAERAH') ||
-    roleCodes.includes('PJ_DESA') ||
-    roleCodes.includes('PJ_KELOMPOK');
+  const requestedTab = resolvedParams?.tab as UnifiedRollingTab | undefined;
+  const defaultTab: UnifiedRollingTab =
+    requestedTab && VALID_TABS.includes(requestedTab) ? requestedTab : 'programs';
 
-  if (!canManage) {
-    redirect('/jadwal');
-  }
-
-  const userCtx = {
-    userId: effectiveUserId,
-    organizationId: userProfile.organizationId,
-    roleCodes: roleCodes as any,
-  };
-
-  // Ambil data referensi & list pengajian rolling secara paralel tanpa duplicate auth
-  const [listRes, refRes] = await Promise.all([
-    getRollingPengajianList(userCtx),
-    getRollingReferenceData(userCtx),
+  const [listRes, refRes, batchesRes] = await Promise.all([
+    getRollingPengajianList(),
+    getRollingReferenceData(),
+    getRollingJadwalBatches(),
   ]);
+
+  const referenceData = refRes.data ?? {
+    classes: [],
+    generations: [],
+    materialRollings: [],
+    teacherRollings: [],
+    teachers: [],
+    materials: [],
+  };
 
   return (
     <PageContainer variant="wide" className="px-3 sm:px-6 space-y-6">
-      <RollingPengajianListView
-        initialList={listRes.data || []}
-        referenceData={refRes.data}
-        canManage={canManage}
+      <UnifiedRollingHub
+        defaultTab={defaultTab}
+        initialPrograms={listRes.data || []}
+        initialBatches={batchesRes.data || []}
+        referenceData={referenceData}
+        scopedOrganizations={ctx.scopedOrganizations}
+        userOrganizationId={ctx.userOrganizationId}
+        roleCodes={ctx.roleCodes}
       />
     </PageContainer>
   );

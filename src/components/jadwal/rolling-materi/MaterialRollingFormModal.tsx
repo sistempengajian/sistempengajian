@@ -1,29 +1,38 @@
 'use client';
 
-import React, { useState, useEffect, useTransition } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Layers,
   Plus,
-  Sparkles,
   Info,
-  Calendar,
-  Clock,
-  CalendarDays,
   AlertCircle,
   Save,
-  CheckCircle2,
+  ArrowUp,
+  ArrowDown,
+  Trash2,
+  BookOpen,
 } from 'lucide-react';
-import type { RollingIntervalType, TierLevel } from '@prisma/client';
+import type { RollingIntervalType } from '@prisma/client';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import StepperInput from './StepperInput';
-import MaterialQueueCard from './MaterialQueueCard';
 import MaterialSelectModal, { SelectedMaterialInfo } from './MaterialSelectModal';
 import {
   createMaterialRolling,
   updateMaterialRolling,
-  MaterialRollingInput
+  type MaterialRollingInput,
 } from '@/app/(protected)/jadwal/rolling-materi/actions';
 import { useToast } from '@/components/ui/Toast';
+import {
+  resolveRollingUiAccent,
+  ROLLING_FIELD_INPUT_CLASS,
+  ROLLING_FIELD_SELECT_CLASS,
+  ROLLING_FIELD_LABEL_CLASS,
+  getTierLabelId,
+  type RollingScopedOrganization,
+} from '../rolling-shared/rollingTheme';
 
 interface GenerationOption {
   id: string;
@@ -36,6 +45,9 @@ interface MaterialRollingFormModalProps {
   onClose: () => void;
   rollingToEdit?: any | null;
   generations?: GenerationOption[];
+  scopedOrganizations?: RollingScopedOrganization[];
+  userOrganizationId?: string | null;
+  roleCodes?: string[];
   onSuccess: () => void;
 }
 
@@ -50,15 +62,22 @@ export default function MaterialRollingFormModal({
   onClose,
   rollingToEdit,
   generations = [],
+  scopedOrganizations = [],
+  userOrganizationId = null,
+  roleCodes = [],
   onSuccess,
 }: MaterialRollingFormModalProps) {
   const isEditMode = Boolean(rollingToEdit);
+  const accent = useMemo(() => resolveRollingUiAccent(roleCodes), [roleCodes]);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
   const [isPending, startTransition] = useTransition();
   const toast = useToast();
 
-  // Form State
   const [name, setName] = useState('');
-  const [rollingType, setRollingType] = useState<RollingIntervalType>('PER_PENGAJIAN');
+  const [organizationId, setOrganizationId] = useState('');
+  const [rollingType, setRollingType] =
+    useState<RollingIntervalType>('PER_PENGAJIAN');
   const [itemsPerSession, setItemsPerSession] = useState<number>(1);
   const [targetGenerationId, setTargetGenerationId] = useState<string>('');
   const [queues, setQueues] = useState<QueueState[]>([
@@ -67,8 +86,6 @@ export default function MaterialRollingFormModal({
   ]);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  // Modal Pilih Materi State
   const [isMaterialModalOpen, setIsMaterialModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<{
     queueIndex: number;
@@ -76,12 +93,29 @@ export default function MaterialRollingFormModal({
     isBatch: boolean;
   } | null>(null);
 
-  // Inisialisasi saat modal dibuka / mode edit
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useBodyModalLock(isOpen && mounted);
+  useFocusTrap(
+    isOpen && mounted && !isMaterialModalOpen,
+    modalRef,
+    isPending ? undefined : onClose
+  );
+
   useEffect(() => {
     if (!isOpen) return;
 
     if (rollingToEdit) {
       setName(rollingToEdit.name || '');
+      setOrganizationId(
+        rollingToEdit.organizationId ||
+          rollingToEdit.organization?.id ||
+          userOrganizationId ||
+          scopedOrganizations[0]?.id ||
+          ''
+      );
       setRollingType(rollingToEdit.rollingType || 'PER_PENGAJIAN');
       const itemsCount = rollingToEdit.itemsPerSession || 1;
       setItemsPerSession(itemsCount);
@@ -90,7 +124,9 @@ export default function MaterialRollingFormModal({
       if (rollingToEdit.queues && rollingToEdit.queues.length >= 2) {
         const mappedQueues: QueueState[] = rollingToEdit.queues.map(
           (q: any, qIdx: number) => {
-            const slots: (SelectedMaterialInfo | null)[] = Array(itemsCount).fill(null);
+            const slots: (SelectedMaterialInfo | null)[] = Array(
+              itemsCount
+            ).fill(null);
             q.items?.forEach((it: any) => {
               if (it.slotIndex < itemsCount && it.material) {
                 slots[it.slotIndex] = {
@@ -116,8 +152,10 @@ export default function MaterialRollingFormModal({
         ]);
       }
     } else {
-      // Default new
       setName('');
+      setOrganizationId(
+        userOrganizationId || scopedOrganizations[0]?.id || ''
+      );
       setRollingType('PER_PENGAJIAN');
       setItemsPerSession(1);
       setTargetGenerationId('');
@@ -128,21 +166,16 @@ export default function MaterialRollingFormModal({
     }
 
     setErrorMessage(null);
-  }, [isOpen, rollingToEdit]);
+  }, [isOpen, rollingToEdit, userOrganizationId, scopedOrganizations]);
 
-  // Handler saat itemsPerSession berubah (menyesuaikan slot di tiap antrean)
   const handleItemsPerSessionChange = (newCount: number) => {
     setItemsPerSession(newCount);
     setQueues((prevQueues) =>
       prevQueues.map((q) => {
         const newSlots = [...q.slots];
         if (newCount > newSlots.length) {
-          // Tambah slot kosong
-          while (newSlots.length < newCount) {
-            newSlots.push(null);
-          }
+          while (newSlots.length < newCount) newSlots.push(null);
         } else if (newCount < newSlots.length) {
-          // Potong slot berlebih
           newSlots.length = newCount;
         }
         return { ...q, slots: newSlots };
@@ -150,139 +183,101 @@ export default function MaterialRollingFormModal({
     );
   };
 
-  // Handler tambah antrean baru (minimal 2 antrean default)
-  const handleAddQueue = () => {
-    const nextStep = queues.length + 1;
-    setQueues([
-      ...queues,
-      {
-        stepOrder: nextStep,
-        title: `Antrean #${nextStep}`,
-        slots: Array(itemsPerSession).fill(null),
-      },
-    ]);
-  };
-
-  // Handler hapus antrean (menjaga batas minimal 2)
-  const handleRemoveQueue = (queueIdx: number) => {
-    if (queues.length <= 2) {
-      toast.warning('Daftar antrean minimal harus memiliki 2 antrean rolling.');
-      return;
-    }
-    const updated = queues
-      .filter((_, idx) => idx !== queueIdx)
-      .map((q, idx) => ({
+  const handleMoveQueue = (queueIdx: number, delta: -1 | 1) => {
+    const targetIdx = queueIdx + delta;
+    if (targetIdx < 0 || targetIdx >= queues.length) return;
+    setQueues((prev) => {
+      const next = [...prev];
+      [next[queueIdx], next[targetIdx]] = [next[targetIdx], next[queueIdx]];
+      return next.map((q, idx) => ({
         ...q,
         stepOrder: idx + 1,
-        title: `Antrean #${idx + 1}`,
+        title: q.title.startsWith('Antrean #') ? `Antrean #${idx + 1}` : q.title,
       }));
-    setQueues(updated);
-  };
-
-  // Buka modal pilih materi untuk 1 slot spesifik
-  const handleSlotClick = (queueIndex: number, slotIndex: number) => {
-    setModalMode({
-      queueIndex,
-      slotIndex,
-      isBatch: false,
     });
-    setIsMaterialModalOpen(true);
   };
 
-  // Buka modal pilih materi sekaligus untuk seluruh slot pada 1 antrean
-  const handleBatchSelectClick = (queueIndex: number) => {
-    setModalMode({
-      queueIndex,
-      isBatch: true,
-    });
-    setIsMaterialModalOpen(true);
-  };
-
-  // Kosongkan 1 slot materi
-  const handleClearSlot = (queueIndex: number, slotIndex: number) => {
+  const handleRemoveQueue = (queueIdx: number) => {
+    if (queues.length <= 2) {
+      toast.warning('Daftar antrean minimal harus memiliki 2 antrean.');
+      return;
+    }
     setQueues((prev) =>
-      prev.map((q, qIdx) => {
-        if (qIdx !== queueIndex) return q;
-        const newSlots = [...q.slots];
-        newSlots[slotIndex] = null;
-        return { ...q, slots: newSlots };
-      })
+      prev
+        .filter((_, idx) => idx !== queueIdx)
+        .map((q, idx) => ({
+          ...q,
+          stepOrder: idx + 1,
+          title: q.title.startsWith('Antrean #') ? `Antrean #${idx + 1}` : q.title,
+        }))
     );
   };
 
-  // Konfirmasi materi yang dipilih dari modal
-  const handleConfirmMaterialSelection = (selectedMaterials: SelectedMaterialInfo[]) => {
+  const handleConfirmMaterialSelection = (
+    selectedMaterials: SelectedMaterialInfo[]
+  ) => {
     if (!modalMode) return;
-
     const { queueIndex, slotIndex, isBatch } = modalMode;
 
     setQueues((prev) =>
       prev.map((q, qIdx) => {
         if (qIdx !== queueIndex) return q;
         const newSlots = [...q.slots];
-
         if (isBatch) {
-          // Isi slot-slot secara berurutan sesuai hasil pilihan
           for (let i = 0; i < itemsPerSession; i++) {
             newSlots[i] = selectedMaterials[i] || null;
           }
         } else if (slotIndex !== undefined) {
           newSlots[slotIndex] = selectedMaterials[0] || null;
         }
-
         return { ...q, slots: newSlots };
       })
     );
   };
 
-  // Submit form
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setErrorMessage('Nama rolling materi wajib diisi.');
+      setErrorMessage('Nama template materi wajib diisi.');
       return;
     }
 
     if (queues.length < 2) {
-      setErrorMessage('Daftar antrean minimal harus memiliki 2 antrean.');
+      setErrorMessage('Minimal harus memiliki 2 antrean materi.');
       return;
     }
 
-    // Periksa apakah setiap antrean sudah memiliki minimal 1 materi terisi
     for (let i = 0; i < queues.length; i++) {
-      const q = queues[i];
-      const hasAnyMaterial = q.slots.some((s) => s !== null);
-      if (!hasAnyMaterial) {
+      if (!queues[i].slots.some((s) => s !== null)) {
         setErrorMessage(`Antrean #${i + 1} belum memiliki materi yang dipilih.`);
         return;
       }
     }
 
-    // Siapkan payload
     const payload: MaterialRollingInput = {
       name: trimmedName,
       rollingType,
       itemsPerSession,
+      organizationId: organizationId || null,
       targetGenerationId: targetGenerationId || null,
       queues: queues.map((q, qIdx) => ({
         stepOrder: qIdx + 1,
         title: q.title,
         items: q.slots
-          .map((s, slotIdx) => (s ? { slotIndex: slotIdx, materialId: s.id } : null))
+          .map((s, slotIdx) =>
+            s ? { slotIndex: slotIdx, materialId: s.id } : null
+          )
           .filter(Boolean) as any[],
       })),
     };
 
     startTransition(async () => {
-      let res;
-      if (isEditMode) {
-        res = await updateMaterialRolling(rollingToEdit.id, payload);
-      } else {
-        res = await createMaterialRolling(payload);
-      }
+      const res = isEditMode
+        ? await updateMaterialRolling(rollingToEdit.id, payload)
+        : await createMaterialRolling(payload);
 
       if (res.error) {
         setErrorMessage(res.error);
@@ -293,228 +288,298 @@ export default function MaterialRollingFormModal({
     });
   };
 
-  // Deskripsi penjelasan tipe rolling
-  const getRollingTypeExplanation = () => {
-    switch (rollingType) {
-      case 'PER_PENGAJIAN':
-        return 'Materi akan berganti ke nomor antrean berikutnya pada setiap sesi pengajian yang diselenggarakan.';
-      case 'MINGGUAN':
-        return 'Materi akan berganti setiap 7 hari (minggu baru). Semua sesi pengajian dalam minggu tersebut akan memakai materi yang sama.';
-      case 'BULANAN':
-        return 'Materi akan berganti setiap pergantian bulan kalender. Semua sesi dalam bulan tersebut akan memakai materi yang sama.';
-    }
-  };
+  if (!isOpen || !mounted) return null;
 
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 z-50 bg-white flex flex-col w-full h-full overflow-hidden animate-in fade-in">
-      {/* Header Modal Fullscreen */}
-      <div className="border-b border-slate-200/80 bg-slate-50/90 backdrop-blur-md shrink-0">
-        <div className="max-w-4xl mx-auto w-full px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center border border-teal-200/60 shadow-2xs shrink-0">
-              <Layers className="w-5 h-5" />
-            </div>
+  return createPortal(
+    <>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="material-rolling-modal-title"
+        className="!mt-0 fixed inset-0 z-[75] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 animate-in fade-in duration-150"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !isPending && !isMaterialModalOpen) {
+            onClose();
+          }
+        }}
+      >
+        <div
+          ref={modalRef}
+          tabIndex={-1}
+          className="w-full max-w-3xl bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200/90 flex flex-col max-h-[92dvh] sm:max-h-[88dvh] overflow-hidden outline-none"
+        >
+          {/* Header */}
+          <div className="px-4 sm:px-6 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
             <div>
-              <h3 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">
-                {isEditMode ? 'Edit Konfigurasi Rolling Materi' : 'Buat Rolling Materi Baru'}
-              </h3>
+              <h2
+                id="material-rolling-modal-title"
+                className="text-base sm:text-lg font-extrabold text-slate-900"
+              >
+                {isEditMode
+                  ? 'Edit Template Silabus Materi'
+                  : 'Buat Template Silabus Materi'}
+              </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tahap 1: Susun antrean materi bergulir per pengajian, mingguan, atau bulanan
+                Daftar antrean kitab/materi bergulir untuk dipasangkan pada program pengajian.
               </p>
             </div>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isPending}
+              className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-xl text-slate-600 hover:text-slate-600 hover:bg-slate-200/60 transition-colors cursor-pointer"
-            title="Tutup (Esc)"
+          <form
+            id="rolling-form"
+            onSubmit={handleSubmit}
+            className="flex-1 overflow-y-auto bg-white divide-y divide-slate-100"
           >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Body Modal: Scrollable Form */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 bg-slate-50/40">
-        <form id="rolling-form" onSubmit={handleSubmit} className="max-w-4xl mx-auto space-y-6">
-          {errorMessage && (
-            <div className="p-3.5 bg-rose-50 border border-rose-200/70 rounded-2xl flex items-start gap-2.5 text-xs text-rose-800 animate-in fade-in">
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              <span className="font-medium">{errorMessage}</span>
-            </div>
-          )}
-
-          {/* Card 1: Informasi Pokok Rolling */}
-          <div className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-2xs space-y-4">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-900 uppercase tracking-wider">
-              <Sparkles className="w-4 h-4 text-teal-600" />
-              <span>1. Identitas &amp; Aturan Perputaran</span>
-            </div>
-
-            {/* Nama Rolling */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700">
-                Nama Rolling Materi <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Contoh: Rolling Materi Pembinaan Caberawit Desa, Halaqah Remaja..."
-                className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/60 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 text-slate-900 font-medium"
-                required
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-              {/* Dropdown Tipe Rolling */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">Tipe Perputaran (Rolling)</label>
-                <select
-                  value={rollingType}
-                  onChange={(e) => setRollingType(e.target.value as RollingIntervalType)}
-                  className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50/60 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 text-slate-900 font-semibold"
-                >
-                  <option value="PER_PENGAJIAN">
-                    Per Pengajian (Tiap Sesi)
-                  </option>
-                  <option value="MINGGUAN">
-                    Mingguan (Tiap 7 Hari / Pekan)
-                  </option>
-                  <option value="BULANAN">
-                    Bulanan (Tiap Bulan Kalender)
-                  </option>
-                </select>
-
-                {/* Kotak Penjelasan Tipe */}
-                <div className="p-2.5 rounded-xl bg-teal-50/60 border border-teal-200/60 text-xs text-teal-900 flex items-start gap-2">
-                  <Info className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
-                  <p className="leading-relaxed">{getRollingTypeExplanation()}</p>
-                </div>
-              </div>
-
-              {/* Stepper Jumlah Materi per Pengajian */}
-              <div className="space-y-1.5 flex flex-col justify-between">
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block">
-                    Jumlah Materi per Pengajian
+            <div className="px-4 sm:px-6 py-4 space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className={ROLLING_FIELD_LABEL_CLASS}>
+                    Nama Template Silabus <span className="text-rose-500">*</span>
                   </label>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Tentukan berapa materi yang disampaikan dalam setiap sesi pertemuan
-                  </p>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Mis. Silabus Tahsin & Tajwid Caberawit"
+                    className={`${ROLLING_FIELD_INPUT_CLASS} font-semibold ${accent.inputFocus}`}
+                  />
                 </div>
 
-                <div className="pt-2">
+                {scopedOrganizations.length > 1 && (
+                  <div className="sm:col-span-2">
+                    <label className={ROLLING_FIELD_LABEL_CLASS}>Unit Pemilik</label>
+                    <select
+                      value={organizationId}
+                      onChange={(e) => setOrganizationId(e.target.value)}
+                      className={`${ROLLING_FIELD_SELECT_CLASS} ${accent.inputFocus}`}
+                    >
+                      {scopedOrganizations.map((org) => (
+                        <option key={org.id} value={org.id}>
+                          {getTierLabelId(org.type)} — {org.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className={ROLLING_FIELD_LABEL_CLASS}>Pola Perputaran</label>
+                  <select
+                    value={rollingType}
+                    onChange={(e) =>
+                      setRollingType(e.target.value as RollingIntervalType)
+                    }
+                    className={`${ROLLING_FIELD_SELECT_CLASS} font-semibold ${accent.inputFocus}`}
+                  >
+                    <option value="PER_PENGAJIAN">Per Pengajian (Tiap Sesi)</option>
+                    <option value="MINGGUAN">Mingguan (Tiap Pekan)</option>
+                    <option value="BULANAN">Bulanan (Tiap Bulan)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className={ROLLING_FIELD_LABEL_CLASS}>
+                    Materi / Pengajian
+                  </label>
                   <StepperInput
                     value={itemsPerSession}
                     min={1}
                     max={5}
                     onChange={handleItemsPerSessionChange}
-                    suffix="Materi / Sesi"
+                    suffix="Materi"
                   />
                 </div>
+
+                {generations.length > 0 && (
+                  <div className="sm:col-span-2">
+                    <label className={ROLLING_FIELD_LABEL_CLASS}>
+                      Target Jenjang Usia (Opsional)
+                    </label>
+                    <select
+                      value={targetGenerationId}
+                      onChange={(e) => setTargetGenerationId(e.target.value)}
+                      className={`${ROLLING_FIELD_SELECT_CLASS} ${accent.inputFocus}`}
+                    >
+                      <option value="">-- Semua Jenjang Usia --</option>
+                      {generations.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600 flex items-start gap-2">
+                <Info className={`w-4 h-4 shrink-0 mt-0.5 ${accent.iconColor}`} />
+                <span>
+                  {rollingType === 'PER_PENGAJIAN' &&
+                    'Materi berganti ke antrean berikutnya setiap sesi pertemuan.'}
+                  {rollingType === 'MINGGUAN' &&
+                    'Materi berlaku selama 1 pekan penuh sebelum berganti di pekan baru.'}
+                  {rollingType === 'BULANAN' &&
+                    'Materi berlaku selama 1 bulan kalender penuh sebelum berganti.'}
+                </span>
               </div>
             </div>
 
-            {/* Target Generasi (Opsional) */}
-            {generations.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-slate-100">
-                <label className="text-xs font-bold text-slate-700">
-                  Target Jenjang Usia / Generasi (Opsional)
-                </label>
-                <select
-                  value={targetGenerationId}
-                  onChange={(e) => setTargetGenerationId(e.target.value)}
-                  className="w-full sm:w-1/2 px-3.5 py-2 text-xs bg-slate-50/60 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 text-slate-900 font-medium"
-                >
-                  <option value="">-- Semua Jenjang Usia --</option>
-                  {generations.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          {/* Card 2: Daftar Antrean Materi (Minimal 2 Antrean) */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <h4 className="font-bold text-sm text-slate-900">
-                  Daftar Antrean Materi ({queues.length} Antrean Bergulir)
+            <div className="px-4 sm:px-6 py-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                  <Layers className={`w-4 h-4 ${accent.iconColor}`} />
+                  <span>Antrean Materi ({queues.length})</span>
                 </h4>
-                <p className="text-xs text-slate-500">
-                  Urutan materi yang akan berputar otomatis. Batas minimum 2 daftar antrean.
-                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setQueues((prev) => [
+                      ...prev,
+                      {
+                        stepOrder: prev.length + 1,
+                        title: `Antrean #${prev.length + 1}`,
+                        slots: Array(itemsPerSession).fill(null),
+                      },
+                    ])
+                  }
+                  className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${accent.softBadge}`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Antrean</span>
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+                {queues.map((q, qIdx) => (
+                  <div key={qIdx} className="p-3 bg-white space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded-lg border text-xs font-bold ${accent.softBadge}`}
+                      >
+                        #{qIdx + 1}
+                      </span>
+
+                      <div className="flex items-center gap-1">
+                        {itemsPerSession > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalMode({ queueIndex: qIdx, isBatch: true });
+                              setIsMaterialModalOpen(true);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            Pilih Sekaligus
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleMoveQueue(qIdx, -1)}
+                          disabled={qIdx === 0}
+                          className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMoveQueue(qIdx, 1)}
+                          disabled={qIdx === queues.length - 1}
+                          className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        {queues.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveQueue(qIdx)}
+                            className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {Array.from({ length: itemsPerSession }).map(
+                        (_, slotIdx) => {
+                          const mat = q.slots[slotIdx];
+                          return (
+                            <button
+                              key={slotIdx}
+                              type="button"
+                              onClick={() => {
+                                setModalMode({
+                                  queueIndex: qIdx,
+                                  slotIndex: slotIdx,
+                                  isBatch: false,
+                                });
+                                setIsMaterialModalOpen(true);
+                              }}
+                              className="min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 hover:bg-white border border-slate-200 text-left text-xs font-semibold text-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <span className="truncate flex items-center gap-1.5">
+                                <BookOpen className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                                {mat ? (
+                                  <span>{mat.title}</span>
+                                ) : (
+                                  <span className="text-slate-400">
+                                    Pilih Materi #{slotIdx + 1}...
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          );
+                        }
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
+          </form>
 
-            {/* List Kartu Antrean */}
-            <div className="space-y-3">
-              {queues.map((q, idx) => (
-                <MaterialQueueCard
-                  key={`queue-${idx}`}
-                  queueIndex={idx}
-                  totalQueues={queues.length}
-                  itemsPerSession={itemsPerSession}
-                  queueTitle={q.title}
-                  slots={q.slots}
-                  onSlotClick={handleSlotClick}
-                  onBatchSelectClick={handleBatchSelectClick}
-                  onRemoveQueue={handleRemoveQueue}
-                  onClearSlot={handleClearSlot}
-                />
-              ))}
+          {errorMessage && (
+            <div className="px-4 sm:px-6 py-2.5 border-t border-slate-100 bg-white">
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{errorMessage}</span>
+              </div>
             </div>
+          )}
 
-            {/* Tombol Tambah Antrean Baru di Bagian Bawah */}
+          {/* Footer */}
+          <div className="border-t border-slate-200/80 bg-white px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shrink-0 flex items-center justify-end gap-2.5">
             <button
               type="button"
-              onClick={handleAddQueue}
-              className="w-full py-3.5 rounded-2xl border-2 border-dashed border-teal-300 hover:border-teal-500 hover:bg-teal-50/40 text-teal-800 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-2xs active:scale-[0.99]"
+              onClick={onClose}
+              disabled={isPending}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold cursor-pointer"
             >
-              <Plus className="w-4 h-4 text-teal-600" />
-              <span>Tambah Daftar Antrean (Antrean #{queues.length + 1})</span>
+              Batal
+            </button>
+            <button
+              type="submit"
+              form="rolling-form"
+              disabled={isPending}
+              className={`min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 cursor-pointer disabled:opacity-50 ${accent.primaryButton}`}
+            >
+              <Save className="w-4 h-4" />
+              <span>{isPending ? 'Menyimpan...' : 'Simpan Template'}</span>
             </button>
           </div>
-        </form>
-      </div>
-
-      {/* Footer Modal Action Bar */}
-      <div className="border-t border-slate-200/80 bg-white px-4 sm:px-6 py-4 shrink-0 shadow-xs mb-4">
-        <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition-colors cursor-pointer"
-          >
-            Batal
-          </button>
-
-          <button
-            type="submit"
-            form="rolling-form"
-            disabled={isPending}
-            className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold transition-all active:scale-95 disabled:opacity-50 disabled:pointer-events-none shadow-2xs cursor-pointer"
-          >
-            {isPending ? (
-              <span>Menyimpan...</span>
-            ) : (
-              <>
-                <Save className="w-4 h-4" />
-                <span>Simpan Konfigurasi Rolling Materi</span>
-              </>
-            )}
-          </button>
         </div>
       </div>
 
-      {/* Modal Pilih Materi */}
       <MaterialSelectModal
         isOpen={isMaterialModalOpen}
         onClose={() => setIsMaterialModalOpen(false)}
@@ -522,6 +587,7 @@ export default function MaterialRollingFormModal({
         targetGenerationId={targetGenerationId}
         onConfirm={handleConfirmMaterialSelection}
       />
-    </div>
+    </>,
+    document.body
   );
 }

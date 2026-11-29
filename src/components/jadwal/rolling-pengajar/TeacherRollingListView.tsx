@@ -2,6 +2,7 @@
 
 import React, { useState, useTransition, useEffect } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import {
   Users,
@@ -14,28 +15,49 @@ import {
   ChevronDown,
   ChevronUp,
   ArrowLeft,
-  Sparkles,
   CalendarDays,
-  UserCheck,
-  MapPin,
-  Shield
+  Copy,
+  Zap,
 } from 'lucide-react';
 import type { RollingIntervalType, TierLevel } from '@prisma/client';
-import TeacherRollingFormModal from './TeacherRollingFormModal';
-import { deleteTeacherRolling } from '@/app/(protected)/jadwal/rolling-pengajar/actions';
+import {
+  deleteTeacherRolling,
+  duplicateTeacherRolling,
+} from '@/app/(protected)/jadwal/rolling-pengajar/actions';
 import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import {
+  resolveRollingUiAccent,
+  ROLLING_FIELD_INPUT_CLASS,
+  ROLLING_FIELD_SELECT_CLASS,
+  getTierLabelId,
+  getTierBadgeStyle,
+  getIntervalLabel,
+  type RollingScopedOrganization,
+} from '../rolling-shared/rollingTheme';
+
+const TeacherRollingFormModal = dynamic(
+  () => import('./TeacherRollingFormModal'),
+  { ssr: false }
+);
 
 interface TeacherRollingListViewProps {
   initialRollings: any[];
   canManage?: boolean;
+  scopedOrganizations?: RollingScopedOrganization[];
+  userOrganizationId?: string | null;
+  roleCodes?: string[];
 }
 
 export default function TeacherRollingListView({
   initialRollings = [],
   canManage = true,
+  scopedOrganizations = [],
+  userOrganizationId = null,
+  roleCodes = [],
 }: TeacherRollingListViewProps) {
   const router = useRouter();
+  const accent = resolveRollingUiAccent(roleCodes);
   const [rollings, setRollings] = useState<any[]>(initialRollings);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTierFilter, setSelectedTierFilter] = useState('ALL');
@@ -46,12 +68,15 @@ export default function TeacherRollingListView({
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
 
-  // Prefetch rute kembali ke kalender agar navigasi kembali instan
+  useEffect(() => {
+    setRollings(initialRollings);
+  }, [initialRollings]);
+
   useEffect(() => {
     router.prefetch('/jadwal');
+    router.prefetch('/jadwal/rolling-pengajian');
   }, [router]);
 
-  // Filter rollings berdasarkan query pencarian dan tier wilayah
   const filteredRollings = rollings.filter((r) => {
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -84,11 +109,23 @@ export default function TeacherRollingListView({
     setIsModalOpen(true);
   };
 
+  const handleDuplicate = (id: string) => {
+    startTransition(async () => {
+      const res = await duplicateTeacherRolling(id);
+      if (res.error) {
+        toast.error(res.error);
+      } else {
+        toast.success('Template pengajar berhasil diduplikasi.');
+        router.refresh();
+      }
+    });
+  };
+
   const handleDelete = (id: string, name: string) => {
     openConfirm(
       {
-        title: 'Hapus Rolling Pengajar?',
-        description: `Apakah Anda yakin ingin menghapus rolling pengajar "${name}"?`,
+        title: 'Hapus Template Pengajar?',
+        description: `Apakah Anda yakin ingin menghapus template rolling pengajar "${name}"?`,
         variant: 'danger',
         confirmText: 'Ya, Hapus',
       },
@@ -98,7 +135,9 @@ export default function TeacherRollingListView({
           if (res.error) {
             toast.error(res.error);
           } else {
+            toast.success('Template pengajar dihapus.');
             setRollings((prev) => prev.filter((r) => r.id !== id));
+            router.refresh();
           }
         });
       }
@@ -106,111 +145,106 @@ export default function TeacherRollingListView({
   };
 
   const handleSuccess = () => {
-    window.location.reload();
+    toast.success('Template rolling pengajar disimpan.');
+    router.refresh();
   };
 
-  const getTierBadge = (tier: TierLevel) => {
-    switch (tier) {
-      case 'DAERAH':
-        return (
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700 border border-purple-200/80">
-            Daerah
-          </span>
-        );
-      case 'DESA':
-        return (
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
-            Desa
-          </span>
-        );
-      case 'KELOMPOK':
-      default:
-        return (
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80">
-            Kelompok
-          </span>
-        );
-    }
-  };
+  const getTierBadge = (tier: TierLevel) => (
+    <span
+      className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${getTierBadgeStyle(tier)}`}
+    >
+      {getTierLabelId(tier)}
+    </span>
+  );
 
   const getRollingTypeBadge = (type: RollingIntervalType) => {
-    switch (type) {
-      case 'PER_PENGAJIAN':
-        return (
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-50 text-sky-800 border border-sky-200/80 flex items-center gap-1">
-            <Clock className="w-3 h-3 text-sky-600" />
-            Per Pengajian
-          </span>
-        );
-      case 'MINGGUAN':
-        return (
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-200/80 flex items-center gap-1">
-            <CalendarDays className="w-3 h-3 text-blue-600" />
-            Mingguan (7 Hari)
-          </span>
-        );
-      case 'BULANAN':
-        return (
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200/80 flex items-center gap-1">
-            <Calendar className="w-3 h-3 text-indigo-600" />
-            Bulanan
-          </span>
-        );
+    if (type === 'MINGGUAN') {
+      return (
+        <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200/80 inline-flex items-center gap-1">
+          <CalendarDays className="w-3 h-3 text-blue-600" />
+          Mingguan
+        </span>
+      );
     }
+    if (type === 'BULANAN') {
+      return (
+        <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200/80 inline-flex items-center gap-1">
+          <Calendar className="w-3 h-3 text-indigo-600" />
+          Bulanan
+        </span>
+      );
+    }
+    return (
+      <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-50 text-sky-800 border border-sky-200/80 inline-flex items-center gap-1">
+        <Clock className="w-3 h-3 text-sky-600" />
+        Per Pengajian
+      </span>
+    );
   };
 
   return (
     <div className="space-y-5">
-      {/* Navigation Breadcrumb / Header */}
+      {/* Header & Navigasi Hub 1-Pintu */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white/80 backdrop-blur-md rounded-2xl border border-slate-200/80 p-4 shadow-2xs">
         <div className="flex items-center gap-3">
           <Link
             href="/jadwal"
             prefetch={true}
-            className="p-2 rounded-xl text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
             title="Kembali ke Kalender Jadwal"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <div>
             <h2 className="font-bold text-base sm:text-lg text-slate-900 tracking-tight leading-tight">
-              Kelola Rolling Pengajar
+              Pustaka Template Pengajar
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tahap 2: Master antrean ustadz/dewan pengajar bergulir per pengajian, mingguan, atau bulanan
+              Antrean dewan ustadz/pengajar bergulir yang dapat dipakai ulang antar program
             </p>
           </div>
         </div>
 
-        {canManage && (
-          <button
-            type="button"
-            onClick={handleOpenCreateModal}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold transition-all active:scale-95 shadow-2xs cursor-pointer shrink-0"
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            href="/jadwal/rolling-pengajian"
+            prefetch={true}
+            className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-colors"
           >
-            <Plus className="w-4 h-4" />
-            <span>Buat Rolling Pengajar Baru</span>
-          </button>
-        )}
+            <Zap className={`w-3.5 h-3.5 ${accent.iconColor}`} />
+            <span>Program Rolling</span>
+          </Link>
+
+          {canManage && (
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              className={`min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all active:scale-95 cursor-pointer ${accent.primaryButton}`}
+            >
+              <Plus className="w-4 h-4" />
+              <span>Template Baru</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filter & Search Bar */}
       <div className="bg-white/80 backdrop-blur-md rounded-2xl border border-slate-200/80 p-3 sm:p-4 shadow-2xs flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
         <div className="relative flex-1">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari nama rolling pengajar atau nama ustadz..."
-            className="w-full pl-9 pr-3.5 py-2 text-xs bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-slate-800 font-medium placeholder:text-slate-400"
+            placeholder="Cari nama template atau nama ustadz..."
+            className={`${ROLLING_FIELD_INPUT_CLASS} pl-10 ${accent.inputFocus}`}
           />
         </div>
 
         <select
           value={selectedTierFilter}
           onChange={(e) => setSelectedTierFilter(e.target.value)}
-          className="px-3.5 py-2 text-xs bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 text-slate-800 font-medium shrink-0"
+          className={`${ROLLING_FIELD_SELECT_CLASS} sm:w-56 shrink-0 ${accent.inputFocus}`}
         >
           <option value="ALL">Semua Tingkatan Wilayah</option>
           <option value="KELOMPOK">Tingkat Kelompok</option>
@@ -219,7 +253,7 @@ export default function TeacherRollingListView({
         </select>
       </div>
 
-      {/* Daftar Rolling Cards */}
+      {/* Daftar Template Cards */}
       <div className="space-y-3.5">
         {filteredRollings.map((rolling) => {
           const isExpanded = expandedId === rolling.id;
@@ -230,7 +264,6 @@ export default function TeacherRollingListView({
               key={rolling.id}
               className="bg-white/80 backdrop-blur-md rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs hover:shadow-xs transition-all space-y-3.5"
             >
-              {/* Card Header */}
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1.5 flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -246,20 +279,20 @@ export default function TeacherRollingListView({
                     <p className="text-xs text-slate-500 line-clamp-2">{rolling.description}</p>
                   )}
 
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-x-4 gap-y-1 text-xs text-slate-500 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 pt-0.5">
                     <span>
                       Kapasitas:{' '}
-                      <strong className="text-slate-800 font-semibold">
+                      <strong className="text-slate-900 font-semibold">
                         {rolling.teachersPerSession} Pengajar / Sesi
                       </strong>
                     </span>
                     <span>
-                      Panjang Antrean:{' '}
-                      <strong className="text-slate-800 font-semibold">
-                        {queuesCount} Antrean Bergulir
+                      Rotasi:{' '}
+                      <strong className="text-slate-900 font-semibold">
+                        {queuesCount} Langkah ({getIntervalLabel(rolling.rollingType)})
                       </strong>
                     </span>
-                    <span>Wilayah: {rolling.organization?.name}</span>
+                    <span>Wilayah: {rolling.organization?.name || 'Pusat'}</span>
                   </div>
                 </div>
 
@@ -267,8 +300,17 @@ export default function TeacherRollingListView({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      onClick={() => handleDuplicate(rolling.id)}
+                      disabled={isPending}
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+                      title="Duplikasi Template Pengajar"
+                    >
+                      <Copy className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleOpenEditModal(rolling)}
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-sky-700 hover:bg-sky-50 transition-colors cursor-pointer"
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:text-sky-700 hover:bg-sky-50 transition-colors cursor-pointer"
                       title="Edit Rolling Pengajar"
                     >
                       <Edit3 className="w-4 h-4" />
@@ -277,7 +319,7 @@ export default function TeacherRollingListView({
                       type="button"
                       onClick={() => handleDelete(rolling.id, rolling.name)}
                       disabled={isPending}
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                       title="Hapus Rolling Pengajar"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -291,7 +333,7 @@ export default function TeacherRollingListView({
                 <button
                   type="button"
                   onClick={() => setExpandedId(isExpanded ? null : rolling.id)}
-                  className="text-xs font-bold text-sky-700 hover:text-sky-800 inline-flex items-center gap-1 cursor-pointer"
+                  className="text-xs font-bold text-sky-700 hover:text-sky-800 inline-flex items-center gap-1 cursor-pointer py-1"
                 >
                   <span>
                     {isExpanded ? 'Sembunyikan Urutan Pengajar' : 'Lihat Susunan Urutan Pengajar'}
@@ -312,7 +354,7 @@ export default function TeacherRollingListView({
                       >
                         <div className="flex items-center justify-between font-bold text-slate-800 border-b border-slate-200/60 pb-1.5">
                           <span className="flex items-center gap-1.5">
-                            <span className="w-5 h-5 rounded-md bg-sky-100 text-sky-800 text-[11px] flex items-center justify-center font-bold">
+                            <span className="px-1.5 py-0.5 rounded-md bg-sky-100 text-sky-800 text-xs font-bold">
                               #{q.stepOrder}
                             </span>
                             <span>{q.title || `Antrean #${q.stepOrder}`}</span>
@@ -329,7 +371,7 @@ export default function TeacherRollingListView({
                                 <span className="font-bold text-slate-900 truncate">
                                   {it.teacher?.fullName || 'Pengajar Belum Terpilih'}
                                 </span>
-                                <span className="text-[11px] font-semibold px-1.5 py-0.2 rounded bg-sky-50 text-sky-700 border border-sky-200">
+                                <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
                                   Slot {sIdx + 1}
                                 </span>
                               </div>
@@ -340,7 +382,7 @@ export default function TeacherRollingListView({
 
                               {it.substituteTeacher && (
                                 <div className="pt-1 mt-1 border-t border-slate-100 flex items-center gap-1 text-xs text-amber-800">
-                                  <span className="px-1 py-0.2 rounded bg-amber-100 font-semibold text-[11px]">
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 font-semibold text-xs">
                                     Badal:
                                   </span>
                                   <span className="truncate">{it.substituteTeacher.fullName}</span>
@@ -358,38 +400,39 @@ export default function TeacherRollingListView({
           );
         })}
 
-        {/* Empty State */}
         {filteredRollings.length === 0 && (
           <div className="text-center py-14 px-4 bg-white/80 backdrop-blur-md rounded-2xl border border-dashed border-slate-200/90 flex flex-col items-center justify-center gap-2.5">
             <div className="w-12 h-12 rounded-2xl bg-sky-50 text-sky-700 flex items-center justify-center border border-sky-200/60 shadow-2xs">
               <Users className="w-6 h-6" />
             </div>
             <h4 className="font-bold text-sm sm:text-base text-slate-800">
-              Belum Ada Konfigurasi Rolling Pengajar
+              Belum Ada Template Rolling Pengajar
             </h4>
             <p className="text-xs text-slate-500 max-w-md text-center leading-relaxed">
-              Buat konfigurasi rotasi pengajar/ustadz untuk pemerataan dakwah dan pengasuhan santri
-              secara bergiliran per sesi, per minggu, atau per bulan.
+              Buat template rotasi pengajar/ustadz untuk dipakai ulang antar program pengajian,
+              atau susun langsung melalui Program Rolling 1-Pintu.
             </p>
             {canManage && (
               <button
                 type="button"
                 onClick={handleOpenCreateModal}
-                className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold transition-all active:scale-95 shadow-2xs cursor-pointer"
+                className={`mt-2 min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all active:scale-95 cursor-pointer ${accent.primaryButton}`}
               >
                 <Plus className="w-4 h-4" />
-                <span>Mulai Buat Rolling Pengajar</span>
+                <span>Buat Template Pengajar</span>
               </button>
             )}
           </div>
         )}
       </div>
 
-      {/* Modal Form Tambah / Edit Rolling */}
       <TeacherRollingFormModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         rollingToEdit={rollingToEdit}
+        scopedOrganizations={scopedOrganizations}
+        userOrganizationId={userOrganizationId}
+        roleCodes={roleCodes}
         onSuccess={handleSuccess}
       />
 
@@ -397,4 +440,3 @@ export default function TeacherRollingListView({
     </div>
   );
 }
-

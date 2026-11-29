@@ -9,7 +9,6 @@ import {
   Calendar,
   CalendarDays,
   ArrowRight,
-  ShieldAlert
 } from 'lucide-react';
 import type { RollingIntervalType } from '@prisma/client';
 
@@ -19,6 +18,25 @@ interface RotationProjectionTableProps {
   projectionCount?: number;
 }
 
+/**
+ * Menghitung indeks antrean yang akurat untuk simulasi urutan pertemuan rutin
+ * (asumsi 1 sesi rutin per pekan saat salah satu memakai interval MINGGUAN/BULANAN).
+ */
+function resolveSimulatedStepIdx(
+  sessionIdx: number,
+  rollingType: RollingIntervalType,
+  queueLength: number
+): number {
+  if (queueLength <= 0) return 0;
+  if (rollingType === 'MINGGUAN') {
+    return sessionIdx % queueLength;
+  }
+  if (rollingType === 'BULANAN') {
+    return Math.floor(sessionIdx / 4) % queueLength;
+  }
+  return sessionIdx % queueLength;
+}
+
 export default function RotationProjectionTable({
   materialRolling,
   teacherRolling,
@@ -26,109 +44,119 @@ export default function RotationProjectionTable({
 }: RotationProjectionTableProps) {
   const [totalCount, setTotalCount] = useState<number>(projectionCount);
 
-  if (!materialRolling || !teacherRolling) {
+  if (!teacherRolling) {
     return (
-      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 text-center space-y-1.5 text-xs text-slate-500">
+      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 text-center space-y-1 text-xs text-slate-500">
         <p className="font-semibold text-slate-700">Simulasi Proyeksi Rotasi Belum Tersedia</p>
-        <p>Pilih template <strong>Rolling Materi</strong> dan <strong>Rolling Pengajar</strong> di atas untuk melihat simulasi perputaran jadwal.</p>
+        <p>Tambahkan minimal 2 antrean Ustadz untuk melihat simulasi giliran.</p>
       </div>
     );
   }
 
-  const matQueues = materialRolling.queues || [];
+  const matQueues = materialRolling?.queues || [];
   const teachQueues = teacherRolling.queues || [];
 
-  if (matQueues.length === 0 || teachQueues.length === 0) {
+  if (teachQueues.length === 0) {
     return (
-      <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200/80 text-center text-xs text-amber-800">
-        Salah satu template yang dipilih belum memiliki daftar antrean aktif.
+      <div className="p-4 rounded-xl bg-amber-50 border border-amber-200/80 text-center text-xs text-amber-800">
+        Daftar antrean pengajar masih kosong.
       </div>
     );
   }
 
-  // Format Interval Badge
   const renderIntervalBadge = (type: RollingIntervalType) => {
     switch (type) {
-      case 'PER_PENGAJIAN':
-        return (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 bg-teal-50 border border-teal-200/70 px-2 py-0.5 rounded-full">
-            <Clock className="w-2.5 h-2.5" /> Per Pengajian
-          </span>
-        );
       case 'MINGGUAN':
         return (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200/70 px-2 py-0.5 rounded-full">
-            <CalendarDays className="w-2.5 h-2.5" /> Mingguan (7 Hari)
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200/70 px-2.5 py-0.5 rounded-full">
+            <CalendarDays className="w-3 h-3" /> Mingguan
           </span>
         );
       case 'BULANAN':
         return (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-2 py-0.5 rounded-full">
-            <Calendar className="w-2.5 h-2.5" /> Bulanan
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-2.5 py-0.5 rounded-full">
+            <Calendar className="w-3 h-3" /> Bulanan
+          </span>
+        );
+      case 'PER_PENGAJIAN':
+      default:
+        return (
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200/70 px-2.5 py-0.5 rounded-full">
+            <Clock className="w-3 h-3" /> Per Pengajian
           </span>
         );
     }
   };
 
-  // Generate baris proyeksi rotasi
+  const hasMonthlyInterval =
+    materialRolling?.rollingType === 'BULANAN' ||
+    teacherRolling.rollingType === 'BULANAN';
+
   const projections = Array.from({ length: totalCount }).map((_, idx) => {
-    const iterationNumber = idx + 1;
-
-    // Matriks modulo antrean bergulir
-    const matQueueIndex = idx % matQueues.length;
-    const teachQueueIndex = idx % teachQueues.length;
-
-    const currentMatQueue = matQueues[matQueueIndex];
-    const currentTeachQueue = teachQueues[teachQueueIndex];
+    const matQueueIndex =
+      matQueues.length > 0 && materialRolling
+        ? resolveSimulatedStepIdx(idx, materialRolling.rollingType, matQueues.length)
+        : 0;
+    const teachQueueIndex = resolveSimulatedStepIdx(
+      idx,
+      teacherRolling.rollingType,
+      teachQueues.length
+    );
 
     return {
-      iterationNumber,
-      matQueue: currentMatQueue,
-      teachQueue: currentTeachQueue,
+      iterationNumber: idx + 1,
+      matQueue: matQueues[matQueueIndex] || null,
+      teachQueue: teachQueues[teachQueueIndex] || null,
     };
   });
 
   return (
-    <div className="rounded-2xl border border-slate-200/80 bg-white/95 overflow-hidden shadow-2xs space-y-3 p-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+    <div className="rounded-xl border border-slate-200/80 bg-white overflow-hidden space-y-3 p-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
         <div>
-          <h5 className="font-extrabold text-xs sm:text-sm text-slate-900 flex items-center gap-1.5">
-            <Sparkles className="w-4 h-4 text-sky-600" />
-            <span>Simulasi Proyeksi Rotasi ({totalCount} Sesi / Siklus Pertama)</span>
+          <h5 className="font-bold text-xs sm:text-sm text-slate-900 flex items-center gap-1.5">
+            <Sparkles className="w-4 h-4 text-blue-600" />
+            <span>Simulasi Urutan Pertemuan ({totalCount} Sesi)</span>
           </h5>
           <p className="text-xs text-slate-500">
-            Prakiraan perputaran otomatis pertemuan berikutnya berdasarkan template yang dipasangkan
+            {hasMonthlyInterval
+              ? 'Asumsi 1 pertemuan/pekan (~4 sesi per bulan kalender). Untuk interval pasti, gunakan Preview di Generator.'
+              : 'Prakiraan perputaran pertemuan berikutnya sesuai urutan antrean.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTotalCount(totalCount === 6 ? 12 : 6)}
-            className="text-xs font-bold text-sky-700 hover:text-sky-800 bg-sky-50 hover:bg-sky-100 px-2.5 py-1 rounded-xl border border-sky-200/80 transition-colors cursor-pointer"
-          >
-            {totalCount === 6 ? 'Tampilkan 12 Siklus' : 'Tampilkan 6 Siklus'}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setTotalCount(totalCount === 6 ? 12 : 6)}
+          className="self-start sm:self-auto text-xs font-semibold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+        >
+          {totalCount === 6 ? 'Tampilkan 12 Sesi' : 'Tampilkan 6 Sesi'}
+        </button>
       </div>
 
-      {/* Ringkasan Konfigurasi Interval */}
+      {/* Ringkasan Interval */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-        <div className="p-2.5 rounded-xl bg-teal-50/50 border border-teal-200/60 flex items-center justify-between gap-2">
+        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <span className="text-xs font-bold text-teal-800 uppercase block">
-              Materi ({matQueues.length} Antrean)
+            <span className="text-xs font-semibold text-slate-500 block">
+              Materi
             </span>
             <span className="font-bold text-slate-800 text-xs truncate block">
-              {materialRolling.name}
+              {materialRolling ? materialRolling.name : 'Kurikulum Bulanan Otomatis'}
             </span>
           </div>
-          {renderIntervalBadge(materialRolling.rollingType)}
+          {materialRolling ? (
+            renderIntervalBadge(materialRolling.rollingType)
+          ) : (
+            <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 rounded-full shrink-0">
+              Otomatis
+            </span>
+          )}
         </div>
 
-        <div className="p-2.5 rounded-xl bg-sky-50/50 border border-sky-200/60 flex items-center justify-between gap-2">
+        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <span className="text-xs font-bold text-sky-800 uppercase block">
+            <span className="text-xs font-semibold text-slate-500 block">
               Pengajar ({teachQueues.length} Antrean)
             </span>
             <span className="font-bold text-slate-800 text-xs truncate block">
@@ -143,11 +171,11 @@ export default function RotationProjectionTable({
       <div className="overflow-x-auto rounded-xl border border-slate-200">
         <table className="w-full text-left text-xs border-collapse">
           <thead>
-            <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 font-bold uppercase tracking-wider">
-              <th className="py-2 px-3 w-16 text-center">Siklus</th>
-              <th className="py-2 px-3">Materi yang Dikaji</th>
-              <th className="py-2 px-3 w-8 text-center text-slate-500">&times;</th>
-              <th className="py-2 px-3">Pengajar yang Bertugas</th>
+            <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 font-bold">
+              <th className="py-2 px-3 w-14 text-center">Sesi</th>
+              <th className="py-2 px-3">Pengajar Bertugas</th>
+              <th className="py-2 px-3 w-8 text-center text-slate-400">·</th>
+              <th className="py-2 px-3">Materi Kajian</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -156,63 +184,52 @@ export default function RotationProjectionTable({
               const teachItems = p.teachQueue?.items || [];
 
               return (
-                <tr key={`proj-${p.iterationNumber}`} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-2.5 px-3 font-extrabold text-slate-900 text-center">
-                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-slate-100 text-slate-700 text-[11px]">
+                <tr key={`proj-${p.iterationNumber}`} className="hover:bg-slate-50/70 transition-colors">
+                  <td className="py-2.5 px-3 font-bold text-slate-900 text-center">
+                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-slate-100 text-slate-700 text-xs">
                       #{p.iterationNumber}
                     </span>
                   </td>
 
-                  {/* Materi */}
                   <td className="py-2.5 px-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1 text-xs font-bold text-teal-800">
-                        <span className="px-1.5 py-0.2 rounded bg-teal-100">
-                          {p.matQueue?.title || `Antrean #${p.matQueue?.stepOrder}`}
-                        </span>
-                      </div>
+                    <div className="space-y-0.5">
+                      {teachItems.map((t: any, tIdx: number) => (
+                        <div key={t.id || tIdx} className="space-y-0.5 text-xs">
+                          <div className="flex items-center gap-1.5 text-slate-900 font-semibold">
+                            <User className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                            <span className="truncate">{t.teacher?.fullName || 'Pengajar'}</span>
+                          </div>
+                          {t.substituteTeacher && (
+                            <div className="text-xs text-amber-700 pl-5">
+                              Badal: {t.substituteTeacher.fullName}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+
+                  <td className="py-2.5 px-2 text-center text-slate-300">
+                    <ArrowRight className="w-3.5 h-3.5 mx-auto" />
+                  </td>
+
+                  <td className="py-2.5 px-3">
+                    {materialRolling && matItems.length > 0 ? (
                       <div className="space-y-0.5">
                         {matItems.map((m: any, mIdx: number) => (
                           <div key={m.id || mIdx} className="flex items-center gap-1.5 text-slate-800 text-xs">
-                            <BookOpen className="w-3 h-3 text-teal-600 shrink-0" />
-                            <span className="font-semibold line-clamp-1">
-                              {m.material?.title || 'Materi Belum Terpilih'}
+                            <BookOpen className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                            <span className="font-medium line-clamp-1">
+                              {m.material?.title || 'Materi'}
                             </span>
                           </div>
                         ))}
                       </div>
-                    </div>
-                  </td>
-
-                  {/* Separator */}
-                  <td className="py-2.5 px-3 text-center text-slate-300 font-bold">
-                    <ArrowRight className="w-3 h-3 mx-auto" />
-                  </td>
-
-                  {/* Pengajar */}
-                  <td className="py-2.5 px-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1 text-xs font-bold text-sky-800">
-                        <span className="px-1.5 py-0.2 rounded bg-sky-100">
-                          {p.teachQueue?.title || `Antrean #${p.teachQueue?.stepOrder}`}
-                        </span>
-                      </div>
-                      <div className="space-y-0.5">
-                        {teachItems.map((t: any, tIdx: number) => (
-                          <div key={t.id || tIdx} className="space-y-0.5 text-xs">
-                            <div className="flex items-center gap-1.5 text-slate-900 font-semibold">
-                              <User className="w-3 h-3 text-sky-600 shrink-0" />
-                              <span className="truncate">{t.teacher?.fullName || 'Pengajar Belum Terpilih'}</span>
-                            </div>
-                            {t.substituteTeacher && (
-                              <div className="text-xs text-amber-700 pl-4">
-                                <span>Badal: {t.substituteTeacher.fullName}</span>
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
+                    ) : (
+                      <span className="text-xs font-medium text-emerald-700">
+                        Kurikulum Bulanan Otomatis
+                      </span>
+                    )}
                   </td>
                 </tr>
               );
