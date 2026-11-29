@@ -50,6 +50,7 @@ interface QuickActionsGridProps {
 
 const ROLE_MENU_ITEMS: Record<QuickRoleKey, QuickActionItem[]> = {
   ADMIN_MASTER: [
+    { label: 'Monitor Presensi', href: '/presensi?role=manage', icon: QrCode, colorScheme: 'indigo' },
     { label: 'Kelola Kelas', href: '/kelas?role=manage', icon: School, colorScheme: 'blue' },
     { label: 'Analitika Eksekutif', href: '/analisis', icon: Presentation, colorScheme: 'indigo' },
     { label: 'Approval', href: '/private-remedial', icon: Shield, colorScheme: 'rose', showPendingDot: true },
@@ -61,6 +62,7 @@ const ROLE_MENU_ITEMS: Record<QuickRoleKey, QuickActionItem[]> = {
     { label: 'Monitoring Tugas', href: '/tugas?role=manage', icon: CheckSquare, colorScheme: 'rose', inPrimaryBottomNav: true },
   ],
   PJ: [
+    { label: 'Monitor Presensi', href: '/presensi?role=manage', icon: QrCode, colorScheme: 'blue' },
     { label: 'Kelola Kelas', href: '/kelas?role=manage', icon: School, colorScheme: 'blue' },
     { label: 'Analitika Eksekutif', href: '/analisis', icon: Presentation, colorScheme: 'indigo' },
     { label: 'Kelola User', href: '/users', icon: Users, colorScheme: 'emerald' },

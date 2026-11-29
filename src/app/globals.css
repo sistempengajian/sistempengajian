@@ -236,10 +236,20 @@ body {
 body.modal-open aside[aria-label="Pemasangan Aplikasi SiPanji"],
 body.modal-open nav.safe-area-bottom,
 body[data-modal-open="true"] aside[aria-label="Pemasangan Aplikasi SiPanji"],
-body[data-modal-open="true"] nav.safe-area-bottom {
+body[data-modal-open="true"] nav.safe-area-bottom,
+body.jurnal-mode aside[aria-label="Pemasangan Aplikasi SiPanji"],
+body.jurnal-mode nav.safe-area-bottom {
   display: none !important;
   pointer-events: none !important;
   visibility: hidden !important;
+}
+
+/* VS Code Sticky Material Header: sembunyikan AppHeader secara visual tanpa mengubah tinggi flow dokumen */
+body.jurnal-sticky-material header[data-app-header="true"],
+body.jurnal-sticky-material [data-floating-role-switcher="true"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transform: translateY(-100%) !important;
 }
 
 /* Fallback Tailwind v3 utility polyfills for animate-in modal/popover classes */

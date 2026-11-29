@@ -228,7 +228,8 @@ export default function FloatingRoleSwitcher() {
   return (
     <div
       ref={containerRef}
-      className="fixed top-[4rem] sm:top-[4.5rem] right-3 sm:right-6 z-[45] flex flex-col items-end gap-2 select-none"
+      data-floating-role-switcher="true"
+      className="fixed top-[4rem] sm:top-[4.5rem] right-3 sm:right-6 z-[45] flex flex-col items-end gap-2 select-none transition-all duration-200"
     >
       {/* Tombol Floating Switcher: Pill saat tampil 1 detik / menu terbuka, Ikon Peran Aktif saat menciut */}
       <button

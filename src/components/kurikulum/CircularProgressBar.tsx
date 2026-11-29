@@ -11,6 +11,8 @@ interface CircularProgressBarProps {
   strokeWidth?: number;
   /** Menampilkan teks persentase/angka di tengah (default: true) */
   showText?: boolean;
+  /** Menampilkan akhiran tanda % di samping angka tengah */
+  showPercent?: boolean;
   /** Label opsional di bawah angka (misal: "SKOR") */
   subLabel?: string;
   className?: string;
@@ -21,6 +23,7 @@ export default function CircularProgressBar({
   size = 48,
   strokeWidth = 3.5,
   showText = true,
+  showPercent = false,
   subLabel,
   className = '',
 }: CircularProgressBarProps) {
@@ -98,10 +101,18 @@ export default function CircularProgressBar({
       {showText && (
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center select-none pointer-events-none">
           <span
-            className={`font-black tracking-tight leading-none ${textColor}`}
-            style={{ fontSize: size * 0.28 }}
+            className={`inline-flex items-baseline justify-center font-black tracking-tight leading-none ${textColor}`}
+            style={{ fontSize: showPercent ? size * 0.25 : size * 0.28 }}
           >
-            {clampedValue}
+            <span>{clampedValue}</span>
+            {showPercent && (
+              <span
+                className="font-bold opacity-85 ml-[0.5px]"
+                style={{ fontSize: Math.max(8, size * 0.16) }}
+              >
+                %
+              </span>
+            )}
           </span>
           {subLabel && (
             <span

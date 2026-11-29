@@ -79,14 +79,14 @@ export default function PwaFloatingBanner() {
         aria-label="Pemasangan Aplikasi SiPanji"
         className={`fixed ${
           isAuthOrPublicRoute
-            ? 'bottom-4 sm:bottom-6'
-            : 'bottom-[calc(5.25rem+env(safe-area-inset-bottom))] sm:bottom-6'
-        } inset-x-4 max-w-md mx-auto z-[35] select-none animate-slide-up`}
+            ? 'bottom-4 xl:bottom-6'
+            : 'bottom-[calc(5.25rem+env(safe-area-inset-bottom))] sm:bottom-[calc(5.5rem+env(safe-area-inset-bottom))] xl:bottom-6'
+        } inset-x-3 xl:inset-x-auto xl:left-auto xl:right-6 xl:w-[22rem] max-w-md mx-auto xl:mx-0 z-[35] select-none animate-slide-up`}
       >
-        <div className="rounded-2xl bg-white/95 backdrop-blur-xl border border-emerald-200/90 shadow-[0_12px_36px_rgba(16,185,129,0.18)] p-3 sm:p-3.5 flex items-center justify-between gap-2.5 text-slate-800 transition-all">
+        <div className="rounded-2xl bg-white/95 backdrop-blur-xl border border-emerald-200/90 shadow-[0_12px_36px_rgba(16,185,129,0.18)] p-2.5 sm:p-3.5 flex items-center justify-between gap-2 text-slate-800 transition-all">
           {/* Sisi Kiri: Ikon & Teks Info */}
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-center p-1 shadow-2xs shrink-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-center p-1 shadow-2xs shrink-0">
               <img
                 src="/icons/icon-192x192.svg"
                 alt="Logo SiPanji"
@@ -99,10 +99,10 @@ export default function PwaFloatingBanner() {
                   {isInstalled ? 'Aplikasi SiPanji' : 'Pasang SiPanji'}
                 </h4>
               </div>
-              <p className="text-xs text-slate-600 truncate mt-0.5">
+              <p className="text-[11px] sm:text-xs text-slate-600 truncate mt-0.5">
                 {isInstalled
                   ? 'Buka aplikasi terpasang'
-                  : 'Akses cepat & hemat kuota'}
+                  : 'Akses cepat & ringan'}
               </p>
             </div>
           </div>

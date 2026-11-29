@@ -88,6 +88,7 @@ export default function AppHeader({
 
   return (
     <header
+      data-app-header="true"
       className={`sticky top-0 z-40 w-full transition-all duration-300 ${
         isScrolled
           ? 'bg-white/75 backdrop-blur-md border-b border-slate-200/60 shadow-sm'
