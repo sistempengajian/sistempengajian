@@ -95,7 +95,8 @@ export const AttendanceTrendChart: React.FC<AttendanceTrendChartProps> = ({
   };
 
   // SVG Line Chart Dimensions & Coordinate Calculations
-  const svgWidth = isShowAll ? Math.max(560, visibleTrends.length * 90) : 560;
+  const isCompactChart = !isShowAll || visibleTrends.length <= 5;
+  const svgWidth = isCompactChart ? 420 : Math.max(560, visibleTrends.length * 90);
   const svgHeight = 220;
   const paddingLeft = 40;
   const paddingRight = 30;
@@ -142,7 +143,7 @@ export const AttendanceTrendChart: React.FC<AttendanceTrendChartProps> = ({
       : '';
 
   return (
-    <div className="rounded-3xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-xs">
+    <div className="rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-6 shadow-xs">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
         <div>
@@ -180,27 +181,27 @@ export const AttendanceTrendChart: React.FC<AttendanceTrendChartProps> = ({
               type="button"
               onClick={() => setChartMode('line')}
               title="Tampilkan Grafik Garis (Line Chart)"
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`min-h-[34px] flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 chartMode === 'line'
                   ? 'bg-white text-emerald-800 shadow-2xs'
                   : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               <LineChartIcon className="h-3.5 w-3.5 text-emerald-600" />
-              <span className="hidden sm:inline">Garis</span>
+              <span>Garis</span>
             </button>
             <button
               type="button"
               onClick={() => setChartMode('column')}
               title="Tampilkan Grafik Kolom (Column Chart)"
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`min-h-[34px] flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 chartMode === 'column'
                   ? 'bg-white text-emerald-800 shadow-2xs'
                   : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               <BarChart2 className="h-3.5 w-3.5 text-emerald-600" />
-              <span className="hidden sm:inline">Kolom</span>
+              <span>Kolom</span>
             </button>
           </div>
         </div>
@@ -285,10 +286,10 @@ export const AttendanceTrendChart: React.FC<AttendanceTrendChartProps> = ({
           /* ======================================================= */
           /* 1. GRAFIK GARIS (LINE CHART & SMOOTH AREA SPLINE)       */
           /* ======================================================= */
-          <div className="relative w-full overflow-x-auto select-none">
+          <div className={isCompactChart ? 'relative w-full select-none' : 'relative w-full overflow-x-auto select-none'}>
             <svg
               viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-              className="w-full h-auto overflow-visible min-w-[500px]"
+              className={isCompactChart ? 'w-full h-auto overflow-visible' : 'w-full h-auto overflow-visible min-w-[540px]'}
             >
               <defs>
                 {/* Area Gradient */}
@@ -435,9 +436,11 @@ export const AttendanceTrendChart: React.FC<AttendanceTrendChartProps> = ({
           /* ======================================================= */
           /* 2. GRAFIK KOLOM (COLUMN CHART VERTICAL)                 */
           /* ======================================================= */
-          <div className="overflow-x-auto">
+          <div className={isCompactChart ? '' : 'overflow-x-auto'}>
             <div
-              className={`grid gap-3 sm:gap-6 items-end h-48 border-b border-slate-100 pb-3 min-w-[480px]`}
+              className={`grid gap-2.5 sm:gap-6 items-end h-48 border-b border-slate-100 pb-3 ${
+                isCompactChart ? 'w-full' : 'min-w-[480px]'
+              }`}
               style={{
                 gridTemplateColumns: `repeat(${visibleTrends.length}, minmax(0, 1fr))`,
               }}

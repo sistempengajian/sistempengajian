@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import CircularGauge from './CircularGauge';
 import { maskStudentName } from './privacyUtils';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
+import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 
 interface ParentEngagementCardProps {
   engagement?: ParentEngagementSummary;
@@ -26,6 +28,7 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<'ALL' | 'PENDING' | 'ACTIVE'>('ALL');
+  const [showAllParents, setShowAllParents] = useState(false);
 
   const parentItems = engagement?.parentItems || [];
 
@@ -39,7 +42,10 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
       // Search filter
       if (searchQuery.trim() !== '') {
         const query = searchQuery.toLowerCase();
-        const matchStudent = item.studentName.toLowerCase().includes(query);
+        const matchStudent = matchesNameQuery(
+          { fullName: item.studentName, nickname: item.studentNickname },
+          query
+        );
         const matchParent = item.parentName.toLowerCase().includes(query);
         const matchClass = item.className.toLowerCase().includes(query);
         return matchStudent || matchParent || matchClass;
@@ -66,14 +72,18 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
     if (!item.parentPhone) return '#';
     const cleanPhone = item.parentPhone.replace(/[^0-9]/g, '');
     const formattedPhone = cleanPhone.startsWith('0') ? `62${cleanPhone.slice(1)}` : cleanPhone;
+    const studentDisplay = getBaseDisplayName({
+      fullName: item.studentName,
+      nickname: item.studentNickname,
+    });
     const text = encodeURIComponent(
-      `Assalamu'alaikum Wr. Wb. Bapak/Ibu ${item.parentName}, wali dari ananda *${item.studentName}*.\n\nKami mengingatkan bahwa terdapat *${item.totalPending} tugas pengajian* ananda yang masih menunggu paraf/persetujuan orang tua pada periode ini. Mohon bantuannya untuk memeriksa dan memaraf tugas ananda melalui aplikasi. Terima kasih. Jazakumullahu khaira.`
+      `Assalamu'alaikum Wr. Wb. Bapak/Ibu ${item.parentName}, wali dari ananda *${studentDisplay}*.\n\nKami mengingatkan bahwa terdapat *${item.totalPending} tugas pengajian* ananda yang masih menunggu paraf/persetujuan orang tua pada periode ini. Mohon bantuannya untuk memeriksa dan memaraf tugas ananda melalui aplikasi. Terima kasih. Jazakumullahu khaira.`
     );
     return `https://wa.me/${formattedPhone}?text=${text}`;
   };
 
   return (
-    <div className="rounded-3xl border border-indigo-200/80 bg-white p-5 sm:p-6 shadow-xs">
+    <div className="rounded-2xl sm:rounded-3xl border border-indigo-200/80 bg-white p-4 sm:p-6 shadow-xs">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-100 pb-5">
         <div>
@@ -220,13 +230,13 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
       </div>
 
       {/* Parent List / Grid */}
-      <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[380px] overflow-y-auto pr-1">
+      <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
         {filteredParents.length === 0 ? (
-          <div className="col-span-2 py-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-2xl">
+          <div className="col-span-full py-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-2xl">
             Tidak ada data orang tua yang sesuai dengan filter pencarian.
           </div>
         ) : (
-          filteredParents.map((item) => {
+          (showAllParents ? filteredParents : filteredParents.slice(0, 4)).map((item) => {
             const hasPending = item.totalPending > 0;
             const waLink = generateWaLink(item);
 
@@ -240,7 +250,11 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
                   <div>
                     <div className="flex items-center gap-1.5">
                       <span className="font-bold text-slate-900 text-xs">
-                        {maskStudentName(item.studentName, isPrivacyMode)}
+                        <FormalNameWithNickname
+                          fullName={item.studentName}
+                          nickname={item.studentNickname}
+                          isPrivacyMode={isPrivacyMode}
+                        />
                       </span>
                       <span className="text-[11px] font-medium text-slate-600 bg-slate-100 px-1.5 py-0.2 rounded-md">
                         {item.className}
@@ -300,7 +314,7 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
                 </div>
 
                 {/* Footer Actions: Last verification date & WA reminder */}
-                <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-xs">
+                <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 text-xs gap-2">
                   <span className="text-slate-500">
                     {item.lastVerifiedAt
                       ? `Terakhir diparaf: ${new Date(item.lastVerifiedAt).toLocaleDateString('id-ID', {
@@ -316,10 +330,10 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
                       href={waLink}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 px-2 py-0.5 rounded-lg transition"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 px-3 py-1.5 rounded-xl transition shrink-0"
                       title="Kirim pengingat paraf via WhatsApp"
                     >
-                      <MessageCircle className="h-3 w-3 text-emerald-600" />
+                      <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
                       <span>Ingatkan WA</span>
                     </a>
                   ) : null}
@@ -329,6 +343,20 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
           })
         )}
       </div>
+
+      {filteredParents.length > 4 && (
+        <div className="mt-4 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setShowAllParents((prev) => !prev)}
+            className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 transition cursor-pointer"
+          >
+            {showAllParents
+              ? 'Tampilkan Lebih Ringkas (4 Wali)'
+              : `Tampilkan Semua (${filteredParents.length} Wali)`}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

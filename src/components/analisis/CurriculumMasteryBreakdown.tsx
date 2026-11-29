@@ -105,7 +105,7 @@ export const CurriculumMasteryBreakdown: React.FC<CurriculumMasteryBreakdownProp
   }
 
   return (
-    <div className="rounded-3xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-xs flex flex-col justify-between">
+    <div className="rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-6 shadow-xs flex flex-col justify-between">
       <div>
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
@@ -122,14 +122,16 @@ export const CurriculumMasteryBreakdown: React.FC<CurriculumMasteryBreakdownProp
             </p>
           </div>
 
-          <div className="flex items-center gap-3 self-start sm:self-auto">
+          <div className="flex items-center gap-2.5 self-start sm:self-auto">
             {/* Toggle all keywords guide button */}
             <button
+              type="button"
               onClick={() => setShowAllKeywordsModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-cyan-700 bg-cyan-50 hover:bg-cyan-100 border border-cyan-200/80 rounded-xl transition shadow-2xs"
-              title="Lihat Panduan Kata Kunci Pengarah Kolom G"
+              className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-cyan-700 bg-cyan-50 hover:bg-cyan-100 border border-cyan-200/80 rounded-xl transition shadow-2xs cursor-pointer"
+              title="Lihat Panduan Kata Kunci Kategori"
             >
               <Tag className="h-3.5 w-3.5" />
+              <span className="sm:hidden">Panduan</span>
             </button>
 
             {/* Average circle line pill */}

@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { AnalyticsDashboardData } from '@/app/(protected)/analisis/types';
 import { maskStudentName } from './privacyUtils';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 
@@ -819,7 +820,13 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
                               #{i + 1}
                             </span>
                             <div>
-                              <p className="font-bold text-slate-900">{formatName(s.fullName)}</p>
+                              <p className="font-bold text-slate-900">
+                                <FormalNameWithNickname
+                                  fullName={s.fullName}
+                                  nickname={s.nickname}
+                                  isPrivacyMode={isPrivacyMode}
+                                />
+                              </p>
                               <p className="text-xs text-slate-500">{s.className}</p>
                             </div>
                           </div>
@@ -841,7 +848,13 @@ export const PresentationModeModal: React.FC<PresentationModeModalProps> = ({
                       atRiskStudents.slice(0, 3).map((s) => (
                         <div key={s.studentId} className="p-2 rounded-xl bg-white border border-rose-200/60 flex items-center justify-between text-xs shadow-2xs">
                           <div>
-                            <p className="font-bold text-slate-900">{formatName(s.fullName)}</p>
+                            <p className="font-bold text-slate-900">
+                              <FormalNameWithNickname
+                                fullName={s.fullName}
+                                nickname={s.nickname}
+                                isPrivacyMode={isPrivacyMode}
+                              />
+                            </p>
                             <p className="text-xs text-rose-600 font-medium truncate max-w-[200px]">
                               {s.reasons[0] || 'Perlu bimbingan kehadiran & materi'}
                             </p>

@@ -32,6 +32,7 @@ export interface HomeroomClassOption {
 export interface StudentSelectorItem {
   id: string;
   fullName: string;
+  nickname?: string | null;
   gender: 'MALE' | 'FEMALE';
   className: string;
   generationName: string;
@@ -110,6 +111,7 @@ export interface BenchmarkComparisonItem {
 export interface PerformerStudentItem {
   studentId: string;
   fullName: string;
+  nickname?: string | null;
   gender: 'MALE' | 'FEMALE';
   className: string;
   generationName: string;
@@ -128,6 +130,7 @@ export interface PerformerStudentItem {
 export interface ParentVerificationItem {
   studentId: string;
   studentName: string;
+  studentNickname?: string | null;
   gender: 'MALE' | 'FEMALE';
   className: string;
   parentName: string;
@@ -149,6 +152,55 @@ export interface ParentEngagementSummary {
   parentItems: ParentVerificationItem[];
 }
 
+export type TeachingRecapSource = 'UMUM' | 'BULANAN' | 'LINTAS_JENJANG';
+
+export type TeachingRecapAuthority =
+  | 'MANAGER_UNIT'
+  | 'HOMEROOM'
+  | 'MIXED_TEACHER'
+  | 'TEACHER_SESSIONS_ONLY';
+
+export interface TeachingRecapStudentRecord {
+  studentId: string;
+  isCrossGen: boolean;
+  evaluatedAt: string;
+  feedback?: string | null;
+}
+
+export interface TeachingRecapItem {
+  checklistItemId: string;
+  itemTitle: string;
+  materialId: string;
+  materialTitle: string;
+  targetGenerationId: string;
+  targetGenerationName: string;
+  sources: TeachingRecapSource[];
+  taughtCount: number;
+  completedCount: number;
+  inProgressCount: number;
+  crossGenCount: number;
+  priorCount: number;
+  untaughtCount: number;
+  targetGenStudentCount: number;
+  completedEntries: TeachingRecapStudentRecord[];
+  inProgressEntries: TeachingRecapStudentRecord[];
+  priorStudentIds: string[];
+  untaughtStudentIds: string[];
+}
+
+export interface TeachingRecapData {
+  authorityMode: TeachingRecapAuthority;
+  authorityLabel: string;
+  items: TeachingRecapItem[];
+  totals: {
+    taughtItems: number;
+    untaughtPlannedOrMonthlyItems: number;
+    totalUmum: number;
+    totalBulanan: number;
+    totalLintasJenjang: number;
+  };
+}
+
 export interface AnalyticsDashboardData {
   scopeInfo: {
     type: AnalyticsScopeType;
@@ -168,5 +220,6 @@ export interface AnalyticsDashboardData {
   atRiskStudents: PerformerStudentItem[];
   allStudents: PerformerStudentItem[];
   parentEngagement?: ParentEngagementSummary;
+  teachingRecap?: TeachingRecapData;
   generatedAt: string;
 }

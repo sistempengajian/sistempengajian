@@ -18,6 +18,7 @@ export interface CallerAnalyticsContext {
   user: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     avatarUrl: string | null;
     organizationId: string | null;
     generationId: string | null;
@@ -90,6 +91,7 @@ export async function resolveCallerAnalyticsContext(
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         avatarUrl: true,
         organizationId: true,
         generationId: true,
@@ -279,6 +281,7 @@ export async function resolveCallerAnalyticsContext(
     user: {
       id: user.id,
       fullName: user.fullName,
+      nickname: user.nickname,
       avatarUrl: user.avatarUrl,
       organizationId: user.organizationId,
       generationId: user.generationId,

@@ -56,7 +56,7 @@ export const BenchmarkComparisonTable: React.FC<BenchmarkComparisonTableProps> =
   };
 
   return (
-    <div className="rounded-3xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-xs flex flex-col justify-between">
+    <div className="rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-6 shadow-xs flex flex-col justify-between">
       <div>
         {/* Header & Toggle Controls */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
@@ -98,27 +98,27 @@ export const BenchmarkComparisonTable: React.FC<BenchmarkComparisonTableProps> =
                 type="button"
                 onClick={() => setViewMode('chart')}
                 title="Tampilkan Grafik Kolom Komparasi"
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`min-h-[34px] flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   viewMode === 'chart'
                     ? 'bg-white text-indigo-800 shadow-2xs'
                     : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <BarChart2 className="h-3.5 w-3.5 text-indigo-600" />
-                <span className="hidden sm:inline">Grafik Kolom</span>
+                <span>Grafik</span>
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode('table')}
                 title="Tampilkan Tabel Detail"
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`min-h-[34px] flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   viewMode === 'table'
                     ? 'bg-white text-indigo-800 shadow-2xs'
                     : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <TableIcon className="h-3.5 w-3.5 text-indigo-600" />
-                <span className="hidden sm:inline">Tabel</span>
+                <span>Detail</span>
               </button>
             </div>
           </div>
@@ -208,8 +208,65 @@ export const BenchmarkComparisonTable: React.FC<BenchmarkComparisonTableProps> =
             </div>
           </div>
         ) : (
-          /* View 2: DETAIL TABLE */
-          <div className="mt-4 overflow-x-auto rounded-2xl border border-slate-200/80 shadow-2xs">
+          /* View 2: DETAIL — Mobile Ranked Cards + Desktop Table */
+          <>
+            <div className="md:hidden mt-4 space-y-2.5">
+              {sortedList.map((item, idx) => {
+                const avg = Math.round((item.attendanceRate + item.curriculumRate + item.characterScore) / 3);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onSelectUnit && onSelectUnit(item.id)}
+                    className="w-full text-left rounded-2xl border border-slate-200/80 bg-slate-50/50 hover:bg-white p-3.5 transition space-y-2.5 cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-200/80 text-[11px] font-black text-slate-800">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 truncate">{item.name}</p>
+                          <p className="text-[11px] text-slate-500 font-medium">
+                            {item.type} • {item.studentCount} santri
+                          </p>
+                        </div>
+                      </div>
+                      {avg >= 85 ? (
+                        <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 border border-emerald-200">
+                          Sangat Baik
+                        </span>
+                      ) : avg >= 70 ? (
+                        <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-cyan-50 px-2 py-0.5 text-[11px] font-bold text-cyan-800 border border-cyan-200">
+                          Baik
+                        </span>
+                      ) : (
+                        <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 border border-amber-200">
+                          Perlu Bina
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/60 text-center">
+                      <div className="rounded-xl bg-white p-2 border border-slate-100">
+                        <span className="text-[11px] text-slate-500 block">Presensi</span>
+                        <span className="text-xs font-black text-emerald-700">{item.attendanceRate}%</span>
+                      </div>
+                      <div className="rounded-xl bg-white p-2 border border-slate-100">
+                        <span className="text-[11px] text-slate-500 block">Kurikulum</span>
+                        <span className="text-xs font-black text-cyan-700">{item.curriculumRate}%</span>
+                      </div>
+                      <div className="rounded-xl bg-white p-2 border border-slate-100">
+                        <span className="text-[11px] text-slate-500 block">Adab</span>
+                        <span className="text-xs font-black text-purple-700">{item.characterScore}</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block mt-4 overflow-x-auto rounded-2xl border border-slate-200/80 shadow-2xs">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-xs">
                 <tr>
@@ -329,6 +386,7 @@ export const BenchmarkComparisonTable: React.FC<BenchmarkComparisonTableProps> =
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 

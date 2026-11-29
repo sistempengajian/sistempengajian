@@ -14,6 +14,8 @@ import {
 import Link from 'next/link';
 import { maskStudentName } from './privacyUtils';
 import type { AnalyticsPeriod } from '@/app/(protected)/analisis/types';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 interface TopAndAtRiskPerformersProps {
   topPerformers: PerformerStudentItem[];
@@ -39,7 +41,7 @@ export const TopAndAtRiskPerformers: React.FC<TopAndAtRiskPerformersProps> = ({
     const formattedPhone = cleanPhone.startsWith('0') ? '62' + cleanPhone.slice(1) : cleanPhone;
 
     const message = encodeURIComponent(
-      `Assalamu'alaikum Wr. Wb. Bapak/Ibu ${student.parentName || 'Wali Santri'} dari ${student.fullName}. Terkait perkembangan kegiatan pengajian santri, kami ingin menginformasikan evaluasi pembinaan saat ini (Kehadiran: ${student.attendanceRate}%, Capaian Materi: ${student.curriculumRate}%). Mohon dukungannya agar santri tetap semangat dan istiqomah. Jazakumullahu khaira.`
+      `Assalamu'alaikum Wr. Wb. Bapak/Ibu ${student.parentName || 'Wali Santri'} dari ${getBaseDisplayName(student)}. Terkait perkembangan kegiatan pengajian santri, kami ingin menginformasikan evaluasi pembinaan saat ini (Kehadiran: ${student.attendanceRate}%, Capaian Materi: ${student.curriculumRate}%). Mohon dukungannya agar santri tetap semangat dan istiqomah. Jazakumullahu khaira.`
     );
 
     window.open(`https://wa.me/${formattedPhone}?text=${message}`, '_blank');
@@ -117,7 +119,11 @@ export const TopAndAtRiskPerformers: React.FC<TopAndAtRiskPerformersProps> = ({
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-slate-900 text-sm">
-                        {maskStudentName(student.fullName, isPrivacyMode)}
+                        <FormalNameWithNickname
+                          fullName={student.fullName}
+                          nickname={student.nickname}
+                          isPrivacyMode={isPrivacyMode}
+                        />
                       </span>
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 border border-slate-200">
                         {student.className || student.organizationName || 'Santri'}

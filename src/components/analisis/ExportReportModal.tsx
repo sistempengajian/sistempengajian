@@ -49,6 +49,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
     const headers = [
       'No',
       'Nama Santri',
+      'Nama Panggilan',
       'Kelas',
       'Kelompok',
       'Tingkat Kehadiran (%)',
@@ -71,6 +72,11 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
     const rows = uniqueStudents.map((s, idx) => [
       idx + 1,
       escapeCsvCell(maskStudentName(s.fullName, Boolean(isPrivacyMode))),
+      escapeCsvCell(
+        s.nickname?.trim()
+          ? maskStudentName(s.nickname.trim(), Boolean(isPrivacyMode))
+          : '-'
+      ),
       escapeCsvCell(s.className || '-'),
       escapeCsvCell(s.organizationName || '-'),
       s.attendanceRate,

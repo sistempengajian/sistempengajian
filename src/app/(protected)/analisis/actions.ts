@@ -18,6 +18,7 @@ import {
   isAssignmentForStudent,
 } from '@/lib/analytics-ssot';
 import { classifyCurriculumCategory } from '@/lib/curriculumClassification';
+import { buildTeachingAchievementRecap } from '@/lib/analytics-recap';
 import {
   AnalyticsScopeType,
   AnalyticsPeriod,
@@ -164,6 +165,7 @@ export async function getAnalyticsFilterOptions(
           select: {
             id: true,
             fullName: true,
+            nickname: true,
             gender: true,
             organizationId: true,
             generationId: true,
@@ -256,6 +258,7 @@ export async function getAnalyticsFilterOptions(
   const availableStudents: StudentSelectorItem[] = studentsRaw.map((s) => ({
     id: s.id,
     fullName: s.fullName,
+    nickname: s.nickname,
     gender: s.gender,
     className: s.generation?.name || 'Santri',
     generationName: s.generation?.name || '-',
@@ -593,6 +596,21 @@ export async function getAnalyticsDashboardData(
         overallVerificationRate: 0,
         parentItems: [],
       },
+      teachingRecap: {
+        authorityMode: !isTeacherView && ctx.isManager ? 'MANAGER_UNIT' : 'TEACHER_SESSIONS_ONLY',
+        authorityLabel:
+          !isTeacherView && ctx.isManager
+            ? 'Seluruh Sesi dalam Unit Terpilih'
+            : 'Khusus Jadwal Mengajar Sendiri / Badal',
+        items: [],
+        totals: {
+          taughtItems: 0,
+          untaughtPlannedOrMonthlyItems: 0,
+          totalUmum: 0,
+          totalBulanan: 0,
+          totalLintasJenjang: 0,
+        },
+      },
       generatedAt: new Date().toISOString(),
     };
   }
@@ -690,7 +708,7 @@ export async function getAnalyticsDashboardData(
     filterMonths = MONTH_NAMES_UPPER;
   }
 
-  const targetPeriods = period !== 'ALL' ? targetMonths : [];
+  const targetPeriods = targetMonths;
 
   const [
     studentsProfileRaw,
@@ -708,6 +726,7 @@ export async function getAnalyticsDashboardData(
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         gender: true,
         organization: { select: { id: true, name: true, type: true, parentId: true } },
         generation: { select: { id: true, name: true } },
@@ -717,6 +736,7 @@ export async function getAnalyticsDashboardData(
             parent: {
               select: {
                 fullName: true,
+                nickname: true,
                 phoneNumber: true,
               },
             },
@@ -751,21 +771,26 @@ export async function getAnalyticsDashboardData(
       orderBy: { createdAt: 'asc' },
     }),
 
-    // C. Capaian Checklist Kurikulum (Kumulatif isCompleted=true agar pelunasan hutang materi bulan lalu tetap Tuntas)
+    // C. Capaian Checklist Kurikulum (COMPLETED & IN_PROGRESS untuk Rekap Capaian + SSOT Kurikulum)
     prisma.materialChecklistProgress.findMany({
       where: {
         studentId: { in: targetStudentIds },
-        isCompleted: true,
+        OR: [{ isCompleted: true }, { status: 'IN_PROGRESS' }],
       },
       select: {
         studentId: true,
         checklistItemId: true,
+        scheduleId: true,
         score: true,
+        isCompleted: true,
+        status: true,
+        teacherFeedback: true,
         evaluatedAt: true,
         checklistItem: {
           select: {
             id: true,
             itemTitle: true,
+            orderIndex: true,
             description: true,
             material: {
               select: {
@@ -773,6 +798,7 @@ export async function getAnalyticsDashboardData(
                 title: true,
                 description: true,
                 targetGenerationId: true,
+                targetGeneration: { select: { id: true, name: true } },
                 checklistItems: {
                   select: { id: true, itemTitle: true, description: true },
                   orderBy: { orderIndex: 'asc' },
@@ -881,8 +907,8 @@ export async function getAnalyticsDashboardData(
       orderBy: [{ createdAt: 'asc' }],
     }),
 
-    // G2. Target kurikulum silabus periodik (MaterialMonthlyTarget) jika bukan periode ALL
-    period !== 'ALL' && targetPeriods.length > 0
+    // G2. Target kurikulum silabus periodik (MaterialMonthlyTarget)
+    targetPeriods.length > 0
       ? prisma.materialMonthlyTarget.findMany({
           where: {
             isActive: true,
@@ -892,6 +918,7 @@ export async function getAnalyticsDashboardData(
           include: {
             material: {
               include: {
+                targetGeneration: { select: { id: true, name: true } },
                 checklistItems: {
                   orderBy: { orderIndex: 'asc' },
                 },
@@ -942,8 +969,27 @@ export async function getAnalyticsDashboardData(
         status: true,
         classId: true,
         organizationId: true,
+        plannedChecklistItemIds: true,
+        teachers: { select: { teacherId: true, isSubstitute: true } },
         targetClasses: { select: { classId: true } },
         targetGenerations: { select: { generationId: true } },
+        scheduleMaterials: {
+          select: {
+            materialId: true,
+            material: {
+              select: {
+                id: true,
+                title: true,
+                targetGenerationId: true,
+                targetGeneration: { select: { id: true, name: true } },
+                checklistItems: {
+                  select: { id: true, itemTitle: true, orderIndex: true },
+                  orderBy: { orderIndex: 'asc' },
+                },
+              },
+            },
+          },
+        },
         attendanceSessions: {
           select: {
             id: true,
@@ -1100,6 +1146,7 @@ export async function getAnalyticsDashboardData(
   const studentProgressMaterialsMap = new Map<string, MaterialWithChecklists[]>();
 
   checklistProgressRaw.forEach((p) => {
+    if (!p.isCompleted && p.status !== 'COMPLETED') return;
     if (!studentCompletedItemIdsMap.has(p.studentId)) {
       studentCompletedItemIdsMap.set(p.studentId, new Set<string>());
     }
@@ -1467,6 +1514,7 @@ export async function getAnalyticsDashboardData(
     return {
       studentId: student.id,
       fullName: student.fullName,
+      nickname: student.nickname,
       gender: student.gender,
       className: student.generation?.name || 'Santri',
       generationName: student.generation?.name || '-',
@@ -1828,6 +1876,7 @@ export async function getAnalyticsDashboardData(
     parentItems.push({
       studentId: student.id,
       studentName: student.fullName,
+      studentNickname: student.nickname,
       gender: student.gender,
       className: student.generation?.name || student.organization?.name || 'Kelas',
       parentName,
@@ -1855,6 +1904,69 @@ export async function getAnalyticsDashboardData(
     parentItems,
   };
 
+  // 10. Rekap Capaian Diajarkan (Materi Umum, Target Bulanan, Prioritas Lintas Jenjang)
+  const homeroomClassIds = new Set(
+    ctx.teacherClasses.filter((c) => c.isHomeroom).map((c) => c.id)
+  );
+  const homeroomClassPairs = new Set(
+    ctx.teacherClasses
+      .filter((c) => c.isHomeroom)
+      .map((c) => `${c.organizationId}:${c.generationId}`)
+  );
+
+  const allPlannedIds = Array.from(
+    new Set(conductedSchedules.flatMap((s) => s.plannedChecklistItemIds || []))
+  );
+  const plannedChecklistItemsMetaRaw =
+    allPlannedIds.length > 0
+      ? await prisma.materialChecklistItem.findMany({
+          where: { id: { in: allPlannedIds } },
+          select: {
+            id: true,
+            itemTitle: true,
+            orderIndex: true,
+            materialId: true,
+            material: {
+              select: {
+                id: true,
+                title: true,
+                targetGenerationId: true,
+                targetGeneration: { select: { id: true, name: true } },
+              },
+            },
+          },
+        })
+      : [];
+
+  const teachingRecap = buildTeachingAchievementRecap({
+    students: studentsProfileRaw.map((s) => ({
+      id: s.id,
+      organizationId: s.organization?.id || null,
+      generationId: s.generation?.id || null,
+      generationName: s.generation?.name || 'Santri',
+    })),
+    progressRecords: checklistProgressRaw,
+    conductedSchedules,
+    monthlyTargets: monthlyTargetsRaw,
+    plannedChecklistItemsMeta: plannedChecklistItemsMetaRaw
+      .filter((ci) => Boolean(ci.material))
+      .map((ci) => ({
+        id: ci.id,
+        itemTitle: ci.itemTitle,
+        orderIndex: ci.orderIndex,
+        materialId: ci.material.id,
+        materialTitle: ci.material.title,
+        targetGenerationId: ci.material.targetGenerationId,
+        targetGenerationName: ci.material.targetGeneration?.name || 'Jenjang',
+      })),
+    startDate,
+    endDate,
+    isManagerFullScope: !isTeacherView && ctx.isManager,
+    teacherUserId: ctx.user.id,
+    homeroomClassIds,
+    homeroomClassPairs,
+  });
+
   return {
     scopeInfo: {
       type: scopeType,
@@ -1874,6 +1986,7 @@ export async function getAnalyticsDashboardData(
     atRiskStudents,
     allStudents,
     parentEngagement,
+    teachingRecap,
     generatedAt: new Date().toISOString(),
   };
 }
