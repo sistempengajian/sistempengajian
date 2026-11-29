@@ -12,6 +12,10 @@ import {
   calculateCharacterScoresWithPenalty,
   doesScheduleApplyToStudent,
 } from '@/lib/analytics-ssot';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 
 function getBaseAppUrl(): string {
   if (process.env.NEXT_PUBLIC_APP_URL) {
@@ -165,6 +169,7 @@ export async function dispatchMonthlyEvaluationsForStudents({
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           phoneNumber: true,
           gender: true,
         },
@@ -173,6 +178,7 @@ export async function dispatchMonthlyEvaluationsForStudents({
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           generationId: true,
           organizationId: true,
         },
@@ -209,6 +215,7 @@ export async function dispatchMonthlyEvaluationsForStudents({
       students: Array<{
         id: string;
         fullName: string;
+        nickname?: string | null;
         className?: string | null;
       }>;
     }
@@ -227,13 +234,14 @@ export async function dispatchMonthlyEvaluationsForStudents({
         existing.students.push({
           id: rel.student.id,
           fullName: rel.student.fullName,
+          nickname: rel.student.nickname,
           className,
         });
       }
     } else {
       groupedByParent.set(cleanPhone, {
         parentPhone: cleanPhone,
-        parentName: rel.parent.fullName,
+        parentName: getBaseDisplayName(rel.parent),
         parentGender: rel.parent.gender,
         parentUserId: rel.parent.id,
         relationshipType: rel.relationshipType,
@@ -241,6 +249,7 @@ export async function dispatchMonthlyEvaluationsForStudents({
           {
             id: rel.student.id,
             fullName: rel.student.fullName,
+            nickname: rel.student.nickname,
             className,
           },
         ],
@@ -260,6 +269,7 @@ export async function dispatchMonthlyEvaluationsForStudents({
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         phoneNumber: true,
         gender: true,
         generationId: true,
@@ -275,11 +285,12 @@ export async function dispatchMonthlyEvaluationsForStudents({
       if (!groupedByParent.has(cleanPhone)) {
         groupedByParent.set(cleanPhone, {
           parentPhone: cleanPhone,
-          parentName: `Wali ${u.fullName}`,
+          parentName: `Wali ${getBaseDisplayName(u)}`,
           students: [
             {
               id: u.id,
               fullName: u.fullName,
+              nickname: u.nickname,
               className,
             },
           ],
@@ -534,8 +545,10 @@ export async function dispatchMonthlyEvaluationsForStudents({
           absentCount: absent,
         });
 
+        const groupStudentDisplayMap = buildDisambiguatedDisplayNameMap(group.students);
         return {
-          studentName: st.fullName,
+          studentName:
+            groupStudentDisplayMap.get(st.id) || getBaseDisplayName(st),
           className: st.className,
           attendanceRate,
           attendedSessions: attended,
@@ -546,6 +559,7 @@ export async function dispatchMonthlyEvaluationsForStudents({
       })
     );
 
+    const groupDisplayMap = buildDisambiguatedDisplayNameMap(group.students);
     const sendRes = await sendMonthlyEvaluationNotification({
       parentPhone: group.parentPhone,
       parentName: group.parentName,
@@ -562,7 +576,9 @@ export async function dispatchMonthlyEvaluationsForStudents({
       parentPhone: group.parentPhone,
       parentName: group.parentName,
       studentCount: group.students.length,
-      studentNames: group.students.map((s) => s.fullName),
+      studentNames: group.students.map(
+        (s) => groupDisplayMap.get(s.id) || getBaseDisplayName(s)
+      ),
       success: sendRes.success,
       gatewayMessageId: sendRes.gatewayMessageId,
       error: sendRes.error,
@@ -594,7 +610,7 @@ export async function getSingleStudentEvaluationShareData(
       parents: {
         include: {
           parent: {
-            select: { id: true, fullName: true, phoneNumber: true, gender: true },
+            select: { id: true, fullName: true, nickname: true, phoneNumber: true, gender: true },
           },
         },
       },
@@ -617,13 +633,24 @@ export async function getSingleStudentEvaluationShareData(
     siblingStudentIds = Array.from(new Set(allChildrenOfParent.map((c) => c.studentUserId)));
   }
 
+  const studentDisplayName = getBaseDisplayName(student);
   const url = generateEvaluationUrl(siblingStudentIds, month, year);
   const parentPhone = parentRelation?.parent.phoneNumber || student.phoneNumber;
-  const parentName = parentRelation?.parent.fullName || `Wali ${student.fullName}`;
+  const parentDisplayName = parentRelation?.parent
+    ? getBaseDisplayName(parentRelation.parent)
+    : null;
+  const parentName = parentDisplayName || `Wali ${studentDisplayName}`;
   const monthLabel = `${MONTH_NAMES_ID[month - 1]} ${year}`;
+  const sapaanOrtu = parentRelation
+    ? formatParentSalutation(
+        parentDisplayName || parentRelation.parent.fullName,
+        parentRelation.parent.gender,
+        parentRelation.relationshipType
+      )
+    : `Pak/Ibu ${parentName}`;
 
   const messageText = `Assalamu'alaikum Warahmatullahi Wabarakatuh,
-Yth. Bapak/Ibu ${parentName} (Wali dari Ananda ${student.fullName}).
+Yth. ${sapaanOrtu} (Wali dari Ananda ${studentDisplayName}).
 
 Berikut kami sampaikan Lembar Evaluasi & Capaian Belajar Mengaji ananda untuk periode *${monthLabel}*:
 
@@ -639,7 +666,7 @@ Alhamdulillah Jazakumullahu Khairan.
     messageText,
     parentPhone: parentPhone ? parentPhone.replace(/[^0-9]/g, '') : null,
     parentName,
-    studentName: student.fullName,
+    studentName: studentDisplayName,
     monthLabel,
   };
 }

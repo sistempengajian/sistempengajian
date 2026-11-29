@@ -14,6 +14,7 @@ import {
   sendSubstituteRequestInvitationNotification,
   sendSubstituteDecisionNotification,
 } from '@/lib/whatsapp/triggers';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 /**
  * Format tanggal & waktu lokal Indonesia
@@ -74,7 +75,7 @@ export async function getSubstituteRequestPageData(token: string) {
           },
           teachers: {
             include: {
-              teacher: { select: { id: true, fullName: true, gender: true } },
+              teacher: { select: { id: true, fullName: true, nickname: true, gender: true } },
             },
           },
         },
@@ -84,6 +85,7 @@ export async function getSubstituteRequestPageData(token: string) {
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           gender: true,
           avatarUrl: true,
           phoneNumber: true,
@@ -113,6 +115,7 @@ export async function getSubstituteRequestPageData(token: string) {
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         gender: true,
         avatarUrl: true,
         phoneNumber: true,
@@ -129,10 +132,10 @@ export async function getSubstituteRequestPageData(token: string) {
       orderBy: { createdAt: 'desc' },
       include: {
         substituteTeacher: {
-          select: { id: true, fullName: true, gender: true, avatarUrl: true },
+          select: { id: true, fullName: true, nickname: true, gender: true, avatarUrl: true },
         },
         actionByUser: {
-          select: { id: true, fullName: true },
+          select: { id: true, fullName: true, nickname: true },
         },
       },
     });
@@ -174,10 +177,10 @@ export async function getSubstituteRequestStatus(token: string) {
       orderBy: { createdAt: 'desc' },
       include: {
         substituteTeacher: {
-          select: { id: true, fullName: true, gender: true, avatarUrl: true },
+          select: { id: true, fullName: true, nickname: true, gender: true, avatarUrl: true },
         },
         actionByUser: {
-          select: { id: true, fullName: true },
+          select: { id: true, fullName: true, nickname: true },
         },
       },
     });
@@ -255,11 +258,11 @@ export async function submitSubstituteRequest({
       }),
       prisma.user.findUnique({
         where: { id: verified.teacherUserId },
-        select: { id: true, fullName: true, gender: true, phoneNumber: true },
+        select: { id: true, fullName: true, nickname: true, gender: true, phoneNumber: true },
       }),
       prisma.user.findUnique({
         where: { id: substituteTeacherId },
-        select: { id: true, fullName: true, gender: true, phoneNumber: true },
+        select: { id: true, fullName: true, nickname: true, gender: true, phoneNumber: true },
       }),
     ]);
 
@@ -291,10 +294,10 @@ export async function submitSubstituteRequest({
       },
       include: {
         substituteTeacher: {
-          select: { id: true, fullName: true, gender: true, avatarUrl: true },
+          select: { id: true, fullName: true, nickname: true, gender: true, avatarUrl: true },
         },
         actionByUser: {
-          select: { id: true, fullName: true },
+          select: { id: true, fullName: true, nickname: true },
         },
       },
     });
@@ -313,6 +316,9 @@ export async function submitSubstituteRequest({
       schedule.scheduleMaterials.map((sm) => sm.material.title).filter(Boolean).join(', ') ||
       'Materi Terjadwal';
 
+    const requesterName = getBaseDisplayName(requesterTeacher);
+    const substituteName = getBaseDisplayName(substituteTeacher);
+
     // 1. Kirim WA ke Calon Badal
     if (substituteTeacher.phoneNumber) {
       const confirmTokenBadal = generateSubstituteConfirmToken(
@@ -323,7 +329,7 @@ export async function submitSubstituteRequest({
 
       await sendSubstituteRequestInvitationNotification({
         recipientPhone: substituteTeacher.phoneNumber,
-        recipientName: substituteTeacher.fullName,
+        recipientName: substituteName,
         recipientGender: substituteTeacher.gender,
         isPj: false,
         scheduleTitle: schedule.title,
@@ -334,7 +340,7 @@ export async function submitSubstituteRequest({
         organizationName: schedule.organization.name,
         generationClassName: classNames,
         materialTitle: materialTitles,
-        requesterName: requesterTeacher.fullName,
+        requesterName,
         reason: trimmedReason,
         confirmToken: confirmTokenBadal,
         requestId: newRequest.id,
@@ -362,10 +368,11 @@ export async function submitSubstituteRequest({
       }
 
       const confirmTokenPj = generateSubstituteConfirmToken(newRequest.id, pj.id, 'PJ');
+      const pjName = getBaseDisplayName(pj);
 
       await sendSubstituteRequestInvitationNotification({
         recipientPhone: pj.phoneNumber,
-        recipientName: pj.fullName,
+        recipientName: pjName,
         recipientGender: pj.gender,
         isPj: true,
         scheduleTitle: schedule.title,
@@ -376,7 +383,7 @@ export async function submitSubstituteRequest({
         organizationName: schedule.organization.name,
         generationClassName: classNames,
         materialTitle: materialTitles,
-        requesterName: requesterTeacher.fullName,
+        requesterName,
         reason: trimmedReason,
         confirmToken: confirmTokenPj,
         requestId: newRequest.id,
@@ -471,6 +478,7 @@ export async function getSubstituteConfirmPageData(token: string) {
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               gender: true,
               avatarUrl: true,
               phoneNumber: true,
@@ -480,19 +488,20 @@ export async function getSubstituteConfirmPageData(token: string) {
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               gender: true,
               avatarUrl: true,
               phoneNumber: true,
             },
           },
           actionByUser: {
-            select: { id: true, fullName: true },
+            select: { id: true, fullName: true, nickname: true },
           },
         },
       }),
       prisma.user.findUnique({
         where: { id: verified.targetUserId },
-        select: { id: true, fullName: true, gender: true },
+        select: { id: true, fullName: true, nickname: true, gender: true },
       }),
     ]);
 
@@ -565,12 +574,14 @@ export async function confirmSubstituteRequest({
 
     const reviewer = await prisma.user.findUnique({
       where: { id: verified.targetUserId },
-      select: { id: true, fullName: true, gender: true },
+      select: { id: true, fullName: true, nickname: true, gender: true },
     });
 
+    const substituteDisplayName = getBaseDisplayName(request.substituteTeacher);
+    const requesterDisplayName = getBaseDisplayName(request.requesterTeacher);
     const reviewerName =
-      reviewer?.fullName ||
-      (verified.targetRole === 'PJ' ? 'PJ Wilayah' : request.substituteTeacher.fullName);
+      (reviewer ? getBaseDisplayName(reviewer) : null) ||
+      (verified.targetRole === 'PJ' ? 'PJ Wilayah' : substituteDisplayName);
 
     const { dayDate } = formatSessionDateTime(
       request.schedule.startTime,
@@ -616,12 +627,12 @@ export async function confirmSubstituteRequest({
       if (request.requesterTeacher.phoneNumber) {
         await sendSubstituteDecisionNotification({
           requesterPhone: request.requesterTeacher.phoneNumber,
-          requesterName: request.requesterTeacher.fullName,
+          requesterName: requesterDisplayName,
           requesterGender: request.requesterTeacher.gender,
           isApproved: true,
           scheduleTitle: request.schedule.title,
           dayDate,
-          substituteName: request.substituteTeacher.fullName,
+          substituteName: substituteDisplayName,
           approverName: reviewerName,
           notes: notes ? notes.trim() : null,
           organizationName: request.schedule.organization.name,
@@ -632,7 +643,7 @@ export async function confirmSubstituteRequest({
 
       return {
         success: true,
-        message: `Alhamdulillah, permohonan Guru Badal atas nama ${request.substituteTeacher.fullName} telah berhasil disetujui.`,
+        message: `Alhamdulillah, permohonan Guru Badal atas nama ${substituteDisplayName} telah berhasil disetujui.`,
       };
     } else {
       // REJECT
@@ -659,7 +670,7 @@ export async function confirmSubstituteRequest({
       if (request.requesterTeacher.phoneNumber) {
         await sendSubstituteDecisionNotification({
           requesterPhone: request.requesterTeacher.phoneNumber,
-          requesterName: request.requesterTeacher.fullName,
+          requesterName: requesterDisplayName,
           requesterGender: request.requesterTeacher.gender,
           isApproved: false,
           scheduleTitle: request.schedule.title,

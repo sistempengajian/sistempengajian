@@ -27,6 +27,11 @@ import {
   FileText,
   UserCheck,
 } from 'lucide-react';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
+import {
+  getBaseDisplayName,
+  resolveDisambiguatedDisplayName,
+} from '@/lib/student-name';
 
 interface EvaluationSheetClientProps {
   studentsData: StudentEvaluationData[];
@@ -52,12 +57,13 @@ export default function EvaluationSheetClient({ studentsData }: EvaluationSheetC
     const cleanPhone = teacherPhone.replace(/[^0-9]/g, '');
     const formattedPhone = cleanPhone.startsWith('0') ? '62' + cleanPhone.slice(1) : cleanPhone;
 
+    const teacherName = student.homeroomTeacher
+      ? getBaseDisplayName(student.homeroomTeacher)
+      : 'Wali Kelas';
+    const studentName = getBaseDisplayName(student);
+
     const text = encodeURIComponent(
-      `Assalamu'alaikum Warahmatullahi Wabarakatuh Ustadz/Ustadzah ${
-        student.homeroomTeacher?.fullName || 'Wali Kelas'
-      }. Alhamdulillah kami telah menerima dan meninjau Lembar Evaluasi Ananda ${
-        student.fullName
-      } untuk periode ${period.monthName}. Terima kasih atas bimbingan dan pembinaannya selama ini. Jazakumullahu khairan.`
+      `Assalamu'alaikum Warahmatullahi Wabarakatuh Ustadz/Ustadzah ${teacherName}. Alhamdulillah kami telah menerima dan meninjau Lembar Evaluasi Ananda ${studentName} untuk periode ${period.monthName}. Terima kasih atas bimbingan dan pembinaannya selama ini. Jazakumullahu khairan.`
     );
 
     return `https://wa.me/${formattedPhone}?text=${text}`;
@@ -147,7 +153,12 @@ export default function EvaluationSheetClient({ studentsData }: EvaluationSheetC
                     }`}
                   >
                     <User className={`w-3.5 h-3.5 ${isSelected ? 'text-emerald-600' : 'text-slate-400'}`} />
-                    <span>{data.student.fullName.split(' ')[0]}</span>
+                    <span>
+                      {resolveDisambiguatedDisplayName(
+                        data.student,
+                        studentsData.map((d) => d.student)
+                      )}
+                    </span>
                     {data.student.className && (
                       <span className="text-xs text-slate-500 font-normal">
                         ({data.student.className})
@@ -222,11 +233,26 @@ export default function EvaluationSheetClient({ studentsData }: EvaluationSheetC
                     
                   </div>
                   <h2 className="text-base sm:text-xl font-black text-slate-900 tracking-tight mt-0.5">
-                    {student.fullName}
+                    <FormalNameWithNickname
+                      fullName={student.fullName}
+                      nickname={student.nickname}
+                    />
                   </h2>
                   <p className="text-xs text-slate-500 font-medium flex flex-col items-start gap-1.5 mt-0.5">
                     <span>{student.generationName}</span>
-                    <span>Wali Kelas: <strong className="text-slate-700 font-semibold">{student.homeroomTeacher?.fullName || 'Pengajar Binaan'}</strong></span>
+                    <span>
+                      Wali Kelas:{' '}
+                      <strong className="text-slate-700 font-semibold">
+                        {student.homeroomTeacher ? (
+                          <FormalNameWithNickname
+                            fullName={student.homeroomTeacher.fullName}
+                            nickname={student.homeroomTeacher.nickname}
+                          />
+                        ) : (
+                          'Pengajar Binaan'
+                        )}
+                      </strong>
+                    </span>
                   </p>
                 </div>
               </div>

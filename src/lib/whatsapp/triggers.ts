@@ -1262,7 +1262,7 @@ export interface FamilyDigestStudentItem {
   startTime: string;
   endTime: string;
   venueName: string;
-  materialTitle: string;
+  materialTitle: string | string[];
   teacherName: string;
   absenceUrl?: string;
   scheduleUrl?: string;
@@ -1370,7 +1370,7 @@ export async function sendFamilyScheduleReminderCountdown(params: {
     scheduleTitle: string;
     startTime: string;
     venueName: string;
-    materialTitle: string;
+    materialTitle: string | string[];
     teacherName: string;
   }>;
   notes?: string | null;
@@ -1471,7 +1471,7 @@ export async function sendUnifiedTeacherParentReminder(params: {
     startTime: string;
     endTime: string;
     venueName: string;
-    materialTitle: string;
+    materialTitle: string | string[];
   }>;
 }): Promise<SendMessageResult> {
   const baseUrl = getBaseAppUrl();

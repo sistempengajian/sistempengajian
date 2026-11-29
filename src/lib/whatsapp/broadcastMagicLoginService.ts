@@ -8,8 +8,13 @@ import {
   formatParentSalutation,
   formatTeacherSalutation,
   formatStudentSalutation,
+  resolveParentSalutationRelation,
 } from '@/lib/whatsapp/utils';
 import { sleepWithJitter } from '@/lib/whatsapp/pacingUtils';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 
 function getBaseAppUrl(): string {
   if (process.env.NEXT_PUBLIC_APP_URL) {
@@ -151,24 +156,32 @@ export async function handleBroadcastMagicLogin(request: NextRequest) {
       let sapaanPenerima = '';
       let roleLabel = 'Pengguna';
 
+      const userDisplayName = getBaseDisplayName(user);
+
       if (isSantri) {
         roleLabel = 'Santri';
         const genName = user.generation?.name ? ` (Santri ${user.generation.name})` : '';
-        sapaanPenerima = `${formatStudentSalutation(user.fullName)}${genName}`;
+        sapaanPenerima = `${formatStudentSalutation(userDisplayName)}${genName}`;
       } else if (isParent) {
         roleLabel = 'Wali Santri';
-        const childrenNames = user.children.map((c) => c.student.fullName).join(', ');
+        const childDisplayMap = buildDisambiguatedDisplayNameMap(
+          user.children.map((c) => c.student)
+        );
+        const childrenNames = user.children
+          .map((c) => childDisplayMap.get(c.student.id) || getBaseDisplayName(c.student))
+          .join(', ');
         const childInfo = childrenNames ? ` (Wali dari Ananda ${childrenNames})` : '';
-        sapaanPenerima = `Yth. *${formatParentSalutation(user.fullName, user.gender)}*${childInfo}`;
+        const relationType = resolveParentSalutationRelation(user.children);
+        sapaanPenerima = `Yth. *${formatParentSalutation(userDisplayName, user.gender, relationType)}*${childInfo}`;
       } else if (isTeacher) {
         roleLabel = 'Dewan Pengajar';
-        sapaanPenerima = `Yth. *${formatTeacherSalutation(user.fullName, user.gender)}*`;
+        sapaanPenerima = `Yth. *${formatTeacherSalutation(userDisplayName, user.gender)}*`;
       } else if (isPj || isAdmin) {
         roleLabel = 'Pengurus';
         const titlePj = user.gender === 'FEMALE' ? 'Ustadzah/Ibu' : 'Bapak/Ustadz';
-        sapaanPenerima = `Yth. *${titlePj} ${user.fullName}*`;
+        sapaanPenerima = `Yth. *${titlePj} ${userDisplayName}*`;
       } else {
-        sapaanPenerima = `Yth. *${user.fullName}*`;
+        sapaanPenerima = `Yth. *${userDisplayName}*`;
       }
 
       const orgName = user.organization?.name || 'Sistem Pengajian';
@@ -176,7 +189,7 @@ export async function handleBroadcastMagicLogin(request: NextRequest) {
       if (isDryRun) {
         dryRunList.push({
           userId: user.id,
-          fullName: user.fullName,
+          fullName: userDisplayName,
           gender: user.gender,
           phoneNumber: normalizedPhone,
           role: roleLabel,
@@ -194,7 +207,7 @@ export async function handleBroadcastMagicLogin(request: NextRequest) {
 
       dispatchQueue.push({
         userId: user.id,
-        fullName: user.fullName,
+        fullName: userDisplayName,
         phoneNumber: normalizedPhone,
         primaryRole: roleLabel,
         execute: async () => {
@@ -212,7 +225,7 @@ export async function handleBroadcastMagicLogin(request: NextRequest) {
           // 2. Kirim pesan WhatsApp
           const sendRes = await whatsAppClient.sendMessage({
             to: normalizedPhone,
-            recipientName: user.fullName,
+            recipientName: userDisplayName,
             recipientUserId: user.id,
             messageType: 'CUSTOM_DIRECT',
             templateCode: 'BROADCAST_MAGIC_LOGIN',

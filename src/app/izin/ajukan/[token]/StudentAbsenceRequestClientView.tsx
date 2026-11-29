@@ -25,6 +25,7 @@ import {
   getStudentAbsenceRequestStatus,
 } from '@/app/izin/actions';
 import { useToast } from '@/components/ui/Toast';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 interface ScheduleData {
   id: string;
@@ -60,6 +61,7 @@ interface ScheduleData {
 interface StudentData {
   id: string;
   fullName: string;
+  nickname?: string | null;
   gender?: string | null;
   avatarUrl?: string | null;
   generation?: {
@@ -71,6 +73,7 @@ interface StudentData {
 interface SubmitterData {
   id: string;
   fullName: string;
+  nickname?: string | null;
   gender?: string | null;
   phoneNumber?: string | null;
 }
@@ -84,6 +87,7 @@ interface ApprovalItem {
   approverUser: {
     id: string;
     fullName: string;
+    nickname?: string | null;
   };
 }
 
@@ -298,7 +302,7 @@ export default function StudentAbsenceRequestClientView({
               {submitterRole === 'PARENT' ? 'Wali Santri' : 'Santri'}
             </span>
             <p className="text-xs font-semibold text-slate-700 mt-0.5 truncate max-w-[130px]">
-              {student.fullName}
+              {getBaseDisplayName(student)}
             </p>
           </div>
         </div>
@@ -365,7 +369,7 @@ export default function StudentAbsenceRequestClientView({
               <User className="w-4 h-4 text-amber-600 shrink-0" />
               <div>
                 <p className="text-xs text-slate-500 font-medium">Santri Pemohon</p>
-                <p className="font-semibold truncate max-w-[180px]">{student.fullName}</p>
+                <p className="font-semibold truncate max-w-[180px]">{getBaseDisplayName(student)}</p>
               </div>
             </div>
           </div>
@@ -593,7 +597,7 @@ export default function StudentAbsenceRequestClientView({
                         <div className="flex items-center space-x-1.5">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                           <span className="font-semibold text-slate-800">
-                            {app.approverUser.fullName}
+                            {getBaseDisplayName(app.approverUser)}
                           </span>
                           <span className="text-xs text-slate-500">
                             ({app.approverRole === 'PARENT' ? 'Ortu' : app.approverRole === 'HOMEROOM_TEACHER' ? 'Wali Kelas' : 'PJ'})
@@ -651,7 +655,7 @@ export default function StudentAbsenceRequestClientView({
               {currentRequest.approvals.map((app) => (
                 <div key={app.id} className="border-b border-slate-200/50 pb-1.5 last:border-none">
                   <div className="flex justify-between font-semibold text-slate-800">
-                    <span>{app.approverUser.fullName}</span>
+                    <span>{getBaseDisplayName(app.approverUser)}</span>
                     <span className="text-emerald-700 text-xs">
                       {app.approverRole === 'PARENT' ? 'Orang Tua' : app.approverRole === 'HOMEROOM_TEACHER' ? 'Wali Kelas' : 'PJ Wilayah'}
                     </span>

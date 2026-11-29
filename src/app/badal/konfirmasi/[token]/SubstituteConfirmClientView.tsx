@@ -16,10 +16,12 @@ import {
 import { confirmSubstituteRequest } from '@/app/badal/actions';
 import { useConfirm } from '@/components/ui/ConfirmModal';
 import { useToast } from '@/components/ui/Toast';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 interface TeacherInfo {
   id: string;
   fullName: string;
+  nickname?: string | null;
   gender?: string | null;
   avatarUrl?: string | null;
   phoneNumber?: string | null;
@@ -69,12 +71,14 @@ interface RequestInfo {
   actionByUser?: {
     id: string;
     fullName: string;
+    nickname?: string | null;
   } | null;
 }
 
 interface ReviewerInfo {
   id: string;
   fullName: string;
+  nickname?: string | null;
   gender?: string | null;
 }
 
@@ -240,7 +244,7 @@ export default function SubstituteConfirmClientView({
               {isSubstituteReviewer ? 'Calon Badal' : 'PJ Wilayah'}
             </span>
             <p className="text-xs font-semibold text-slate-700 mt-0.5 truncate max-w-[130px]">
-              {reviewer.fullName}
+              {getBaseDisplayName(reviewer)}
             </p>
           </div>
         </div>
@@ -276,7 +280,7 @@ export default function SubstituteConfirmClientView({
             </h2>
             <p className="text-xs text-emerald-800">
               Pengajar pemohon telah menerima pemberitahuan resmi via WhatsApp. Sesi ini resmi digantikan oleh{' '}
-              <strong>{request.substituteTeacher.fullName}</strong>.
+              <strong>{getBaseDisplayName(request.substituteTeacher)}</strong>.
             </p>
             {actionNotes && (
               <div className="pt-2 text-xs text-emerald-900 italic font-medium">
@@ -376,7 +380,7 @@ export default function SubstituteConfirmClientView({
               <span className="text-xs font-semibold text-slate-500 block">
                 Ustadz Pengampu (Pemohon)
               </span>
-              <p className="font-bold text-slate-900 mt-1">{request.requesterTeacher.fullName}</p>
+              <p className="font-bold text-slate-900 mt-1">{getBaseDisplayName(request.requesterTeacher)}</p>
               <p className="text-xs text-slate-500">Berhalangan hadir</p>
             </div>
 
@@ -384,7 +388,7 @@ export default function SubstituteConfirmClientView({
               <span className="text-xs font-semibold text-emerald-700 block">
                 Calon Ustadz Badal
               </span>
-              <p className="font-bold text-emerald-950 mt-1">{request.substituteTeacher.fullName}</p>
+              <p className="font-bold text-emerald-950 mt-1">{getBaseDisplayName(request.substituteTeacher)}</p>
               <p className="text-xs text-emerald-700">Diajukan menggantikan</p>
             </div>
           </div>

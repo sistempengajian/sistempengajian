@@ -7,6 +7,7 @@ import {
 import { formatIndonesianDate, formatTime } from './scheduleNotificationService';
 import { ScheduleStatus } from '@prisma/client';
 import { sleepWithJitter } from './pacingUtils';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 /**
  * Menghitung rentang hari Senin s/d Ahad dalam Waktu Indonesia Barat (WIB / UTC+7)
@@ -160,7 +161,7 @@ export function formatWeeklySessionItem(
   const cleanTitle = schedule.title.replace(/^\[GABUNGAN\]\s*/i, '').trim();
   const titleFormatted = isCombined ? `[GABUNGAN] ${cleanTitle}` : cleanTitle;
 
-  const teacherNames = schedule.teachers?.map((st: any) => st.teacher.fullName) || [];
+  const teacherNames = schedule.teachers?.map((st: any) => getBaseDisplayName(st.teacher)) || [];
   const materials = schedule.scheduleMaterials?.map((sm: any) => sm.material.title) || [];
 
   return (
@@ -188,7 +189,7 @@ export function formatH1SessionDetails(
   const cleanTitle = schedule.title.replace(/^\[GABUNGAN\]\s*/i, '').trim();
   const titleFormatted = isCombined ? `[GABUNGAN] ${cleanTitle}` : cleanTitle;
 
-  const teacherNames = schedule.teachers?.map((st: any) => st.teacher.fullName) || [];
+  const teacherNames = schedule.teachers?.map((st: any) => getBaseDisplayName(st.teacher)) || [];
   const materials = schedule.scheduleMaterials?.map((sm: any) => sm.material.title) || [];
 
   const detailBlock =

@@ -39,6 +39,10 @@ import {
   getStudentPlannedChecklistTitles,
   PlannedChecklistItemMeta,
 } from './scheduleMaterialFormatter';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 
 export function isScheduleToday(date: Date): boolean {
   const scheduleDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(date);
@@ -271,8 +275,13 @@ export async function getScheduleChangeNotificationPreview(params: {
   const endTimeStr = formatTime(schedule.endTime);
   const orgName = schedule.organization.name;
   const venueName = schedule.venuePlaceName || 'Masjid Kelompok';
+  const teacherDisplayMap = buildDisambiguatedDisplayNameMap(
+    schedule.teachers.map((t) => t.teacher)
+  );
   const teacherNames =
-    schedule.teachers.map((t) => t.teacher.fullName).join(', ') || 'Dewan Pengajar';
+    schedule.teachers
+      .map((t) => teacherDisplayMap.get(t.teacher.id) || getBaseDisplayName(t.teacher))
+      .join(', ') || 'Dewan Pengajar';
 
   const baseUrl = getBaseAppUrl();
   const scheduleDetailUrl = `${baseUrl}/jadwal/${schedule.id}`;
@@ -429,8 +438,13 @@ export async function dispatchConfirmedScheduleChangeNotification(params: {
   const endTimeStr = formatTime(schedule.endTime);
   const orgName = schedule.organization.name;
   const venueName = schedule.venuePlaceName || 'Masjid Kelompok';
+  const teacherDisplayMap = buildDisambiguatedDisplayNameMap(
+    schedule.teachers.map((t) => t.teacher)
+  );
   const teacherNames =
-    schedule.teachers.map((t) => t.teacher.fullName).join(', ') || 'Dewan Pengajar';
+    schedule.teachers
+      .map((t) => teacherDisplayMap.get(t.teacher.id) || getBaseDisplayName(t.teacher))
+      .join(', ') || 'Dewan Pengajar';
 
   let sentCount = 0;
   let revokedCount = 0;
@@ -479,7 +493,7 @@ export async function dispatchConfirmedScheduleChangeNotification(params: {
     // Langkah 2: Kirim Emergency Alert yang baru
     const res = await sendScheduleChangeEmergencyAlert({
       recipientPhone: teacher.phoneNumber,
-      recipientName: teacher.fullName,
+      recipientName: getBaseDisplayName(teacher),
       organizationName: orgName,
       scheduleTitle: schedule.title,
       changeDescription: params.changeDescription,
@@ -531,7 +545,7 @@ export async function dispatchConfirmedScheduleChangeNotification(params: {
       // Langkah 2: Kirim pesan baru
       const res = await sendScheduleChangeEmergencyAlert({
         recipientPhone: parent.phoneNumber,
-        recipientName: parent.fullName,
+        recipientName: getBaseDisplayName(parent),
         recipientGender: parent.gender,
         relationshipType: rel.relationshipType,
         isParent: true,
@@ -579,7 +593,7 @@ export async function dispatchConfirmedScheduleChangeNotification(params: {
         // Langkah 2: Kirim pesan baru
         const res = await sendScheduleChangeEmergencyAlert({
           recipientPhone: student.phoneNumber,
-          recipientName: student.fullName,
+          recipientName: getBaseDisplayName(student),
           recipientGender: student.gender,
           isStudent: true,
           organizationName: orgName,
@@ -714,7 +728,7 @@ export function getPersonalizedSessionInfoForStudent(params: {
   const materialTitleList = combinedTitles.length > 0 ? combinedTitles : fallbackList;
   const materialTitles = materialTitleList.join(', ');
 
-  // Khusus Santri Mandiri: prioritaskan judul butir capaian terpilih jenjang santri tsb bila pengajar sudah memilihnya
+  // Prioritaskan judul butir capaian terpilih jenjang santri tsb untuk Santri & Orang Tua bila pengajar sudah memilihnya
   const studentPlannedTitles = getStudentPlannedChecklistTitles({
     schedule,
     plannedItemsById,
@@ -756,7 +770,13 @@ export async function broadcastScheduleReminder(scheduleId: string) {
   const orgName = schedule.organization.name;
   const venueName = schedule.venuePlaceName || 'Masjid Kelompok';
 
-  const teacherNames = schedule.teachers.map((t) => t.teacher.fullName).join(', ') || 'Dewan Pengajar';
+  const teacherDisplayMap = buildDisambiguatedDisplayNameMap(
+    schedule.teachers.map((t) => t.teacher)
+  );
+  const teacherNames =
+    schedule.teachers
+      .map((t) => teacherDisplayMap.get(t.teacher.id) || getBaseDisplayName(t.teacher))
+      .join(', ') || 'Dewan Pengajar';
 
   // Tentukan Jenjang / Kelas Target dengan Penyaringan Jenjang Tanpa Santri
   const candidateGenMap = new Map<string, { id: string; name: string }>();
@@ -918,7 +938,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
       startTime: string;
       endTime: string;
       venueName: string;
-      materialTitle: string;
+      materialTitle: string | string[];
       teacherName: string;
       notes?: string | null;
       absenceUrl?: string;
@@ -958,7 +978,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
   for (const st of schedule.teachers) {
     const teacher = st.teacher;
     if (!teacher.phoneNumber) continue;
-    const bucket = getOrCreateBucket(teacher.phoneNumber, teacher.fullName, teacher.id);
+    const bucket = getOrCreateBucket(teacher.phoneNumber, getBaseDisplayName(teacher), teacher.id);
     if (bucket) {
       bucket.isTeacher = true;
       bucket.teacherSt = st;
@@ -967,13 +987,13 @@ export async function broadcastScheduleReminder(scheduleId: string) {
   }
 
   const isCountdown = diffHours <= 4 && diffHours > 0;
+  const studentDisplayMap = buildDisambiguatedDisplayNameMap(targetStudents);
 
   // B. Masukkan Santri dan Orang Tua
   for (const student of targetStudents) {
     const {
       className,
       generationName: genName,
-      materialTitles: studentMaterialTitles,
       studentMaterialList,
     } = getPersonalizedSessionInfoForStudent({
       schedule,
@@ -1019,10 +1039,12 @@ export async function broadcastScheduleReminder(scheduleId: string) {
         if (!isIbu) continue;
       }
 
-      const bucket = getOrCreateBucket(parent.phoneNumber, parent.fullName, parent.id);
+      const bucket = getOrCreateBucket(parent.phoneNumber, getBaseDisplayName(parent), parent.id);
       if (!bucket) continue;
 
-      bucket.relationshipType = rel.relationshipType;
+      if (!bucket.relationshipType || bucket.relationshipType === 'WALI') {
+        bucket.relationshipType = rel.relationshipType;
+      }
       bucket.gender = parent.gender;
 
       const absenceToken = generateStudentAbsenceRequestToken(
@@ -1036,17 +1058,19 @@ export async function broadcastScheduleReminder(scheduleId: string) {
         : 'http://localhost:3000';
       const absenceUrl = `${baseUrl}/izin/ajukan/${absenceToken}`;
       const scheduleUrl = `${baseUrl}/jadwal/${schedule.id}`;
+      const studentDisplayName =
+        studentDisplayMap.get(student.id) || getBaseDisplayName(student);
 
       bucket.studentsAsParent.push({
         studentId: student.id,
-        studentName: student.fullName,
+        studentName: studentDisplayName,
         generationName: genName,
         className,
         scheduleTitle: schedule.title,
         startTime: startTimeStr,
         endTime: endTimeStr,
         venueName,
-        materialTitle: studentMaterialTitles,
+        materialTitle: studentMaterialList,
         teacherName: teacherNames,
         notes: schedule.notes,
         absenceUrl,
@@ -1062,13 +1086,15 @@ export async function broadcastScheduleReminder(scheduleId: string) {
     if (isStudentNotifyAllowed && student.phoneNumber) {
       const normStudentPhone = normalizePhoneNumber(student.phoneNumber);
       if (normStudentPhone && !recipientMap.has(normStudentPhone)) {
-        const bucket = getOrCreateBucket(student.phoneNumber, student.fullName, student.id);
+        const studentDisplayName =
+          studentDisplayMap.get(student.id) || getBaseDisplayName(student);
+        const bucket = getOrCreateBucket(student.phoneNumber, studentDisplayName, student.id);
         if (bucket) {
           bucket.isDirectStudent = true;
           bucket.gender = student.gender;
           bucket.directStudentInfo = {
             studentId: student.id,
-            studentName: student.fullName,
+            studentName: studentDisplayName,
             generationName: genName,
             className,
             materialTitle: studentMaterialList,
@@ -1463,7 +1489,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
         // Pesan 1 (-2 Jam): Countdown Keberangkatan Santri
         const res = await sendScheduleReminderCountdown({
           recipientPhone: bucket.phone,
-          recipientName: `Bpk/Ibu ${bucket.name}`,
+          recipientName: bucket.name,
           recipientGender: bucket.gender,
           relationshipType: bucket.relationshipType,
           isParent: true,
@@ -1492,7 +1518,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
           // Pesan 2 (-2 Jam Terpisah): Tautan Presensi & Izin/Sakit
           await sendStudentActionLinks2h({
             recipientPhone: bucket.phone,
-            recipientName: `Bpk/Ibu ${bucket.name}`,
+            recipientName: bucket.name,
             recipientUserId: bucket.userId,
             scheduleTitle: schedule.title,
             dayDate: dayDateStr,
@@ -1506,7 +1532,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
         // Pesan 1 (H-1): Detail Jadwal Santri
         const res = await sendScheduleReminderH1ToStudent({
           recipientPhone: bucket.phone,
-          recipientName: `Bpk/Ibu ${bucket.name}`,
+          recipientName: bucket.name,
           recipientGender: bucket.gender,
           relationshipType: bucket.relationshipType,
           isParent: true,
@@ -1535,7 +1561,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
           // Pesan 2 (H-1 Terpisah): Tautan Pengajuan Izin / Sakit
           await sendStudentActionLinkH1({
             recipientPhone: bucket.phone,
-            recipientName: `Bpk/Ibu ${bucket.name}`,
+            recipientName: bucket.name,
             recipientUserId: bucket.userId,
             scheduleTitle: schedule.title,
             dayDate: dayDateStr,

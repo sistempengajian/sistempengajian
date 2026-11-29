@@ -10,6 +10,7 @@ import {
   formatWeeklySessionItem,
 } from './groupScheduleNotificationService';
 import { isWhatsAppGroupJid, getBaseAppUrl } from './utils';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 export interface GroupInboundPayload {
   groupId: string;
@@ -860,7 +861,7 @@ export async function processGroupInboundWhatsAppMessage(
       const itemsText = schedules
         .map((s) => {
           const teachers =
-            s.teachers.map((t) => `*${t.teacher.fullName}* (${t.isPrimary ? 'Utama' : 'Pendamping'})`).join('\n• ') ||
+            s.teachers.map((t) => `*${getBaseDisplayName(t.teacher)}* (${t.isPrimary ? 'Utama' : 'Pendamping'})`).join('\n• ') ||
             'Dewan Pengajar';
           return `*${s.title}*\n• ${teachers}`;
         })

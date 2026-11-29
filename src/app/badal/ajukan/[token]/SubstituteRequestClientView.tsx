@@ -23,10 +23,12 @@ import {
   getSubstituteRequestStatus,
 } from '@/app/badal/actions';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 interface TeacherItem {
   id: string;
   fullName: string;
+  nickname?: string | null;
   gender?: string | null;
   avatarUrl?: string | null;
   phoneNumber?: string | null;
@@ -72,12 +74,14 @@ interface SubstituteRequestData {
   substituteTeacher: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     gender?: string | null;
     avatarUrl?: string | null;
   };
   actionByUser?: {
     id: string;
     fullName: string;
+    nickname?: string | null;
   } | null;
 }
 
@@ -313,7 +317,7 @@ export default function SubstituteRequestClientView({
               Ustadz Pengampu
             </span>
             <p className="text-xs font-semibold text-slate-700 mt-0.5 truncate max-w-[130px]">
-              {requesterTeacher.fullName}
+              {getBaseDisplayName(requesterTeacher)}
             </p>
           </div>
         </div>
@@ -456,11 +460,11 @@ export default function SubstituteRequestClientView({
                               : 'bg-slate-100 text-slate-700'
                           }`}
                         >
-                          {teacher.fullName.charAt(0).toUpperCase()}
+                          {getBaseDisplayName(teacher).charAt(0).toUpperCase()}
                         </div>
                         <div>
                           <p className="text-xs font-bold text-slate-900 leading-tight">
-                            {teacher.fullName}
+                            {getBaseDisplayName(teacher)}
                           </p>
                           <p className="text-xs text-slate-500">
                             {teacher.gender === 'FEMALE' ? 'Ustadzah' : 'Ustadz'}
@@ -571,7 +575,7 @@ export default function SubstituteRequestClientView({
                 <div className="flex justify-between">
                   <span className="text-amber-700/80">Calon Ustadz Badal:</span>
                   <span className="font-bold text-amber-900">
-                    {currentRequest.substituteTeacher.fullName}
+                    {getBaseDisplayName(currentRequest.substituteTeacher)}
                   </span>
                 </div>
                 {currentRequest.reason && (
@@ -642,7 +646,7 @@ export default function SubstituteRequestClientView({
               <p className="text-xs text-slate-600 mt-1 max-w-sm mx-auto leading-relaxed">
                 Tugas mengajar untuk sesi ini telah resmi didelegasikan kepada:{' '}
                 <strong className="text-emerald-700">
-                  {currentRequest.substituteTeacher.fullName}
+                  {getBaseDisplayName(currentRequest.substituteTeacher)}
                 </strong>
                 .
               </p>
@@ -652,13 +656,13 @@ export default function SubstituteRequestClientView({
               <div className="flex justify-between">
                 <span className="text-slate-500">Guru Badal:</span>
                 <span className="font-bold text-slate-900">
-                  {currentRequest.substituteTeacher.fullName}
+                  {getBaseDisplayName(currentRequest.substituteTeacher)}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Disetujui Oleh:</span>
                 <span className="font-bold text-slate-900">
-                  {currentRequest.actionByUser?.fullName || 'Pihak Terkait'}
+                  {currentRequest.actionByUser ? getBaseDisplayName(currentRequest.actionByUser) : 'Pihak Terkait'}
                 </span>
               </div>
               {currentRequest.actionNotes && (
@@ -692,7 +696,7 @@ export default function SubstituteRequestClientView({
                 Permohonan Belum Dapat Disetujui
               </h3>
               <p className="text-xs text-slate-600 mt-1 max-w-sm mx-auto leading-relaxed">
-                Rekan pengajar yang diajukan ({currentRequest.substituteTeacher.fullName}) atau PJ Wilayah belum dapat menerima permohonan ini.
+                Rekan pengajar yang diajukan ({getBaseDisplayName(currentRequest.substituteTeacher)}) atau PJ Wilayah belum dapat menerima permohonan ini.
               </p>
             </div>
 

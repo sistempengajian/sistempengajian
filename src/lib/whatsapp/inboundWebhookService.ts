@@ -9,11 +9,16 @@ import {
   getCanonicalPhoneVariants,
   formatParentSalutation,
   formatStudentSalutation,
+  resolveParentSalutationRelation,
   getBaseAppUrl,
   isWhatsAppLidJid,
   cleanLidJid,
 } from './utils';
 import { generateStudentAbsenceRequestToken } from '@/lib/studentAbsenceToken';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 
 /**
  * Mengirim balasan WhatsApp dengan simulasi status "sedang mengetik..." (typing indicator)
@@ -481,9 +486,10 @@ export async function processInboundWhatsAppMessage(
         });
 
         const rolesList = linkedUser.roles.map((r) => r.role).join(', ') || 'Santri/Wali';
+        const linkedDisplayName = getBaseDisplayName(linkedUser);
         const linkSuccessReply =
           `Assalamu'alaikum Warahmatullahi Wabarakatuh,\n\n` +
-          `Alhamdulillah! Akun pengajian atas nama *${linkedUser.fullName}* (${rolesList}) berhasil ditautkan ke WhatsApp ini. ✨\n\n` +
+          `Alhamdulillah! Akun pengajian atas nama *${linkedDisplayName}* (${rolesList}) berhasil ditautkan ke WhatsApp ini. ✨\n\n` +
           `Nomor WhatsApp Anda sekarang telah terdaftar penuh di sistem pengajian.\n\n` +
           `Panduan Layanan:\n` +
           `• *Ketik 'izin' atau 'sakit'* untuk formulir konfirmasi izin instan\n` +
@@ -492,7 +498,7 @@ export async function processInboundWhatsAppMessage(
           `— *Pengurus Pengajian*`;
 
         await sendReplyWithTyping(replyDestination, {
-          recipientName: linkedUser.fullName,
+          recipientName: linkedDisplayName,
           recipientUserId: linkedUser.id,
           messageType: 'CUSTOM_DIRECT',
           message: linkSuccessReply,
@@ -531,12 +537,19 @@ export async function processInboundWhatsAppMessage(
 
     // Sub-Kasus A.1: Pengirim adalah Orang Tua / Wali Santri (memiliki anak terdaftar)
     if (user && user.children && user.children.length > 0) {
-      const sapaanOrtu = `*${formatParentSalutation(user.fullName, user.gender, user.children[0]?.relationshipType)}* *- Wali Santri.*`;
+      const relationType = resolveParentSalutationRelation(user.children);
+      const parentDisplayName = getBaseDisplayName(user);
+      const sapaanOrtu = `*${formatParentSalutation(parentDisplayName, user.gender, relationType)}* *- Wali Santri.*`;
 
+      const childDisplayMap = buildDisambiguatedDisplayNameMap(
+        user.children.map((r) => r.student)
+      );
       const childItemsText: string[] = [];
 
       for (const rel of user.children) {
         const student = rel.student;
+        const studentDisplayName =
+          childDisplayMap.get(student.id) || getBaseDisplayName(student);
         const studentGenName = student.generation?.name || 'Jenjang';
 
         // Cari jadwal terdekat yang cocok dengan santri ini
@@ -560,7 +573,7 @@ export async function processInboundWhatsAppMessage(
           childItemsText.push(
             `*${matchedSchedule.title}*\n` +
             `*${dayDate}*\n\n` +
-            `*• Santri* _${student.fullName} (${studentGenName})_\n` +
+            `*• Santri* _${studentDisplayName} (${studentGenName})_\n` +
             `*• Waktu* \`\`\`${timeRange}\`\`\`\n` +
             `*• Tempat* _${matchedSchedule.venuePlaceName || 'Masjid'}_\n\n` +
             `*Tautan Konfirmasi Izin Santri:*\n${absenceUrl}`
@@ -589,7 +602,7 @@ export async function processInboundWhatsAppMessage(
       }
 
       await sendReplyWithTyping(replyDestination, {
-        recipientName: user.fullName,
+        recipientName: parentDisplayName,
         recipientUserId: user.id,
         messageType: 'CUSTOM_DIRECT',
         message: replyBody,
@@ -663,8 +676,9 @@ export async function processInboundWhatsAppMessage(
         );
         const absenceUrlS = `${baseUrl}/izin/ajukan/${absenceTokenS}`;
 
+        const userDisplayName = getBaseDisplayName(user);
         const studentGen = user.generation?.name || 'Muda-Mudi';
-        const sapaanMulti = `*Ustadz ${user.fullName}* *- Pengajar & Santri ${studentGen}.*`;
+        const sapaanMulti = `*Ustadz ${userDisplayName}* *- Pengajar & Santri ${studentGen}.*`;
 
         const replyBody =
           `Assalamu'alaikum Warahmatullahi Wabarakatuh,\n` +
@@ -688,7 +702,7 @@ export async function processInboundWhatsAppMessage(
           `— *Sistem Notifikasi Pengajian*`;
 
         await sendReplyWithTyping(replyDestination, {
-          recipientName: user.fullName,
+          recipientName: userDisplayName,
           recipientUserId: user.id,
           messageType: 'CUSTOM_DIRECT',
           message: replyBody,
@@ -708,7 +722,8 @@ export async function processInboundWhatsAppMessage(
         const sch = teacherSchedule.schedule;
         const dayDate = formatIndonesianDate(sch.startTime);
         const timeRange = `${formatIndonesianTime(sch.startTime)} - ${formatIndonesianTime(sch.endTime)} WIB`;
-        const sapaanUstadz = `*Ustadz ${user.fullName}* *- Pengajar.*`;
+        const userDisplayName = getBaseDisplayName(user);
+        const sapaanUstadz = `*Ustadz ${userDisplayName}* *- Pengajar.*`;
         const scheduleUrl = `${baseUrl}/jadwal/${sch.id}`;
 
         const replyBody =
@@ -725,7 +740,7 @@ export async function processInboundWhatsAppMessage(
           `— *Sistem Notifikasi Pengajian ${sch.organization?.name || ''}*`;
 
         await sendReplyWithTyping(replyDestination, {
-          recipientName: user.fullName,
+          recipientName: userDisplayName,
           recipientUserId: user.id,
           messageType: 'CUSTOM_DIRECT',
           message: replyBody,
@@ -753,10 +768,11 @@ export async function processInboundWhatsAppMessage(
         const dayDate = formatIndonesianDate(matchedSchedule.startTime);
         const timeRange = `${formatIndonesianTime(matchedSchedule.startTime)} - ${formatIndonesianTime(matchedSchedule.endTime)} WIB`;
 
+        const userDisplayName = getBaseDisplayName(user);
         const studentGen = user.generation?.name || 'Santri';
         const sapaanSantri = isTeacherRole
-          ? `*Ustadz ${user.fullName}* *- Santri ${studentGen}.*`
-          : `*${formatStudentSalutation(user.fullName)}* *- ${studentGen}.*`;
+          ? `*Ustadz ${userDisplayName}* *- Santri ${studentGen}.*`
+          : `*${formatStudentSalutation(userDisplayName)}* *- ${studentGen}.*`;
 
         const replyBody =
           `Assalamu'alaikum Warahmatullahi Wabarakatuh,\n` +
@@ -772,7 +788,7 @@ export async function processInboundWhatsAppMessage(
           `— *Sistem Notifikasi Pengajian ${matchedSchedule.organization?.name || ''}*`;
 
         await sendReplyWithTyping(replyDestination, {
-          recipientName: user.fullName,
+          recipientName: userDisplayName,
           recipientUserId: user.id,
           messageType: 'CUSTOM_DIRECT',
           message: replyBody,
@@ -788,9 +804,10 @@ export async function processInboundWhatsAppMessage(
       }
 
       // Kasus A.2.4: Pengajar / Santri yang tidak memiliki jadwal dalam rentang 24 jam ke depan
+      const userDisplayName = getBaseDisplayName(user);
       const sapaanFallback = isTeacherRole
-        ? `*Ustadz ${user.fullName}* *- Pengajar.*`
-        : `*${formatStudentSalutation(user.fullName)}* *- ${user.generation?.name || 'Santri'}.*`;
+        ? `*Ustadz ${userDisplayName}* *- Pengajar.*`
+        : `*${formatStudentSalutation(userDisplayName)}* *- ${user.generation?.name || 'Santri'}.*`;
 
       const replyBody =
         `Assalamu'alaikum Warahmatullahi Wabarakatuh,\n` +
@@ -801,7 +818,7 @@ export async function processInboundWhatsAppMessage(
         `— *Sistem Notifikasi Pengajian*`;
 
       await sendReplyWithTyping(replyDestination, {
-        recipientName: user.fullName,
+        recipientName: userDisplayName,
         recipientUserId: user.id,
         messageType: 'CUSTOM_DIRECT',
         message: replyBody,
@@ -899,9 +916,10 @@ export async function processInboundWhatsAppMessage(
     const isStudent = userSender?.roles?.some((r) => r.role === 'SANTRI');
 
     let profileGreeting = `*LAYANAN ASISTEN SISTEM PENGAJIAN*\n`;
+    const senderDisplayName = userSender ? getBaseDisplayName(userSender) : undefined;
     if (userSender) {
       const rolesLabel = userSender.roles?.map((r) => r.role).join(', ') || 'Pengguna';
-      profileGreeting += `👤 *Akun Terhubung:* ${userSender.fullName} (${rolesLabel})\n`;
+      profileGreeting += `👤 *Akun Terhubung:* ${senderDisplayName} (${rolesLabel})\n`;
       if (userSender.organization?.name) {
         profileGreeting += `🏢 *Organisasi:* ${userSender.organization.name}\n`;
       }
@@ -911,7 +929,12 @@ export async function processInboundWhatsAppMessage(
 
     let specificGuide = '';
     if (isParent) {
-      const childNames = userSender!.children.map((c) => c.student.fullName).join(', ');
+      const childDisplayMap = buildDisambiguatedDisplayNameMap(
+        userSender!.children.map((c) => c.student)
+      );
+      const childNames = userSender!.children
+        .map((c) => childDisplayMap.get(c.student.id) || getBaseDisplayName(c.student))
+        .join(', ');
       specificGuide =
         `\n👨‍👩‍👦 *Layanan Wali Santri (${childNames}):*\n` +
         `• Ketik *izin* atau *sakit* untuk membuka formulir digital konfirmasi izin santri instan tanpa login.\n` +
@@ -947,7 +970,7 @@ export async function processInboundWhatsAppMessage(
       `— *Pengurus Pengajian*`;
 
     await sendReplyWithTyping(replyDestination, {
-      recipientName: userSender?.fullName,
+      recipientName: senderDisplayName,
       recipientUserId: userSender?.id,
       messageType: 'CUSTOM_DIRECT',
       message: menuReply,
@@ -966,7 +989,8 @@ export async function processInboundWhatsAppMessage(
   // KASUS D: INTENT SALAM / SAPAAN
   // =========================================================================
   if (isGreeting) {
-    const sapaanNama = resolvedUser?.fullName ? `*Kak ${resolvedUser.fullName}*` : 'Bapak/Ibu/Saudara';
+    const resolvedDisplayName = resolvedUser ? getBaseDisplayName(resolvedUser) : undefined;
+    const sapaanNama = resolvedDisplayName ? `*Kak ${resolvedDisplayName}*` : 'Bapak/Ibu/Saudara';
     const orgName = resolvedUser?.organization?.name || 'Sistem Pengajian';
 
     const greetingReply =
@@ -981,7 +1005,7 @@ export async function processInboundWhatsAppMessage(
       `— *Pengurus Pengajian*`;
 
     await sendReplyWithTyping(replyDestination, {
-      recipientName: resolvedUser?.fullName,
+      recipientName: resolvedDisplayName,
       recipientUserId: resolvedUser?.id,
       messageType: 'CUSTOM_DIRECT',
       message: greetingReply,
@@ -1024,7 +1048,8 @@ export async function processInboundWhatsAppMessage(
   // =========================================================================
   // Jika pengirim adalah user yang telah terdaftar di database, berikan respon sopan dan sapa namanya
   if (resolvedUser) {
-    const sapaan = `*Kak ${resolvedUser.fullName}*`;
+    const resolvedDisplayName = getBaseDisplayName(resolvedUser);
+    const sapaan = `*Kak ${resolvedDisplayName}*`;
     const orgName = resolvedUser.organization?.name || 'Sistem Pengajian';
     const fallbackReply =
       `Assalamu'alaikum Warahmatullahi Wabarakatuh, ${sapaan}! 👋\n\n` +
@@ -1037,7 +1062,7 @@ export async function processInboundWhatsAppMessage(
       `— *Pengurus Pengajian*`;
 
     await sendReplyWithTyping(replyDestination, {
-      recipientName: resolvedUser.fullName,
+      recipientName: resolvedDisplayName,
       recipientUserId: resolvedUser.id,
       messageType: 'CUSTOM_DIRECT',
       message: fallbackReply,

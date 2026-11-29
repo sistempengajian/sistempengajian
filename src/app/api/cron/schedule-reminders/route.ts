@@ -34,6 +34,10 @@ import {
   loadPlannedChecklistItemsById,
   getTeacherMaterialDisplayList,
 } from '@/lib/whatsapp/scheduleMaterialFormatter';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 import { isScheduleCombined } from '@/lib/whatsapp/groupScheduleNotificationService';
 import { normalizePhoneNumber } from '@/lib/whatsapp/utils';
 import { ScheduleStatus, AttendanceStatus, AttendanceMethod } from '@prisma/client';
@@ -359,8 +363,13 @@ async function handleScheduleReminders(request: NextRequest) {
       const venueName = schedule.venuePlaceName || 'Masjid Kelompok';
 
       // Rangkum nama ustadz dan materi (khusus pengajar: tampilkan butir capaian terpilih jika ada)
+      const teacherDisplayMap = buildDisambiguatedDisplayNameMap(
+        schedule.teachers.map((t) => t.teacher)
+      );
       const teacherNames =
-        schedule.teachers.map((t) => t.teacher.fullName).join(', ') || 'Dewan Pengajar';
+        schedule.teachers
+          .map((t) => teacherDisplayMap.get(t.teacher.id) || getBaseDisplayName(t.teacher))
+          .join(', ') || 'Dewan Pengajar';
       const teacherMaterialList = getTeacherMaterialDisplayList(schedule, upcomingPlannedItemsMap);
 
       // Tentukan Jenjang / Kelas Target dengan Penyaringan Jenjang Tanpa Santri
@@ -567,6 +576,7 @@ async function handleScheduleReminders(request: NextRequest) {
 
       // Ambil daftar santri terdaftar untuk sesi ini
       const rawTargetStudents = await getTargetStudentsForSchedule(schedule);
+      const studentDisplayMap = buildDisambiguatedDisplayNameMap(rawTargetStudents);
 
       // KASUS 1: Peer-Teaching (Santri Mengajar di Sesi Sendiri)
       // Peran Pengajar mengeskalasi peran santri. Otomatis presensi HADIR dan tidak kirim pesan santri ke ortu.
@@ -699,7 +709,7 @@ async function handleScheduleReminders(request: NextRequest) {
           startTime: string;
           endTime: string;
           venueName: string;
-          materialTitle: string;
+          materialTitle: string | string[];
           teacherName: string;
           notes?: string | null;
           absenceUrl?: string;
@@ -741,7 +751,9 @@ async function handleScheduleReminders(request: NextRequest) {
           const teacher = st.teacher;
           if (!teacher.phoneNumber) continue;
 
-          const bucket = getOrCreatePhoneBucket(teacher.phoneNumber, teacher.fullName, teacher.id);
+          const teacherDisplayName =
+            teacherDisplayMap.get(teacher.id) || getBaseDisplayName(teacher);
+          const bucket = getOrCreatePhoneBucket(teacher.phoneNumber, teacherDisplayName, teacher.id);
           if (bucket) {
             bucket.isTeacher = true;
             bucket.teacherSt = st;
@@ -844,7 +856,6 @@ async function handleScheduleReminders(request: NextRequest) {
           const {
             className,
             generationName: genName,
-            materialTitles: studentMaterialTitles,
             studentMaterialList,
           } = getPersonalizedSessionInfoForStudent({
             schedule,
@@ -898,10 +909,12 @@ async function handleScheduleReminders(request: NextRequest) {
                 if (!isIbu) continue;
               }
 
-              const bucket = getOrCreatePhoneBucket(parent.phoneNumber, parent.fullName, parent.id);
+              const bucket = getOrCreatePhoneBucket(parent.phoneNumber, getBaseDisplayName(parent), parent.id);
               if (!bucket) continue;
 
-              bucket.relationshipType = rel.relationshipType;
+              if (!bucket.relationshipType || bucket.relationshipType === 'WALI') {
+                bucket.relationshipType = rel.relationshipType;
+              }
               bucket.gender = parent.gender;
 
               const absenceToken = generateStudentAbsenceRequestToken(
@@ -915,17 +928,19 @@ async function handleScheduleReminders(request: NextRequest) {
                 : 'http://localhost:3000';
               const absenceUrl = `${baseUrl}/izin/ajukan/${absenceToken}`;
               const scheduleUrl = `${baseUrl}/jadwal/${schedule.id}`;
+              const studentDisplayName =
+                studentDisplayMap.get(student.id) || getBaseDisplayName(student);
 
               bucket.studentsAsParent.push({
                 studentId: student.id,
-                studentName: student.fullName,
+                studentName: studentDisplayName,
                 generationName: genName,
                 className,
                 scheduleTitle: schedule.title,
                 startTime: startTimeStr,
                 endTime: endTimeStr,
                 venueName,
-                materialTitle: studentMaterialTitles,
+                materialTitle: studentMaterialList,
                 teacherName: teacherNames,
                 notes: schedule.notes,
                 absenceUrl,
@@ -943,13 +958,15 @@ async function handleScheduleReminders(request: NextRequest) {
             if (isStudentNotifyAllowed) {
               const normStudentPhone = normalizePhoneNumber(student.phoneNumber);
               if (normStudentPhone && !recipientPhoneMap.has(normStudentPhone)) {
-                const bucket = getOrCreatePhoneBucket(student.phoneNumber, student.fullName, student.id);
+                const studentDisplayName =
+                  studentDisplayMap.get(student.id) || getBaseDisplayName(student);
+                const bucket = getOrCreatePhoneBucket(student.phoneNumber, studentDisplayName, student.id);
                 if (bucket) {
                   bucket.isDirectStudent = true;
                   bucket.gender = student.gender;
                   bucket.directStudentInfo = {
                     studentId: student.id,
-                    studentName: student.fullName,
+                    studentName: studentDisplayName,
                     generationName: genName,
                     className,
                     materialTitle: studentMaterialList,
@@ -1985,10 +2002,12 @@ async function handleScheduleReminders(request: NextRequest) {
             continue;
           }
 
+          const teacherDisplayName = getBaseDisplayName(teacher);
+
           if (isDryRun) {
             dryRunRecipients.push({
               target: 'USTADZ_IN_SESSION',
-              name: teacher.fullName,
+              name: teacherDisplayName,
               phone: teacher.phoneNumber,
               type: 'ATTENDANCE_REMINDER_30M',
               scheduleTitle: schedule.title,
@@ -2002,12 +2021,12 @@ async function handleScheduleReminders(request: NextRequest) {
           sentTokensSet.add(attendanceReminderKey);
           dispatchQueue.push({
             type: 'USTADZ',
-            name: `${teacher.fullName} (Pengingat Presensi Belum Diisi)`,
+            name: `${teacherDisplayName} (Pengingat Presensi Belum Diisi)`,
             phone: teacher.phoneNumber,
             execute: async () => {
               const res = await sendTeacherAttendanceReminder30m({
                 teacherPhone: teacher.phoneNumber!,
-                teacherName: teacher.fullName,
+                teacherName: teacherDisplayName,
                 teacherGender: teacher.gender,
                 scheduleTitle: schedule.title,
                 startTime: startTimeStr,
@@ -2020,7 +2039,7 @@ async function handleScheduleReminders(request: NextRequest) {
               });
               return {
                 success: Boolean(res.success),
-                log: `[Pengingat Presensi 30M Ustadz] ${teacher.fullName} (${schedule.title})`,
+                log: `[Pengingat Presensi 30M Ustadz] ${teacherDisplayName} (${schedule.title})`,
                 error: res.error,
               };
             },
@@ -2028,6 +2047,7 @@ async function handleScheduleReminders(request: NextRequest) {
         }
         // KASUS 2: Sudah mengisi presensi, tapi belum mengisi/mengirimkan jurnal penilaian santri
         else if (presentCount > 0 && !hasFilledJournal) {
+          const teacherDisplayName = getBaseDisplayName(teacher);
           const journalReminderKey = `TEACHER_JOURNAL_REMINDER_30M_${schedule.id}_${teacher.id}`;
 
           if (sentTokensSet.has(journalReminderKey)) {
@@ -2065,7 +2085,7 @@ async function handleScheduleReminders(request: NextRequest) {
           });
           if (attendanceReminderSentRecently) {
             processLogs.push(
-              `[Grace Period] Pengingat jurnal untuk ${teacher.fullName} (${schedule.title}) ditunda (kurang dari 30 menit sejak pengingat presensi).`
+              `[Grace Period] Pengingat jurnal untuk ${teacherDisplayName} (${schedule.title}) ditunda (kurang dari 30 menit sejak pengingat presensi).`
             );
             continue;
           }
@@ -2073,7 +2093,7 @@ async function handleScheduleReminders(request: NextRequest) {
           if (isDryRun) {
             dryRunRecipients.push({
               target: 'USTADZ_IN_SESSION',
-              name: teacher.fullName,
+              name: teacherDisplayName,
               phone: teacher.phoneNumber,
               type: 'JOURNAL_REMINDER_30M',
               scheduleTitle: schedule.title,
@@ -2088,12 +2108,12 @@ async function handleScheduleReminders(request: NextRequest) {
           sentTokensSet.add(journalReminderKey);
           dispatchQueue.push({
             type: 'USTADZ',
-            name: `${teacher.fullName} (Pengingat Jurnal Penilaian Belum Diisi)`,
+            name: `${teacherDisplayName} (Pengingat Jurnal Penilaian Belum Diisi)`,
             phone: teacher.phoneNumber,
             execute: async () => {
               const res = await sendTeacherJournalReminder30m({
                 teacherPhone: teacher.phoneNumber!,
-                teacherName: teacher.fullName,
+                teacherName: teacherDisplayName,
                 teacherGender: teacher.gender,
                 scheduleTitle: schedule.title,
                 materialTitle,
@@ -2107,7 +2127,7 @@ async function handleScheduleReminders(request: NextRequest) {
               });
               return {
                 success: Boolean(res.success),
-                log: `[Pengingat Jurnal 30M Ustadz] ${teacher.fullName} (${schedule.title})`,
+                log: `[Pengingat Jurnal 30M Ustadz] ${teacherDisplayName} (${schedule.title})`,
                 error: res.error,
               };
             },

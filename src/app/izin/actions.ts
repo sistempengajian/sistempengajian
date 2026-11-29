@@ -12,6 +12,7 @@ import {
   sendStudentAbsenceDecisionNotification,
 } from '@/lib/whatsapp/triggers';
 import { normalizePhoneNumber } from '@/lib/whatsapp/utils';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 /**
  * Format tanggal & jam sesi lokal Indonesia
@@ -72,7 +73,7 @@ export async function getStudentAbsencePageData(token: string) {
           },
           teachers: {
             include: {
-              teacher: { select: { id: true, fullName: true, gender: true } },
+              teacher: { select: { id: true, fullName: true, nickname: true, gender: true } },
             },
           },
         },
@@ -82,6 +83,7 @@ export async function getStudentAbsencePageData(token: string) {
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           gender: true,
           avatarUrl: true,
           generation: { select: { id: true, name: true } },
@@ -92,6 +94,7 @@ export async function getStudentAbsencePageData(token: string) {
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           gender: true,
           phoneNumber: true,
         },
@@ -116,7 +119,7 @@ export async function getStudentAbsencePageData(token: string) {
         approvals: {
           include: {
             approverUser: {
-              select: { id: true, fullName: true },
+              select: { id: true, fullName: true, nickname: true },
             },
           },
         },
@@ -163,7 +166,7 @@ export async function getStudentAbsenceRequestStatus(token: string) {
         approvals: {
           include: {
             approverUser: {
-              select: { id: true, fullName: true },
+              select: { id: true, fullName: true, nickname: true },
             },
           },
         },
@@ -237,6 +240,7 @@ export async function submitStudentAbsenceRequest({
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           gender: true,
           phoneNumber: true,
           generationId: true,
@@ -248,6 +252,7 @@ export async function submitStudentAbsenceRequest({
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           gender: true,
           phoneNumber: true,
         },
@@ -340,7 +345,7 @@ export async function submitStudentAbsenceRequest({
 
         approverMap.set(norm, {
           userId: rel.parent.id,
-          fullName: rel.parent.fullName,
+          fullName: getBaseDisplayName(rel.parent),
           gender: rel.parent.gender,
           phoneNumber: rel.parent.phoneNumber!,
           approverRole: 'PARENT',
@@ -353,6 +358,7 @@ export async function submitStudentAbsenceRequest({
     let targetHomeroomTeachers: Array<{
       id: string;
       fullName: string;
+      nickname?: string | null;
       gender: any;
       phoneNumber: string | null;
     }> = [];
@@ -367,7 +373,7 @@ export async function submitStudentAbsenceRequest({
         },
         include: {
           homeroomTeacher: {
-            select: { id: true, fullName: true, gender: true, phoneNumber: true },
+            select: { id: true, fullName: true, nickname: true, gender: true, phoneNumber: true },
           },
         },
       });
@@ -384,7 +390,7 @@ export async function submitStudentAbsenceRequest({
       if (schedule.class?.homeroomTeacherId) {
         const ht = await prisma.user.findUnique({
           where: { id: schedule.class.homeroomTeacherId },
-          select: { id: true, fullName: true, gender: true, phoneNumber: true },
+          select: { id: true, fullName: true, nickname: true, gender: true, phoneNumber: true },
         });
         if (ht?.phoneNumber) targetHomeroomTeachers.push(ht);
       }
@@ -394,7 +400,7 @@ export async function submitStudentAbsenceRequest({
           if (tc.class?.homeroomTeacherId) {
             const ht = await prisma.user.findUnique({
               where: { id: tc.class.homeroomTeacherId },
-              select: { id: true, fullName: true, gender: true, phoneNumber: true },
+              select: { id: true, fullName: true, nickname: true, gender: true, phoneNumber: true },
             });
             if (ht?.phoneNumber && !targetHomeroomTeachers.some((t) => t.id === ht.id)) {
               targetHomeroomTeachers.push(ht);
@@ -412,7 +418,7 @@ export async function submitStudentAbsenceRequest({
       if (!approverMap.has(norm)) {
         approverMap.set(norm, {
           userId: ht.id,
-          fullName: ht.fullName,
+          fullName: getBaseDisplayName(ht),
           gender: ht.gender,
           phoneNumber: ht.phoneNumber!,
           approverRole: 'HOMEROOM_TEACHER',
@@ -428,7 +434,7 @@ export async function submitStudentAbsenceRequest({
         roles: { some: { role: { in: ['PJ_KELOMPOK', 'PJ_DESA'] } } },
         phoneNumber: { not: null },
       },
-      select: { id: true, fullName: true, gender: true, phoneNumber: true },
+      select: { id: true, fullName: true, nickname: true, gender: true, phoneNumber: true },
     });
 
     for (const pj of pjUsers) {
@@ -439,13 +445,15 @@ export async function submitStudentAbsenceRequest({
       if (!approverMap.has(norm)) {
         approverMap.set(norm, {
           userId: pj.id,
-          fullName: pj.fullName,
+          fullName: getBaseDisplayName(pj),
           gender: pj.gender,
           phoneNumber: pj.phoneNumber!,
           approverRole: 'PJ',
         });
       }
     }
+
+    const studentDisplayName = getBaseDisplayName(student);
 
     // Eksekusi pengiriman notifikasi aman (1 nomor HP = Tepat 1 Pesan)
     for (const recipient of approverMap.values()) {
@@ -461,7 +469,7 @@ export async function submitStudentAbsenceRequest({
         recipientGender: recipient.gender,
         relationshipType: recipient.relationshipType,
         approverRole: recipient.approverRole,
-        studentName: student.fullName,
+        studentName: studentDisplayName,
         className,
         scheduleTitle: schedule.title,
         dayDate,
@@ -522,6 +530,7 @@ export async function getStudentAbsenceConfirmPageData(token: string) {
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               gender: true,
               avatarUrl: true,
               generation: { select: { id: true, name: true } },
@@ -531,6 +540,7 @@ export async function getStudentAbsenceConfirmPageData(token: string) {
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               gender: true,
               phoneNumber: true,
             },
@@ -538,7 +548,7 @@ export async function getStudentAbsenceConfirmPageData(token: string) {
           approvals: {
             include: {
               approverUser: {
-                select: { id: true, fullName: true },
+                select: { id: true, fullName: true, nickname: true },
               },
             },
           },
@@ -549,6 +559,7 @@ export async function getStudentAbsenceConfirmPageData(token: string) {
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           gender: true,
           roles: { select: { role: true } },
         },
@@ -571,7 +582,7 @@ export async function getStudentAbsenceConfirmPageData(token: string) {
       if (!isRealPj) {
         return {
           success: false,
-          error: `Pengguna ${approverUser.fullName} bukan merupakan PJ Wilayah yang berwenang.`,
+          error: `Pengguna ${getBaseDisplayName(approverUser)} bukan merupakan PJ Wilayah yang berwenang.`,
         };
       }
     } else if (verified.approverRole === 'HOMEROOM_TEACHER') {
@@ -579,7 +590,7 @@ export async function getStudentAbsenceConfirmPageData(token: string) {
       if (!isRealHomeroom) {
         return {
           success: false,
-          error: `Pengguna ${approverUser.fullName} bukan merupakan Wali Kelas yang berwenang.`,
+          error: `Pengguna ${getBaseDisplayName(approverUser)} bukan merupakan Wali Kelas yang berwenang.`,
         };
       }
     }
@@ -646,6 +657,7 @@ export async function confirmStudentAbsenceRequest({
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         gender: true,
         roles: { select: { role: true } },
       },
@@ -654,6 +666,8 @@ export async function confirmStudentAbsenceRequest({
     if (!approverUser) {
       return { success: false, error: 'Pengguna peninjau tidak ditemukan.' };
     }
+
+    const approverName = getBaseDisplayName(approverUser) || 'Pihak Terkait';
 
     // Validasi wewenang peran peninjau sebelum persetujuan dieksekusi
     const userRoleCodes = approverUser.roles.map((r) => r.role);
@@ -664,7 +678,7 @@ export async function confirmStudentAbsenceRequest({
       if (!isRealPj) {
         return {
           success: false,
-          error: `Pengguna ${approverUser.fullName} bukan merupakan PJ Wilayah yang berwenang.`,
+          error: `Pengguna ${approverName} bukan merupakan PJ Wilayah yang berwenang.`,
         };
       }
     } else if (verified.approverRole === 'HOMEROOM_TEACHER') {
@@ -672,12 +686,11 @@ export async function confirmStudentAbsenceRequest({
       if (!isRealHomeroom) {
         return {
           success: false,
-          error: `Pengguna ${approverUser.fullName} bukan merupakan Wali Kelas yang berwenang.`,
+          error: `Pengguna ${approverName} bukan merupakan Wali Kelas yang berwenang.`,
         };
       }
     }
 
-    const approverName = approverUser.fullName || 'Pihak Terkait';
     const actionStr = action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
 
     // 1. Simpan / perbarui approval record
@@ -708,7 +721,7 @@ export async function confirmStudentAbsenceRequest({
         action: 'APPROVED',
       },
       include: {
-        approverUser: { select: { fullName: true } },
+        approverUser: { select: { fullName: true, nickname: true } },
       },
     });
 
@@ -741,7 +754,7 @@ export async function confirmStudentAbsenceRequest({
         });
       }
 
-      const approverNames = approvedApprovals.map((a) => a.approverUser.fullName).join(' & ');
+      const approverNames = approvedApprovals.map((a) => getBaseDisplayName(a.approverUser)).join(' & ');
       const absenceStatus = request.absenceType === 'SAKIT' ? 'SAKIT' : 'IZIN';
       const notesInfo = `[${request.absenceType} Mandiri]: ${request.notes} (Dikonfirmasi oleh: ${approverNames})`;
 
@@ -774,12 +787,27 @@ export async function confirmStudentAbsenceRequest({
     // 5. Kirim WhatsApp notifikasi hasil konfirmasi ke santri / pengaju
     const recipientUser = request.submittedByUser;
     if (recipientUser.phoneNumber) {
+      let submitterRelationshipType: string | null = null;
+      if (request.submittedByRole === 'PARENT') {
+        const parentRel = await prisma.studentParentRelation.findUnique({
+          where: {
+            studentUserId_parentUserId: {
+              studentUserId: request.studentId,
+              parentUserId: recipientUser.id,
+            },
+          },
+          select: { relationshipType: true },
+        });
+        submitterRelationshipType = parentRel?.relationshipType ?? null;
+      }
+
       await sendStudentAbsenceDecisionNotification({
         recipientPhone: recipientUser.phoneNumber,
-        recipientName: recipientUser.fullName,
+        recipientName: getBaseDisplayName(recipientUser),
         recipientGender: recipientUser.gender,
+        relationshipType: submitterRelationshipType,
         isParent: request.submittedByRole === 'PARENT',
-        studentName: request.student.fullName,
+        studentName: getBaseDisplayName(request.student),
         scheduleTitle: request.schedule.title,
         dayDate,
         absenceType: request.absenceType,

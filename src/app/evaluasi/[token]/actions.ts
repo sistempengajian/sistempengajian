@@ -13,6 +13,7 @@ import {
   calculateCharacterScoresWithPenalty,
   doesScheduleApplyToStudent,
 } from '@/lib/analytics-ssot';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 export interface WeeklyTrendItem {
   weekIndex: number;
@@ -51,6 +52,7 @@ export interface StudentEvaluationData {
   student: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     gender: 'MALE' | 'FEMALE';
     avatarUrl: string | null;
     organizationName: string;
@@ -58,6 +60,7 @@ export interface StudentEvaluationData {
     className: string | null;
     homeroomTeacher: {
       fullName: string;
+      nickname?: string | null;
       phoneNumber: string | null;
     } | null;
   };
@@ -203,6 +206,7 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
           homeroomTeacher: {
             select: {
               fullName: true,
+              nickname: true,
               phoneNumber: true,
             },
           },
@@ -640,15 +644,17 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
       if (compositeScore >= 85) characterPredicate = 'A';
       else if (compositeScore < 70) characterPredicate = 'C';
 
+      const studentNickname = getBaseDisplayName(student);
+
       // Catatan apresiasi & pembinaan wali kelas
       let teacherNote = teacherNotesList[0] || '';
       if (!teacherNote) {
         if (attendancePercentage >= 85 && masteryPercentage >= 70) {
-          teacherNote = `Alhamdulillah, ananda ${student.fullName} menunjukkan kedisiplinan dan capaian materi yang sangat membanggakan di bulan ${MONTH_NAMES_ID[month - 1]}. Semoga terus istiqomah dan senantiasa berakhlaqul karimah.`;
+          teacherNote = `Alhamdulillah, ananda ${studentNickname} menunjukkan kedisiplinan dan capaian materi yang sangat membanggakan di bulan ${MONTH_NAMES_ID[month - 1]}. Semoga terus istiqomah dan senantiasa berakhlaqul karimah.`;
         } else if (attendancePercentage >= 70) {
-          teacherNote = `Ananda ${student.fullName} mengikuti pengajian dengan baik dan tertib. Diperlukan sedikit penguatan latihan mandiri di rumah agar materi yang belum tuntas dapat segera dikuasai.`;
+          teacherNote = `Ananda ${studentNickname} mengikuti pengajian dengan baik dan tertib. Diperlukan sedikit penguatan latihan mandiri di rumah agar materi yang belum tuntas dapat segera dikuasai.`;
         } else {
-          teacherNote = `Ananda ${student.fullName} memiliki potensi yang baik. Mohon pendampingan dan motivasi dari Bapak/Ibu di rumah untuk meningkatkan kehadiran mengaji secara lebih tertib dan konsisten.`;
+          teacherNote = `Ananda ${studentNickname} memiliki potensi yang baik. Mohon pendampingan dan motivasi dari Bapak/Ibu di rumah untuk meningkatkan kehadiran mengaji secara lebih tertib dan konsisten.`;
         }
       }
 
@@ -656,6 +662,7 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         student: {
           id: student.id,
           fullName: student.fullName,
+          nickname: student.nickname,
           gender: student.gender,
           avatarUrl: student.avatarUrl,
           organizationName: student.organization?.name || 'Kelompok Pengajian',
@@ -664,6 +671,7 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
           homeroomTeacher: studentClass?.homeroomTeacher
             ? {
                 fullName: studentClass.homeroomTeacher.fullName,
+                nickname: studentClass.homeroomTeacher.nickname,
                 phoneNumber: studentClass.homeroomTeacher.phoneNumber,
               }
             : null,

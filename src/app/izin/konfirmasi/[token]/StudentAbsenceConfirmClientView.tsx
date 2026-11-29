@@ -20,6 +20,7 @@ import {
 import { confirmStudentAbsenceRequest } from '@/app/izin/actions';
 import { useConfirm } from '@/components/ui/ConfirmModal';
 import { useToast } from '@/components/ui/Toast';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 interface ScheduleInfo {
   id: string;
@@ -48,6 +49,7 @@ interface ScheduleInfo {
 interface StudentInfo {
   id: string;
   fullName: string;
+  nickname?: string | null;
   gender?: string | null;
   avatarUrl?: string | null;
   generation?: {
@@ -59,6 +61,7 @@ interface StudentInfo {
 interface SubmitterInfo {
   id: string;
   fullName: string;
+  nickname?: string | null;
   gender?: string | null;
   phoneNumber?: string | null;
 }
@@ -72,6 +75,7 @@ interface ApprovalItem {
   approverUser: {
     id: string;
     fullName: string;
+    nickname?: string | null;
   };
 }
 
@@ -93,6 +97,7 @@ interface RequestInfo {
 interface ReviewerInfo {
   id: string;
   fullName: string;
+  nickname?: string | null;
   gender?: string | null;
 }
 
@@ -164,7 +169,7 @@ export default function StudentAbsenceConfirmClientView({
     openConfirm(
       {
         title: 'Konfirmasi Persetujuan Izin',
-        description: `Konfirmasi persetujuan izin untuk ananda ${request.student.fullName}?`,
+        description: `Konfirmasi persetujuan izin untuk ananda ${getBaseDisplayName(request.student)}?`,
         variant: 'info',
         confirmText: 'Ya, Setujui',
         cancelText: 'Batal',
@@ -184,7 +189,11 @@ export default function StudentAbsenceConfirmClientView({
             action: 'APPROVED',
             notes: notesInput.trim() || null,
             createdAt: new Date(),
-            approverUser: { id: approverUser.id, fullName: approverUser.fullName },
+            approverUser: {
+              id: approverUser.id,
+              fullName: approverUser.fullName,
+              nickname: approverUser.nickname,
+            },
           });
           if (res.currentApprovedCount) setApprovedCount(res.currentApprovedCount);
           setFeedback({
@@ -225,7 +234,11 @@ export default function StudentAbsenceConfirmClientView({
           action: 'REJECTED',
           notes: rejectReason.trim(),
           createdAt: new Date(),
-          approverUser: { id: approverUser.id, fullName: approverUser.fullName },
+          approverUser: {
+            id: approverUser.id,
+            fullName: approverUser.fullName,
+            nickname: approverUser.nickname,
+          },
         });
         setShowRejectModal(false);
         setFeedback({
@@ -265,7 +278,7 @@ export default function StudentAbsenceConfirmClientView({
               {roleTitle}
             </span>
             <p className="text-xs font-semibold text-slate-700 mt-0.5 truncate max-w-[130px]">
-              {approverUser.fullName}
+              {getBaseDisplayName(approverUser)}
             </p>
           </div>
         </div>
@@ -365,7 +378,7 @@ export default function StudentAbsenceConfirmClientView({
               <User className="w-4 h-4 text-amber-600 shrink-0" />
               <div>
                 <p className="text-xs text-slate-500 font-medium">Santri Pemohon</p>
-                <p className="font-semibold truncate max-w-[180px]">{request.student.fullName}</p>
+                <p className="font-semibold truncate max-w-[180px]">{getBaseDisplayName(request.student)}</p>
               </div>
             </div>
           </div>
@@ -437,7 +450,7 @@ export default function StudentAbsenceConfirmClientView({
                     className="flex items-start justify-between bg-slate-50 p-2.5 rounded-xl border border-slate-100"
                   >
                     <div>
-                      <p className="font-semibold text-slate-800">{app.approverUser.fullName}</p>
+                      <p className="font-semibold text-slate-800">{getBaseDisplayName(app.approverUser)}</p>
                       <p className="text-xs text-slate-500">
                         {app.approverRole === 'PARENT'
                           ? 'Orang Tua'

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { TaskType } from '@prisma/client';
 import Link from 'next/link';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 export const metadata = {
   title: 'Paraf Digital Tugas Santri | Sistem Pengajian',
@@ -129,12 +130,12 @@ export default async function ParentMagicLinkPage({
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white text-indigo-700 font-bold text-base sm:text-lg flex items-center justify-center border border-indigo-200/80 shadow-2xs shrink-0">
-                  {submission.student.fullName.charAt(0).toUpperCase()}
+                  {getBaseDisplayName(submission.student).charAt(0).toUpperCase()}
                 </div>
                 <div>
 
                   <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
-                    {submission.student.fullName}
+                    {getBaseDisplayName(submission.student)}
                   </h2>
                   <div className="text-xs text-indigo-700 font-medium">
                     Jenjang {submission.student.generation?.name || 'Santri'}
@@ -192,7 +193,7 @@ export default async function ParentMagicLinkPage({
               <div className="flex flex-col items-start gap-3 text-xs text-slate-500 pt-1">
                 <div className="flex items-center gap-1">
                   <User className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Pengajar: {submission.assignment.teacher.fullName}</span>
+                  <span>Pengajar: {getBaseDisplayName(submission.assignment.teacher)}</span>
                 </div>
                 {submission.assignment.dueDate && (
                   <>
@@ -217,7 +218,7 @@ export default async function ParentMagicLinkPage({
             <ParentMagicVerifyForm
               submissionId={submission.id}
               magicToken={token}
-              studentName={submission.student.fullName}
+              studentName={getBaseDisplayName(submission.student)}
               taskTitle={submission.assignment.title}
               taskType={submission.assignment.taskType}
               submissionText={submission.submissionText}

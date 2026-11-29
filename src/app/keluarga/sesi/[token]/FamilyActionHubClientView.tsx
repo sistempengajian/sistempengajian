@@ -25,11 +25,15 @@ import {
   Info,
 } from 'lucide-react';
 import { submitFamilyChildAbsence } from '@/app/keluarga/actions';
+import { formatParentSalutation, resolveParentSalutationRelation } from '@/lib/whatsapp/utils';
+import { getDisplayName } from '@/lib/student-name';
 
 interface StudentItem {
   student: {
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
     avatarUrl?: string | null;
     gender: string;
     generation?: { id: string; name: string } | null;
@@ -191,7 +195,11 @@ export default function FamilyActionHubClientView({
             <div className="text-xs text-slate-500">
               Wali Santri:{' '}
               <span className="font-bold text-slate-800">
-                {parent.gender === 'FEMALE' ? 'Ibu' : 'Bapak'} {parent.fullName}
+                {formatParentSalutation(
+                  parent.fullName,
+                  parent.gender,
+                  resolveParentSalutationRelation(children)
+                )}
               </span>
             </div>
             <div className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-lg">
@@ -231,6 +239,7 @@ export default function FamilyActionHubClientView({
         <div className="space-y-4">
           {children.map((item) => {
             const student = item.student;
+            const studentName = getDisplayName(student);
             const isNotParticipant = item.statusBadge === 'NOT_PARTICIPANT' || item.isParticipant === false;
             const isFormOpen = openAbsenceFormStudentId === student.id;
             const currentAbsenceType = absenceTypeMap[student.id] || 'SAKIT';
@@ -258,11 +267,11 @@ export default function FamilyActionHubClientView({
                       {student.avatarUrl ? (
                         <img
                           src={student.avatarUrl}
-                          alt={student.fullName}
+                          alt={studentName}
                           className="w-full h-full object-cover rounded-2xl"
                         />
                       ) : (
-                        student.fullName.charAt(0).toUpperCase()
+                        studentName.charAt(0).toUpperCase()
                       )}
                     </div>
                     <div className="flex flex-col">
@@ -272,7 +281,7 @@ export default function FamilyActionHubClientView({
                             isNotParticipant ? 'text-slate-700' : 'text-slate-900'
                           }`}
                         >
-                          {student.fullName}
+                          {studentName}
                         </h3>
                         <div className="flex items-center gap-2">
                           <span
@@ -492,7 +501,7 @@ export default function FamilyActionHubClientView({
                 {!isNotParticipant && isFormOpen && (
                   <div className="p-4 rounded-2xl space-y-4 animate-in fade-in-50 duration-200">
                     <div className="text-xs font-bold text-slate-800">
-                      Pilih Jenis & Tulis Alasan Izin untuk {student.fullName}:
+                      Pilih Jenis & Tulis Alasan Izin untuk {studentName}:
                     </div>
 
                     {/* Radio Jenis Izin */}
@@ -578,7 +587,7 @@ export default function FamilyActionHubClientView({
                       <button
                         type="button"
                         disabled={isPending || !currentNotes.trim()}
-                        onClick={() => handleSubmitAbsence(student.id, student.fullName)}
+                        onClick={() => handleSubmitAbsence(student.id, studentName)}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white transition-all disabled:opacity-50"
                       >
                         {isPending ? (

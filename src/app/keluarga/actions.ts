@@ -6,6 +6,10 @@ import {
   generateStudentAbsenceApprovalToken,
 } from '@/lib/studentAbsenceToken';
 import { sendStudentAbsenceRequestInvitationNotification } from '@/lib/whatsapp/triggers';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 import { revalidatePath } from 'next/cache';
 
 function formatIndonesianDate(date: Date): string {
@@ -135,7 +139,7 @@ export async function getFamilyActionHubData(token: string) {
               teacher: { status: 'ACTIVE' },
             },
             include: {
-              teacher: { select: { id: true, fullName: true, gender: true } },
+              teacher: { select: { id: true, fullName: true, nickname: true, gender: true } },
             },
             orderBy: [{ isPrimary: 'desc' }, { isSubstitute: 'asc' }],
           },
@@ -158,6 +162,7 @@ export async function getFamilyActionHubData(token: string) {
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               avatarUrl: true,
               gender: true,
               organizationId: true,
@@ -226,7 +231,7 @@ export async function getFamilyActionHubData(token: string) {
         include: {
           approvals: {
             include: {
-              approverUser: { select: { id: true, fullName: true } },
+              approverUser: { select: { id: true, fullName: true, nickname: true } },
             },
           },
         },
@@ -234,8 +239,17 @@ export async function getFamilyActionHubData(token: string) {
       }),
     ]);
 
+    const studentDisplayNameMap = buildDisambiguatedDisplayNameMap(
+      parentRelations.map((rel) => rel.student)
+    );
+
     const childrenData = parentRelations.map((rel) => {
-      const student = rel.student;
+      const student = {
+        ...rel.student,
+        displayName:
+          studentDisplayNameMap.get(rel.student.id) ||
+          getBaseDisplayName(rel.student),
+      };
       const isParticipant = isStudentEligibleForSchedule(student, primarySchedule);
 
       let otherScheduleInfo: { id: string; title: string; time: string } | null = null;
@@ -326,7 +340,7 @@ export async function getFamilyActionHubData(token: string) {
         venuePlaceName: primarySchedule.venuePlaceName || 'Masjid Kelompok',
         notes: primarySchedule.notes,
         organizationName: primarySchedule.organization.name,
-        teachers: primarySchedule.teachers.map((t) => t.teacher.fullName).join(', ') || 'Dewan Pengajar',
+        teachers: primarySchedule.teachers.map((t) => getBaseDisplayName(t.teacher)).join(', ') || 'Dewan Pengajar',
         materials: primarySchedule.scheduleMaterials.map((m) => m.material.title).join(', ') || 'Materi Rutin',
       },
       childrenData,
@@ -383,6 +397,7 @@ export async function submitFamilyChildAbsence({
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               gender: true,
               generationId: true,
               organizationId: true,
@@ -418,12 +433,14 @@ export async function submitFamilyChildAbsence({
       return { success: false, error: 'Data relasi santri atau jadwal tidak ditemukan.' };
     }
 
+    const studentDisplayName = getBaseDisplayName(relation.student);
+
     // Validasi apakah santri merupakan peserta sah dari jadwal ini
     const isEligible = isStudentEligibleForSchedule(relation.student, schedule);
     if (!isEligible) {
       return {
         success: false,
-        error: `Ananda ${relation.student.fullName} bukan peserta yang terdaftar pada sesi "${schedule.title}". Pengajuan izin hanya dapat dilakukan pada sesi yang diikuti ananda.`,
+        error: `Ananda ${studentDisplayName} bukan peserta yang terdaftar pada sesi "${schedule.title}". Pengajuan izin hanya dapat dilakukan pada sesi yang diikuti ananda.`,
       };
     }
 
@@ -459,7 +476,7 @@ export async function submitFamilyChildAbsence({
     if (targetClass?.homeroomTeacherId) {
       homeroomTeacher = await prisma.user.findUnique({
         where: { id: targetClass.homeroomTeacherId },
-        select: { id: true, fullName: true, phoneNumber: true, gender: true },
+        select: { id: true, fullName: true, nickname: true, phoneNumber: true, gender: true },
       });
     }
 
@@ -473,10 +490,10 @@ export async function submitFamilyChildAbsence({
 
         await sendStudentAbsenceRequestInvitationNotification({
           recipientPhone: homeroomTeacher.phoneNumber,
-          recipientName: homeroomTeacher.fullName,
+          recipientName: getBaseDisplayName(homeroomTeacher),
           recipientGender: homeroomTeacher.gender,
           approverRole: 'HOMEROOM_TEACHER',
-          studentName: relation.student.fullName,
+          studentName: studentDisplayName,
           className: relation.student.generation?.name
             ? `Kelas ${relation.student.generation.name}`
             : (schedule.class?.name || 'Santri'),
@@ -506,7 +523,7 @@ export async function submitFamilyChildAbsence({
 
     return {
       success: true,
-      message: `Pengajuan izin ${absenceType.toLowerCase()} untuk ananda ${relation.student.fullName} berhasil dikirimkan dan menunggu verifikasi Wali Kelas.`,
+      message: `Pengajuan izin ${absenceType.toLowerCase()} untuk ananda ${studentDisplayName} berhasil dikirimkan dan menunggu verifikasi Wali Kelas.`,
     };
   } catch (err: any) {
     console.error('[submitFamilyChildAbsence Error]:', err);

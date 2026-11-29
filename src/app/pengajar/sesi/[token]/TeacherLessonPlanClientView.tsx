@@ -431,7 +431,7 @@ export default function TeacherLessonPlanClientView({
                       )}
                       {plannedSummaryList.length > 0 && (
                         <p className="mt-2.5 pt-2 border-t border-slate-100 text-xs font-medium text-emerald-700 leading-snug">
-                          Otomatis tampil di pengingat WA Pengajar &amp; Santri
+                          Otomatis tampil di pengingat WA Pengajar, Santri &amp; Orang Tua
                         </p>
                       )}
                     </div>

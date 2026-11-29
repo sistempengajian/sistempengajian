@@ -3,6 +3,7 @@
 import prisma from '@/lib/prisma';
 import { verifyTeacherLessonPlanToken } from '@/lib/studentAbsenceToken';
 import { revalidatePath } from 'next/cache';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 function formatIndonesianDate(date: Date): string {
   return new Intl.DateTimeFormat('id-ID', {
@@ -158,7 +159,7 @@ export async function getTeacherLessonPlanData(token: string): Promise<TeacherLe
       }),
       prisma.user.findUnique({
         where: { id: verified.teacherUserId },
-        select: { id: true, fullName: true, gender: true },
+        select: { id: true, fullName: true, nickname: true, gender: true },
       }),
     ]);
 
@@ -575,7 +576,7 @@ export async function getTeacherLessonPlanData(token: string): Promise<TeacherLe
       },
       teacher: {
         id: teacherUser.id,
-        fullName: teacherUser.fullName,
+        fullName: getBaseDisplayName(teacherUser),
         isSubstitute: currentTeacherSt?.isSubstitute || false,
         isPrimary: currentTeacherSt?.isPrimary || false,
       },
