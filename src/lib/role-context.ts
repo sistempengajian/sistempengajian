@@ -15,6 +15,7 @@ export const ROLE_AWARE_ROUTES = [
   '/presensi',
   '/tugas',
   '/kurikulum',
+  '/analisis',
   '/laporan',
   '/kelas',
 ] as const;
