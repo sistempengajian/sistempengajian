@@ -15,6 +15,7 @@ import {
   Info,
 } from 'lucide-react';
 import { AttendanceAnalytics, AttendanceHeatmapDay } from '@/app/(protected)/laporan/types';
+import { formatJakartaDate, getJakartaDateParts, getMonthDaysCount } from '@/lib/analytics-ssot';
 
 interface AttendanceHeatmapCardProps {
   attendance: AttendanceAnalytics;
@@ -36,20 +37,20 @@ export default function AttendanceHeatmapCard({ attendance, currentPeriod }: Att
     }
   }, [currentPeriod]);
 
-  // Hitung bulan yang sedang ditampilkan
-  const displayDate = new Date();
-  displayDate.setMonth(displayDate.getMonth() + currentMonthOffset);
-  const year = displayDate.getFullYear();
-  const month = displayDate.getMonth();
+  // Hitung bulan yang sedang ditampilkan dalam timezone Asia/Jakarta (WIB)
+  const jakartaNow = getJakartaDateParts(new Date());
+  const shiftedMonthRef = new Date(Date.UTC(jakartaNow.year, jakartaNow.month - 1 + currentMonthOffset, 15));
+  const year = shiftedMonthRef.getUTCFullYear();
+  const month = shiftedMonthRef.getUTCMonth(); // 0-11
 
-  const monthName = displayDate.toLocaleDateString('id-ID', {
+  const monthName = formatJakartaDate(shiftedMonthRef, {
     month: 'long',
     year: 'numeric',
   });
 
-  // Hitung hari pertama dan jumlah hari dalam bulan ini
-  const firstDayIndex = (new Date(year, month, 1).getDay() + 6) % 7; // 0 = Senin, 6 = Minggu
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  // Hitung hari pertama (0 = Senin, 6 = Minggu) dan jumlah hari dalam bulan ini (UTC safe)
+  const firstDayIndex = (new Date(Date.UTC(year, month, 1)).getUTCDay() + 6) % 7;
+  const daysInMonth = getMonthDaysCount(year, month + 1);
 
   // Index data heatmap berdasarkan tanggal YYYY-MM-DD
   const heatmapMap: Record<string, AttendanceHeatmapDay> = {};
@@ -291,7 +292,7 @@ export default function AttendanceHeatmapCard({ attendance, currentPeriod }: Att
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-bold text-slate-900">
-                  {new Date(activeDayDetail.date).toLocaleDateString('id-ID', {
+                  {formatJakartaDate(`${activeDayDetail.date}T00:00:00+07:00`, {
                     weekday: 'long',
                     day: 'numeric',
                     month: 'long',
@@ -307,6 +308,7 @@ export default function AttendanceHeatmapCard({ attendance, currentPeriod }: Att
               <button
                 type="button"
                 onClick={() => setActiveDayDetail(null)}
+                aria-label="Tutup detail tanggal presensi"
                 className="text-xs font-bold text-slate-500 hover:text-slate-600 px-1.5 py-0.5 rounded-md cursor-pointer ml-auto"
               >
                 ✕
@@ -418,7 +420,7 @@ export default function AttendanceHeatmapCard({ attendance, currentPeriod }: Att
                   )}
                 </div>
                 <span className="text-xs text-slate-500 shrink-0">
-                  {new Date(item.date).toLocaleDateString('id-ID', {
+                  {formatJakartaDate(`${item.date}T00:00:00+07:00`, {
                     day: 'numeric',
                     month: 'short',
                   })}

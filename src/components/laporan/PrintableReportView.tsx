@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { ChildDevelopmentReport } from '@/app/(protected)/laporan/types';
+import { formatJakartaDate } from '@/lib/analytics-ssot';
 
 interface PrintableReportViewProps {
   report: ChildDevelopmentReport;
@@ -73,7 +74,7 @@ export default function PrintableReportView({ report }: PrintableReportViewProps
           <div className="flex">
             <span className="w-28 text-slate-500">Tanggal Cetak:</span>
             <span className="text-slate-800">
-              {new Date().toLocaleDateString('id-ID', {
+              {formatJakartaDate(new Date(), {
                 day: 'numeric',
                 month: 'long',
                 year: 'numeric',
@@ -212,12 +213,12 @@ export default function PrintableReportView({ report }: PrintableReportViewProps
         )}
       </div>
 
-      {/* 3. Evaluasi Karakter & Adab */}
+      {/* 3. Evaluasi Karakter & Adab + Portofolio Tugas */}
       <div className="space-y-2">
         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 border-b border-slate-300 pb-1">
           III. Penilaian Karakter, Adab &amp; Portofolio Tugas
         </h3>
-        <div className="grid grid-cols-2 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div className="p-3 border border-slate-300 rounded-lg">
             <span className="text-slate-500 block">Nilai Rata-rata Adab &amp; Akhlaq:</span>
             <span className="text-lg font-bold text-slate-900">
@@ -237,6 +238,23 @@ export default function PrintableReportView({ report }: PrintableReportViewProps
                 ? '0 / 100'
                 : 'Belum Ada Penilaian'}
             </span>
+          </div>
+          <div className="p-3 border border-slate-300 rounded-lg">
+            <span className="text-slate-500 block">Portofolio Tugas &amp; Paraf Ortu:</span>
+            {assignments.totalAssignments > 0 ? (
+              <div className="mt-0.5">
+                <span className="text-lg font-bold text-slate-900">
+                  {assignments.completedAssignments}/{assignments.totalAssignments} ({assignments.percentage}%)
+                </span>
+                <span className="text-xs text-slate-600 block">
+                  {assignments.verifiedByParentCount} tugas terverifikasi orang tua
+                </span>
+              </div>
+            ) : (
+              <span className="text-sm font-semibold text-slate-700 mt-1 block">
+                Belum Ada Penugasan
+              </span>
+            )}
           </div>
         </div>
       </div>

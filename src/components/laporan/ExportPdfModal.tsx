@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Printer, Download, FileText } from 'lucide-react';
+import { X, Printer, FileText } from 'lucide-react';
 import PrintableReportView from './PrintableReportView';
 import { ChildDevelopmentReport } from '@/app/(protected)/laporan/types';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface ExportPdfModalProps {
   isOpen: boolean;
@@ -14,26 +16,14 @@ interface ExportPdfModalProps {
 
 export default function ExportPdfModal({ isOpen, onClose, report }: ExportPdfModalProps) {
   const [mounted, setMounted] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
-      };
-      window.addEventListener('keydown', handleKeyDown);
-      return () => {
-        document.body.style.overflow = '';
-        window.removeEventListener('keydown', handleKeyDown);
-      };
-    } else {
-      document.body.style.overflow = '';
-    }
-  }, [isOpen, onClose]);
+  useBodyModalLock(isOpen);
+  useFocusTrap(isOpen, modalRef, onClose);
 
   if (!isOpen || !mounted) return null;
 
@@ -71,7 +61,13 @@ export default function ExportPdfModal({ isOpen, onClose, report }: ExportPdfMod
         }
       `}</style>
 
-      <div className="bg-white w-full max-w-3xl rounded-3xl shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] animate-in zoom-in-95">
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="export-pdf-modal-title"
+        className="bg-white w-full max-w-3xl rounded-3xl shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] animate-in zoom-in-95"
+      >
         {/* Header Modal */}
         <div className="flex-shrink-0 px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -79,7 +75,7 @@ export default function ExportPdfModal({ isOpen, onClose, report }: ExportPdfMod
               <FileText className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+              <h3 id="export-pdf-modal-title" className="text-sm sm:text-base font-bold text-slate-900">
                 Pratinjau Rapor Digital
               </h3>
               <p className="text-xs text-slate-500">
@@ -100,6 +96,7 @@ export default function ExportPdfModal({ isOpen, onClose, report }: ExportPdfMod
             <button
               type="button"
               onClick={onClose}
+              aria-label="Tutup pratinjau cetak PDF"
               className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-base cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />

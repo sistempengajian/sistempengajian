@@ -4,6 +4,15 @@ import prisma from '@/lib/prisma';
 import { verifyEvaluationToken } from '@/lib/studentEvaluationToken';
 import { AttendanceStatus } from '@prisma/client';
 import { classifyCurriculumCategory } from '@/lib/curriculumClassification';
+import {
+  getJakartaDateParts,
+  getMonthDaysCount,
+  makeJakartaDayStart,
+  makeJakartaDayEnd,
+  getMaterialBaseKey,
+  calculateCharacterScoresWithPenalty,
+  doesScheduleApplyToStudent,
+} from '@/lib/analytics-ssot';
 
 export interface WeeklyTrendItem {
   weekIndex: number;
@@ -134,27 +143,29 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
 
   try {
     // 1. Tentukan batas awal dan akhir bulan (WIB / Asia/Jakarta)
-    const startDate = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0));
-    // Hari terakhir dalam bulan:
-    const lastDayOfMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    const endDate = new Date(Date.UTC(year, month - 1, lastDayOfMonth, 23, 59, 59, 999));
+    const startDate = makeJakartaDayStart(year, month, 1);
+    const lastDayOfMonth = getMonthDaysCount(year, month);
+    const endDate = makeJakartaDayEnd(year, month, lastDayOfMonth);
 
     const monthName = `${MONTH_NAMES_ID[month - 1]} ${year}`;
     const monthCode = MONTH_NAMES_ID[month - 1].slice(0, 3).toUpperCase();
     const formattedRangeDate = `1 – ${lastDayOfMonth} ${MONTH_NAMES_ID[month - 1]} ${year}`;
     const issueDate = `${lastDayOfMonth} ${MONTH_NAMES_ID[month - 1]} ${year}`;
 
-    // 2. Fetch data seluruh santri dalam batch
-    const students = await prisma.user.findMany({
-      where: {
-        id: { in: studentIds },
-      },
-      include: {
-        organization: true,
-        generation: true,
-        gamification: true,
-      },
-    });
+    // 2. Fetch data seluruh santri & peta organisasi dalam batch
+    const [students, allOrgsRaw] = await Promise.all([
+      prisma.user.findMany({
+        where: {
+          id: { in: studentIds },
+        },
+        include: {
+          organization: true,
+          generation: true,
+          gamification: true,
+        },
+      }),
+      prisma.organization.findMany({ select: { id: true, parentId: true } }),
+    ]);
 
     if (!students || students.length === 0) {
       return {
@@ -163,9 +174,25 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
       };
     }
 
+    const orgParentById = new Map(allOrgsRaw.map((o) => [o.id, o.parentId]));
+    const getOrgAncestors = (orgId?: string | null): string[] => {
+      if (!orgId) return [];
+      const chain: string[] = [];
+      let cur: string | null | undefined = orgId;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        chain.push(cur);
+        cur = orgParentById.get(cur);
+      }
+      return chain;
+    };
+
     const studentsData: StudentEvaluationData[] = [];
 
     for (const student of students) {
+      const orgAncestors = getOrgAncestors(student.organizationId);
+
       // A. Cari kelas aktif & Wali Kelas santri
       const studentClass = await prisma.class.findFirst({
         where: {
@@ -183,8 +210,7 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         orderBy: { createdAt: 'desc' },
       });
 
-      // B. Data Presensi & Kehadiran (Sesuai Standar Laporan Riil)
-      // 1. Identifikasi kelas yang relevan dengan santri
+      // B. Data Presensi & Kehadiran (Sesuai SSOT)
       const matchingClasses = await prisma.class.findMany({
         where: {
           OR: [
@@ -199,7 +225,7 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
       });
       const studentClassIds = matchingClasses.map((c) => c.id);
 
-      // 2. Ambil jadwal santri pada bulan ini
+      // 2. Ambil jadwal santri pada bulan ini (termasuk event WILAYAH_UMUM)
       const scheduleWhere: any = {
         AND: [
           { status: { not: 'CANCELLED' } },
@@ -207,6 +233,7 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
           { startTime: { gte: startDate, lte: endDate } },
           {
             OR: [
+              { attendanceSessions: { some: { records: { some: { studentId: student.id } } } } },
               ...(studentClassIds.length > 0
                 ? [
                     { classId: { in: studentClassIds } },
@@ -216,14 +243,26 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
               ...(student.generationId
                 ? [{ targetGenerations: { some: { generationId: student.generationId } } }]
                 : []),
+              ...(orgAncestors.length > 0
+                ? [
+                    {
+                      classId: null,
+                      targetClasses: { none: {} },
+                      targetGenerations: { none: {} },
+                      organizationId: { in: orgAncestors },
+                    },
+                  ]
+                : []),
             ],
           },
         ],
       };
 
-      const relevantSchedules = await prisma.schedule.findMany({
+      const relevantSchedulesRaw = await prisma.schedule.findMany({
         where: scheduleWhere,
         include: {
+          targetClasses: { select: { classId: true } },
+          targetGenerations: { select: { generationId: true } },
           scheduleMaterials: {
             include: {
               material: {
@@ -247,6 +286,15 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         },
         orderBy: { startTime: 'asc' },
       });
+
+      const relevantSchedules = relevantSchedulesRaw.filter((sched) =>
+        doesScheduleApplyToStudent(sched, {
+          id: student.id,
+          generationId: student.generationId,
+          classIds: studentClassIds,
+          orgAncestors,
+        })
+      );
 
       // 3. Hanya hitung sesi yang sudah terlaksana atau sedang aktif
       const now = new Date();
@@ -291,20 +339,23 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
 
       const totalSessions = Math.max(attendanceSchedules.length, onTime + late + permission + sick + absent);
       const attended = onTime + late;
-      const attendancePercentage = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : 100;
+      const attendancePercentage = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : 0;
 
       let statusColor: 'emerald' | 'amber' | 'rose' = 'emerald';
-      if (attendancePercentage < 70) statusColor = 'rose';
-      else if (attendancePercentage < 85) statusColor = 'amber';
+      if (totalSessions > 0 && attendancePercentage < 70) statusColor = 'rose';
+      else if (totalSessions > 0 && attendancePercentage < 85) statusColor = 'amber';
 
-      // C. Evaluasi Karakter & Nilai Adab/Keaktifan dari Sesi Pengajian (Data Riil)
+      // C. Evaluasi Karakter & Nilai Adab/Keaktifan dari Sesi Pengajian (SSOT dengan Penalti Alpa)
       const studentEvaluations = await prisma.studentEvaluation.findMany({
         where: {
           studentId: student.id,
-          createdAt: {
-            gte: startDate,
-            lte: endDate,
+          schedule: {
+            status: { not: 'CANCELLED' },
+            startTime: { gte: startDate, lte: endDate },
           },
+        },
+        include: {
+          schedule: { select: { startTime: true } },
         },
         orderBy: { createdAt: 'asc' },
       });
@@ -322,21 +373,19 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
       }
 
       const evalCount = studentEvaluations.length;
-      let averageAdab = 0;
-      let averageKeaktifan = 0;
+      const charScores = calculateCharacterScoresWithPenalty({
+        totalAdab,
+        totalKeaktifan,
+        evaluatedCount: evalCount,
+        totalSessions,
+        onTimeCount: onTime,
+        attendedCount: attended,
+        absentCount: absent,
+      });
+      const averageAdab = charScores.averageAdab;
+      const averageKeaktifan = charScores.averageKeaktifan;
 
-      if (evalCount > 0) {
-        averageAdab = Math.round(totalAdab / evalCount);
-        averageKeaktifan = Math.round(totalKeaktifan / evalCount);
-      } else if (totalSessions > 0 && attended > 0) {
-        averageAdab = 85;
-        averageKeaktifan = 85;
-      } else {
-        averageAdab = 0;
-        averageKeaktifan = 0;
-      }
-
-      // D. Pecah Tren Pekanan (Minggu 1 s/d Minggu 4/5) untuk Line Chart
+      // D. Pecah Tren Pekanan (WIB Asia/Jakarta) untuk Line Chart
       const weeklyTrend: WeeklyTrendItem[] = [];
       const daysInMonth = lastDayOfMonth;
       const weekIntervals = [
@@ -348,14 +397,12 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
 
       weekIntervals.forEach((interval, idx) => {
         const weekScheds = attendanceSchedules.filter((sched) => {
-          const sDate = new Date(sched.startTime);
-          const day = sDate.getDate();
+          const day = getJakartaDateParts(sched.startTime).day;
           return day >= interval.start && day <= interval.end;
         });
 
         const weekEvals = studentEvaluations.filter((ev) => {
-          const evDate = new Date(ev.createdAt);
-          const day = evDate.getDate();
+          const day = getJakartaDateParts(ev.schedule?.startTime || ev.createdAt).day;
           return day >= interval.start && day <= interval.end;
         });
 
@@ -391,10 +438,7 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         });
       });
 
-      // E. Kurikulum & Target Materi Bulan Ini (Data Riil)
-      const getMaterialBaseKey = (title: string) =>
-        title.replace(/\s+(OKT|SEP|NOV|DES|JAN|FEB|MAR|APR|MEI|JUN|JUL|AGU).*$/i, '').trim().toUpperCase();
-
+      // E. Kurikulum & Target Materi Bulan Ini (Data Riil dengan SSOT getMaterialBaseKey)
       const targetMaterialMap = new Map<string, any>();
 
       // 1. Ambil materi dimana santri memiliki progres tercatat di bulan ini
@@ -459,11 +503,8 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         const monthMaterials = await prisma.material.findMany({
           where: {
             isActive: true,
-            OR: [
-              { targetGenerationId: student.generationId || undefined },
-              { title: { contains: monthCode } },
-            ],
-            AND: [{ title: { contains: monthCode } }],
+            ...(student.generationId ? { targetGenerationId: student.generationId } : {}),
+            title: { contains: monthCode },
           },
           include: {
             checklistItems: { orderBy: { orderIndex: 'asc' } },
@@ -542,10 +583,10 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
       else if (masteryPercentage >= 70) curriculumPredicate = 'Baik (B)';
       else if (masteryPercentage < 50) curriculumPredicate = 'Perlu Pendampingan (D)';
 
-      // F. 6 Thobiat Luhur (Karakter Islami Institusional - 100% Data Riil)
-      const scoreRukun = evalCount > 0 ? averageAdab : (attended > 0 ? 85 : 0);
+      // F. 6 Thobiat Luhur (Karakter Islami Institusional - SSOT dengan Penalti Alpa)
+      const scoreRukun = averageAdab;
       const scoreKompak = attendancePercentage;
-      const scoreKerjasama = evalCount > 0 ? averageKeaktifan : (attended > 0 ? 85 : 0);
+      const scoreKerjasama = averageKeaktifan;
       const scoreJujur = attended > 0 ? Math.round((onTime / attended) * 100) : 0;
       const scoreAmanah = masteryPercentage;
       const scoreMujhidMuzhid = Math.round(

@@ -2,10 +2,26 @@
 
 import { z } from 'zod';
 import prisma from '@/lib/prisma';
-import { createClient } from '@/lib/supabase/server';
 import { AttendanceStatus, AttendanceMethod } from '@prisma/client';
-import { getEffectiveAuthUser } from '@/lib/auth';
 import { formatZodError } from '@/lib/security-utils';
+import {
+  resolveCallerAnalyticsContext,
+  buildStaffStudentScopeFilter,
+  assertAuthorizedStudents,
+} from '@/lib/analytics-scope-server';
+import {
+  getJakartaPeriodRange,
+  getJakartaDateParts,
+  getJakartaDateKey,
+  formatJakartaDate,
+  formatJakartaTime,
+  getJakartaMinutesOfDay,
+  getMaterialBaseKey,
+  calculateCharacterScoresWithPenalty,
+  doesScheduleApplyToStudent,
+  isAssignmentForStudent,
+} from '@/lib/analytics-ssot';
+import { classifyCurriculumCategory } from '@/lib/curriculumClassification';
 
 const studentIdSchema = z.string().uuid('ID santri tidak valid.');
 const reportPeriodSchema = z.string().max(50).default('THIS_MONTH');
@@ -34,234 +50,47 @@ import {
   GamificationSummary,
 } from './types';
 
-/**
- * Mengelompokkan materi ke dalam kategori standar berdasarkan kata kunci judul
- */
-function categorizeMaterialTitle(title: string): string {
-  const lower = title.toLowerCase();
-
-  // 1. Pegon & Literasi:
-  // Jika ada kata Menulis atau Angka Arab -> Pegon & Literasi
-  if (
-    lower.includes('angka arab') ||
-    lower.includes('menulis') ||
-    lower.includes('kitab manqul') ||
-    lower.includes('pr 13') ||
-    lower.includes('pr13') ||
-    lower.includes('pr-13') ||
-    lower.includes('pegon') ||
-    lower.includes('khot') ||
-    lower.includes('tulis') ||
-    lower.includes('arab') ||
-    lower.includes('makna')
-  ) {
-    return 'Pegon & Literasi';
-  }
-
-  // 2. Doa & Dzikir Harian:
-  // Jika ada kata Asma'ul Husna -> Doa & Dzikir Harian
-  // Jika ada kata Do'a -> Doa & Dzikir Harian
-  if (
-    lower.includes('asmaul husna') ||
-    lower.includes("asma'ul husna") ||
-    lower.includes('doa') ||
-    lower.includes("do'a") ||
-    lower.includes('dzikir') ||
-    lower.includes('wirid')
-  ) {
-    return 'Doa & Dzikir Harian';
-  }
-
-  // 3. Hadits & Sunnah:
-  // Jika ada kata 5 Bab / 5 BAB -> Hadits & Sunnah
-  // Jika ada kata 4 Tali Keimanan -> Hadits & Sunnah
-  // Jika ada kata QHJ -> Hadits & Sunnah
-  // Jika ada kata Beribadah (pada faham Al-Qur'an & Al-Hadist) -> Hadits & Sunnah
-  if (
-    lower.includes('5 bab') ||
-    lower.includes('4 tali keimanan') ||
-    lower.includes('qhj') ||
-    lower.includes("qur'an hadist jama'ah") ||
-    lower.includes("qur'an hadits jama'ah") ||
-    lower.includes('beribadah') ||
-    lower.includes('hadits') ||
-    lower.includes('hadis') ||
-    lower.includes('hadist') ||
-    lower.includes('dalil') ||
-    lower.includes('musnad') ||
-    lower.includes('manqul') ||
-    lower.includes('arbain') ||
-    lower.includes('bukhari') ||
-    lower.includes('muslim') ||
-    lower.includes('sunan') ||
-    lower.includes('sunnah')
-  ) {
-    return 'Hadits & Sunnah';
-  }
-
-  // 4. Fiqih & Ibadah:
-  // Ketentuan Ibadah & Aqidah: Rukun Iman, Rukun Islam, Ihsan, Syirik, Surga, Neraka, sholat, berwudhu, BAK dan BAB, Suci & Najis, mensucikan Najis
-  // Akhlak & Budi Pekerti: 6 Thobi'at Luhur, Akhlaq tercela, orang tua, saudara, Ulil Amri, tetangga, tamu, masjid, alam sekitar, salam, boso, sak det sak nyet
-  // Kemandirian: mandiri, peralatan makan, perlengkapan pengajian
-  if (
-    lower.includes('rukun iman') ||
-    lower.includes('rukun islam') ||
-    lower.includes('ihsan') ||
-    lower.includes('syirik') ||
-    lower.includes('qodar') ||
-    lower.includes('surga') ||
-    lower.includes('neraka') ||
-    lower.includes('sholat') ||
-    lower.includes('shalat') ||
-    lower.includes('berwudhu') ||
-    lower.includes('wudhu') ||
-    lower.includes('bak dan bab') ||
-    lower.includes('bak & bab') ||
-    lower.includes('suci & najis') ||
-    lower.includes('suci dan najis') ||
-    lower.includes('mensucikan najis') ||
-    lower.includes('kesucian') ||
-    lower.includes('najis') ||
-    lower.includes('mandi junub') ||
-    lower.includes('thaharah') ||
-    lower.includes('thoharoh') ||
-    lower.includes('sesuci') ||
-    lower.includes('puasa') ||
-    lower.includes('mahram') ||
-    lower.includes('mahrom') ||
-    lower.includes('aurat') ||
-    lower.includes('aurot') ||
-    lower.includes('dihalalkan') ||
-    lower.includes('halal') ||
-    lower.includes('harom') ||
-    lower.includes('maksiat') ||
-    lower.includes("6 thobi'at luhur") ||
-    lower.includes('6 thobiat luhur') ||
-    lower.includes("thobi'at luhur") ||
-    lower.includes('thobiat luhur') ||
-    lower.includes('akhlaq tercela') ||
-    lower.includes('akhlak tercela') ||
-    lower.includes('orang tua') ||
-    lower.includes('saudara') ||
-    lower.includes('ulil amri') ||
-    lower.includes('tetangga') ||
-    lower.includes('tamu') ||
-    lower.includes('masjid') ||
-    lower.includes('alam sekitar') ||
-    lower.includes('salam') ||
-    lower.includes('boso') ||
-    lower.includes('sak det sak nyet') ||
-    lower.includes('sak det') ||
-    lower.includes('mandiri') ||
-    lower.includes('kemandirian') ||
-    lower.includes('peralatan makan') ||
-    lower.includes('perlengkapan pengajian') ||
-    lower.includes('adab') ||
-    lower.includes('bakti') ||
-    lower.includes('tatakrama') ||
-    lower.includes('akhlak') ||
-    lower.includes('akhlaq') ||
-    lower.includes('fiqih') ||
-    lower.includes('zakat') ||
-    lower.includes('ibadah')
-  ) {
-    return 'Fiqih & Ibadah';
-  }
-
-  // 5. Al-Qur'an & Tahfidz:
-  // Jika ada kata Hijayyah -> Al-Qur'an & Tahfidz
-  // Jika ada kata Fatkhah -> Al-Qur'an & Tahfidz
-  // Jika ada kata Hal (halaman tilawati) -> Al-Qur'an & Tahfidz
-  // Jika ada kata Surat -> Al-Qur'an & Tahfidz
-  if (
-    lower.includes('hijayyah') ||
-    lower.includes('hijaiyah') ||
-    lower.includes('fatkhah') ||
-    lower.includes('fathah') ||
-    /\bhal\b|\bhal\.|\bhalaman\b/i.test(title) ||
-    lower.includes('surat') ||
-    lower.includes('tartil') ||
-    lower.includes("al-qur'an") ||
-    lower.includes('al-quran') ||
-    lower.includes("qur'an") ||
-    lower.includes('quran') ||
-    lower.includes('qur') ||
-    lower.includes('tajwid') ||
-    lower.includes('hafalan surat') ||
-    lower.includes('kandungan') ||
-    lower.includes('tafsir') ||
-    lower.includes('juz') ||
-    lower.includes('makhraj') ||
-    lower.includes('tilawah') ||
-    lower.includes('tilawati') ||
-    lower.includes('tahsin') ||
-    lower.includes('tahfidz')
-  ) {
-    return "Al-Qur'an & Tahfidz";
-  }
-  if (
-    lower.includes('akhlak') ||
-    lower.includes('karim') ||
-    lower.includes('mandiri') ||
-    lower.includes('faqih') ||
-    lower.includes('alim') ||
-    lower.includes('januari') ||
-    lower.includes('februari') ||
-    lower.includes('maret') ||
-    lower.includes('april') ||
-    lower.includes('mei') ||
-    lower.includes('juni') ||
-    lower.includes('juli') ||
-    lower.includes('agustus') ||
-    lower.includes('september') ||
-    lower.includes('oktober') ||
-    lower.includes('november') ||
-    lower.includes('desember')
-  ) {
-    return 'Materi Wajib Bulanan';
-  }
-  return 'Materi Umum / Karakter';
+function categorizeMaterial(material: {
+  title: string;
+  description?: string | null;
+  checklistItems?: Array<{ itemTitle: string; description?: string | null }>;
+}): string {
+  const firstItem = material.checklistItems?.[0];
+  return classifyCurriculumCategory(
+    firstItem?.itemTitle || material.title,
+    material.title,
+    firstItem?.description || '',
+    material.description || ''
+  );
 }
 
 /**
- * Menghitung tanggal rentang waktu (start & end) berdasarkan filter periode
+ * Helper batch lookup kelas untuk mencegah N+1 `prisma.class.findFirst`
  */
-function getPeriodDateRange(period: string): { startDate: Date | null; endDate: Date | null } {
-  const now = new Date();
-  if (period === 'THIS_MONTH') {
-    return {
-      startDate: new Date(now.getFullYear(), now.getMonth(), 1),
-      endDate: new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999),
-    };
+async function buildClassNameByOrgGenMap(
+  pairs: Array<{ organizationId?: string | null; generationId?: string | null }>
+): Promise<Map<string, string>> {
+  const orgIds = Array.from(new Set(pairs.map((p) => p.organizationId).filter(Boolean))) as string[];
+  const genIds = Array.from(new Set(pairs.map((p) => p.generationId).filter(Boolean))) as string[];
+  if (orgIds.length === 0 || genIds.length === 0) {
+    return new Map();
   }
-  if (period === 'LAST_MONTH') {
-    return {
-      startDate: new Date(now.getFullYear(), now.getMonth() - 1, 1),
-      endDate: new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999),
-    };
-  }
-  if (period === 'LAST_3_MONTHS') {
-    return {
-      startDate: new Date(now.getFullYear(), now.getMonth() - 2, 1),
-      endDate: new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999),
-    };
-  }
-  if (period === 'THIS_SEMESTER') {
-    const isSemesterGanjil = now.getMonth() >= 6;
-    return {
-      startDate: isSemesterGanjil
-        ? new Date(now.getFullYear(), 6, 1)
-        : new Date(now.getFullYear(), 0, 1),
-      endDate: isSemesterGanjil
-        ? new Date(now.getFullYear(), 11, 31, 23, 59, 59, 999)
-        : new Date(now.getFullYear(), 5, 30, 23, 59, 59, 999),
-    };
-  }
-  return { startDate: null, endDate: null }; // 'ALL'
+  const classes = await prisma.class.findMany({
+    where: {
+      organizationId: { in: orgIds },
+      generationId: { in: genIds },
+    },
+    select: { name: true, organizationId: true, generationId: true },
+  });
+  const map = new Map<string, string>();
+  classes.forEach((c) => {
+    map.set(`${c.organizationId}:${c.generationId}`, c.name);
+  });
+  return map;
 }
 
 /**
- * Mengambil daftar santri yang dapat diakses oleh user aktif
+ * Mengambil daftar santri yang dapat diakses oleh user aktif (Terproteksi RBAC & Zero N+1)
  */
 export async function getAccessibleStudents(
   currentUserId: string,
@@ -274,53 +103,14 @@ export async function getAccessibleStudents(
     id: 'ORANG_TUA' | 'PENGAJAR' | 'SANTRI' | 'ADMIN';
     label: string;
     description: string;
-    }>;
+  }>;
 }> {
-  const { authUser } = await getEffectiveAuthUser();
-  if (!authUser) {
-    throw new Error('Unauthorized');
-  }
-
   const parsedId = studentIdSchema.safeParse(currentUserId);
   if (!parsedId.success) {
-    throw new Error('ID user tidak valid.');
+    throw new Error(formatZodError(parsedId.error));
   }
 
-  const user = await prisma.user.findUnique({
-    where: { id: parsedId.data },
-    include: {
-      roles: true,
-      generation: true,
-      children: {
-        include: {
-          student: {
-            include: {
-              generation: true,
-            },
-          },
-        },
-      },
-      homeroomClasses: {
-        include: {
-          generation: true,
-        },
-      },
-    },
-  });
-
-  if (!user) {
-    throw new Error('User tidak ditemukan.');
-  }
-
-  const roleCodes = user.roles.map((r) => r.role);
-  const isParent = roleCodes.includes('ORANG_TUA');
-  const isTeacher = roleCodes.includes('WALI_KELAS') || roleCodes.includes('PENGAJAR');
-  const isStudent = roleCodes.includes('SANTRI');
-  const isAdmin =
-    roleCodes.includes('ADMIN_MASTER') ||
-    roleCodes.includes('PJ_DAERAH') ||
-    roleCodes.includes('PJ_DESA') ||
-    roleCodes.includes('PJ_KELOMPOK');
+  const ctx = await resolveCallerAnalyticsContext(parsedId.data);
 
   const availableRoles: Array<{
     id: 'ORANG_TUA' | 'PENGAJAR' | 'SANTRI' | 'ADMIN';
@@ -328,32 +118,32 @@ export async function getAccessibleStudents(
     description: string;
   }> = [];
 
-  if (isStudent) {
+  if (ctx.isStudent) {
     availableRoles.push({
       id: 'SANTRI',
       label: 'Santri (Rapor Saya)',
       description: 'Melihat perkembangan dan capaian belajar pribadi',
     });
   }
-  if (isParent && user.children.length > 0) {
+  if (ctx.isParent && ctx.childStudentIds.size > 0) {
     availableRoles.push({
       id: 'ORANG_TUA',
       label: 'Orang Tua (Rapor Anak)',
       description: 'Melihat rapor perkembangan ananda',
     });
   }
-  if (isTeacher && user.homeroomClasses.length > 0) {
+  if (ctx.isTeacher && (ctx.teacherClasses.length > 0 || Boolean(ctx.user.organizationId))) {
     availableRoles.push({
       id: 'PENGAJAR',
       label: 'Wali Kelas / Pengajar',
       description: 'Melihat rapor santri di kelas binaan',
     });
   }
-  if (isAdmin && user.organizationId) {
+  if (ctx.isManager && (ctx.isAdminMaster || (ctx.scopedOrgIds && ctx.scopedOrgIds.length > 0))) {
     availableRoles.push({
       id: 'ADMIN',
       label: 'Pengurus / Admin',
-      description: 'Melihat rekap rapor santri di kelompok binaan',
+      description: 'Melihat rekap rapor santri di wilayah binaan',
     });
   }
 
@@ -361,11 +151,11 @@ export async function getAccessibleStudents(
   let effectiveRole: 'ORANG_TUA' | 'PENGAJAR' | 'SANTRI' | 'ADMIN';
   if (preferredRole && availableRoles.some((r) => r.id === preferredRole)) {
     effectiveRole = preferredRole;
-  } else if (isStudent && !isParent && !isTeacher) {
+  } else if (ctx.isStudent && !ctx.isParent && !ctx.isTeacher && !ctx.isManager) {
     effectiveRole = 'SANTRI';
   } else if (availableRoles.length > 0) {
     effectiveRole = availableRoles[0].id;
-  } else if (isStudent) {
+  } else if (ctx.isStudent) {
     effectiveRole = 'SANTRI';
   } else {
     effectiveRole = 'ORANG_TUA';
@@ -375,98 +165,115 @@ export async function getAccessibleStudents(
   const userRoleCategory: 'ORANG_TUA' | 'PENGAJAR' | 'SANTRI' | 'ADMIN' = effectiveRole;
 
   if (effectiveRole === 'SANTRI') {
-    const sClass = await prisma.class.findFirst({
-      where: {
-        organizationId: user.organizationId || undefined,
-        generationId: user.generationId || undefined,
-      },
-      select: { name: true },
-    });
+    const classMap = await buildClassNameByOrgGenMap([
+      { organizationId: ctx.user.organizationId, generationId: ctx.user.generationId },
+    ]);
+    const clsName =
+      ctx.user.organizationId && ctx.user.generationId
+        ? classMap.get(`${ctx.user.organizationId}:${ctx.user.generationId}`) || null
+        : null;
     resultStudents.push({
-      id: user.id,
-      fullName: user.fullName,
-      avatarUrl: user.avatarUrl,
-      generationName: user.generation?.name || 'Santri',
-      className: sClass?.name || null,
+      id: ctx.user.id,
+      fullName: ctx.user.fullName,
+      avatarUrl: ctx.user.avatarUrl,
+      generationName: ctx.user.generationName || 'Santri',
+      className: clsName,
     });
-  } else if (effectiveRole === 'ORANG_TUA' && user.children.length > 0) {
-    for (const rel of user.children) {
-      const s = rel.student;
-      const childClass = await prisma.class.findFirst({
-        where: {
-          organizationId: s.organizationId || undefined,
-          generationId: s.generationId || undefined,
-        },
-        select: { name: true },
-      });
-
-      resultStudents.push({
-        id: s.id,
-        fullName: s.fullName,
-        avatarUrl: s.avatarUrl,
-        generationName: s.generation?.name || 'Santri',
-        className: childClass?.name || null,
-      });
-    }
-  } else if (effectiveRole === 'PENGAJAR' && user.homeroomClasses.length > 0) {
-    const orgIds = user.homeroomClasses.map((c) => c.organizationId);
-    const genIds = user.homeroomClasses.map((c) => c.generationId);
-
-    const students = await prisma.user.findMany({
-      where: {
-        organizationId: { in: orgIds },
-        generationId: { in: genIds },
-        roles: { some: { role: 'SANTRI' } },
-        status: 'ACTIVE',
-      },
-      include: {
-        generation: true,
+  } else if (effectiveRole === 'ORANG_TUA' && ctx.childStudentIds.size > 0) {
+    const childrenUsers = await prisma.user.findMany({
+      where: { id: { in: Array.from(ctx.childStudentIds) } },
+      select: {
+        id: true,
+        fullName: true,
+        avatarUrl: true,
+        organizationId: true,
+        generationId: true,
+        generation: { select: { name: true } },
       },
       orderBy: { fullName: 'asc' },
-      take: 60,
     });
+    const classMap = await buildClassNameByOrgGenMap(childrenUsers);
+    resultStudents = childrenUsers.map((s) => ({
+      id: s.id,
+      fullName: s.fullName,
+      avatarUrl: s.avatarUrl,
+      generationName: s.generation?.name || 'Santri',
+      className:
+        s.organizationId && s.generationId
+          ? classMap.get(`${s.organizationId}:${s.generationId}`) || null
+          : null,
+    }));
+  } else if (effectiveRole === 'PENGAJAR') {
+    const teacherScope = buildStaffStudentScopeFilter(ctx, 'TEACHER_ONLY');
+    if (!('empty' in teacherScope)) {
+      const students = await prisma.user.findMany({
+        where: {
+          roles: { some: { role: 'SANTRI' } },
+          status: 'ACTIVE',
+          ...('where' in teacherScope ? teacherScope.where : {}),
+        },
+        select: {
+          id: true,
+          fullName: true,
+          avatarUrl: true,
+          organizationId: true,
+          generationId: true,
+          generation: { select: { name: true } },
+        },
+        orderBy: { fullName: 'asc' },
+        take: 250,
+      });
 
-    for (const s of students) {
-      const cls = user.homeroomClasses.find(
-        (c) => c.organizationId === s.organizationId && c.generationId === s.generationId
-      );
-      resultStudents.push({
-        id: s.id,
-        fullName: s.fullName,
-        avatarUrl: s.avatarUrl,
-        generationName: s.generation?.name || 'Santri',
-        className: cls?.name || null,
+      const classMap = await buildClassNameByOrgGenMap(students);
+      resultStudents = students.map((s) => {
+        const directTeacherClass = ctx.teacherClasses.find(
+          (c) => c.organizationId === s.organizationId && c.generationId === s.generationId
+        );
+        const batchClassName =
+          s.organizationId && s.generationId
+            ? classMap.get(`${s.organizationId}:${s.generationId}`) || null
+            : null;
+        return {
+          id: s.id,
+          fullName: s.fullName,
+          avatarUrl: s.avatarUrl,
+          generationName: s.generation?.name || 'Santri',
+          className: directTeacherClass?.name || batchClassName,
+        };
       });
     }
-  } else if (effectiveRole === 'ADMIN' && user.organizationId) {
-    const students = await prisma.user.findMany({
-      where: {
-        organizationId: user.organizationId,
-        roles: { some: { role: 'SANTRI' } },
-        status: 'ACTIVE',
-      },
-      include: {
-        generation: true,
-      },
-      orderBy: { fullName: 'asc' },
-      take: 50,
-    });
-
-    for (const s of students) {
-      const cls = await prisma.class.findFirst({
+  } else if (effectiveRole === 'ADMIN') {
+    const adminScope = buildStaffStudentScopeFilter(ctx, 'FULL_STAFF');
+    if (!('empty' in adminScope)) {
+      const students = await prisma.user.findMany({
         where: {
-          organizationId: s.organizationId || undefined,
-          generationId: s.generationId || undefined,
+          roles: { some: { role: 'SANTRI' } },
+          status: 'ACTIVE',
+          ...('where' in adminScope ? adminScope.where : {}),
         },
-        select: { name: true },
+        select: {
+          id: true,
+          fullName: true,
+          avatarUrl: true,
+          organizationId: true,
+          generationId: true,
+          generation: { select: { name: true } },
+        },
+        orderBy: { fullName: 'asc' },
+        take: 250,
       });
-      resultStudents.push({
+
+      const classMap = await buildClassNameByOrgGenMap(students);
+      resultStudents = students.map((s) => ({
         id: s.id,
         fullName: s.fullName,
         avatarUrl: s.avatarUrl,
         generationName: s.generation?.name || 'Santri',
-        className: cls?.name || null,
-      });
+        className:
+          s.organizationId && s.generationId
+            ? classMap.get(`${s.organizationId}:${s.generationId}`) || null
+            : null,
+      }));
     }
   }
 
@@ -479,26 +286,26 @@ export async function getAccessibleStudents(
 }
 
 /**
- * Mengambil laporan perkembangan anak lengkap
+ * Mengambil laporan perkembangan anak lengkap (Terproteksi IDOR & Menggunakan SSOT WIB)
  */
 export async function getChildDevelopmentReport(
   studentId: string,
   period: string = 'THIS_MONTH'
 ): Promise<ChildDevelopmentReport> {
-  const { authUser } = await getEffectiveAuthUser();
-  if (!authUser) {
-    throw new Error('Unauthorized');
-  }
-
   const parsedStudentId = studentIdSchema.safeParse(studentId);
   if (!parsedStudentId.success) {
     throw new Error('ID santri tidak valid.');
   }
 
+  const ctx = await resolveCallerAnalyticsContext();
+  await assertAuthorizedStudents(ctx, [parsedStudentId.data], { allowSelfAndChildren: true });
+
   const parsedPeriod = reportPeriodSchema.safeParse(period);
   const validatedPeriod = parsedPeriod.success ? parsedPeriod.data : 'THIS_MONTH';
 
-  const { startDate, endDate } = getPeriodDateRange(validatedPeriod);
+  const { startDate, endDate, jakartaNow } = getJakartaPeriodRange(validatedPeriod, {
+    allMode: 'UNBOUNDED_FOR_ALL',
+  });
 
   // 1. Ambil data profil santri
   const student = await prisma.user.findUnique({
@@ -568,6 +375,10 @@ export async function getChildDevelopmentReport(
   });
   const studentClassIds = matchingClasses.map((c) => c.id);
 
+  const orgAncestors = student.organizationId
+    ? ctx.orgAncestorsById.get(student.organizationId) || [student.organizationId]
+    : [];
+
   // Filter jadwal santri yang sesuai dengan periode terpilih
   const scheduleWhere: any = {
     AND: [
@@ -575,27 +386,26 @@ export async function getChildDevelopmentReport(
       { OR: [{ approvalStatus: null }, { approvalStatus: 'APPROVED' }] },
       {
         OR: [
+          { attendanceSessions: { some: { records: { some: { studentId } } } } },
           ...(studentClassIds.length > 0
             ? [
-              { classId: { in: studentClassIds } },
-              { targetClasses: { some: { classId: { in: studentClassIds } } } },
-            ]
+                { classId: { in: studentClassIds } },
+                { targetClasses: { some: { classId: { in: studentClassIds } } } },
+              ]
             : []),
           ...(student.generationId
             ? [{ targetGenerations: { some: { generationId: student.generationId } } }]
             : []),
-          {
-            classId: null,
-            targetClasses: { none: {} },
-            targetGenerations: { none: {} },
-            organizationId: {
-              in: [
-                student.organizationId,
-                student.organization?.parentId,
-                student.organization?.parent?.parentId,
-              ].filter(Boolean) as string[],
-            },
-          },
+          ...(orgAncestors.length > 0
+            ? [
+                {
+                  classId: null,
+                  targetClasses: { none: {} },
+                  targetGenerations: { none: {} },
+                  organizationId: { in: orgAncestors },
+                },
+              ]
+            : []),
         ],
       },
     ],
@@ -609,9 +419,11 @@ export async function getChildDevelopmentReport(
   }
 
   // Ambil seluruh jadwal yang relevan untuk santri (mencakup materi dan sesi presensi santri ini)
-  const relevantSchedules = await prisma.schedule.findMany({
+  const relevantSchedulesRaw = await prisma.schedule.findMany({
     where: scheduleWhere,
     include: {
+      targetClasses: { select: { classId: true } },
+      targetGenerations: { select: { generationId: true } },
       scheduleMaterials: {
         include: {
           material: {
@@ -640,6 +452,16 @@ export async function getChildDevelopmentReport(
     },
     orderBy: { startTime: 'asc' },
   });
+
+  // Saring ketat dengan helper SSOT agar targetGenerations tidak bocor lintas desa/daerah lain
+  const relevantSchedules = relevantSchedulesRaw.filter((sched) =>
+    doesScheduleApplyToStudent(sched, {
+      id: student.id,
+      generationId: student.generationId,
+      classIds: studentClassIds,
+      orgAncestors,
+    })
+  );
 
   // 3. Rekap Presensi & Kehadiran (Hanya sesi yang sudah/sedang berlangsung pada jadwal milik santri)
   const now = new Date();
@@ -671,24 +493,17 @@ export async function getChildDevelopmentReport(
     else if (status === 'ALPA') absent++;
 
     if (checkInTime) {
-      const d = new Date(checkInTime);
-      checkInMinutes.push(d.getHours() * 60 + d.getMinutes());
+      checkInMinutes.push(getJakartaMinutesOfDay(checkInTime));
     }
 
-    const dateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date(sched.startTime));
+    const dateStr = getJakartaDateKey(sched.startTime);
     const sessionTitle = sched.title || 'Pengajian Rutin';
 
     const sessionItem: AttendanceHeatmapSession = {
       id: record?.id || sched.id,
       sessionTitle,
       status,
-      checkInTime: checkInTime
-        ? new Date(checkInTime).toLocaleTimeString('id-ID', {
-            hour: '2-digit',
-            minute: '2-digit',
-            timeZone: 'Asia/Jakarta',
-          })
-        : null,
+      checkInTime: checkInTime ? formatJakartaTime(checkInTime, false) : null,
       method,
     };
 
@@ -782,33 +597,46 @@ export async function getChildDevelopmentReport(
   };
 
   // 4. Penguasaan Materi & Capaian Kurikulum
-  // Ambil progres checklist santri (difilter berdasarkan rentang waktu jika ada)
-  const progressWhere: any = { studentId };
+  // Pisahkan ketuntasan checklist KUMULATIF (untuk Peta Capaian & Pelunasan Hutang Materi)
+  // dari progres periode terpilih (untuk Milestone Terbaru & Feed Perlu Pendampingan)
+  const periodProgressWhere: any = { studentId };
   if (startDate || endDate) {
-    progressWhere.evaluatedAt = {};
-    if (startDate) progressWhere.evaluatedAt.gte = startDate;
-    if (endDate) progressWhere.evaluatedAt.lte = endDate;
+    periodProgressWhere.evaluatedAt = {};
+    if (startDate) periodProgressWhere.evaluatedAt.gte = startDate;
+    if (endDate) periodProgressWhere.evaluatedAt.lte = endDate;
   }
 
-  const studentProgress = await prisma.materialChecklistProgress.findMany({
-    where: progressWhere,
-    include: {
-      checklistItem: {
-        include: {
-          material: {
-            select: { id: true, title: true, description: true },
+  const [cumulativeCompletedProgress, periodStudentProgress] = await Promise.all([
+    prisma.materialChecklistProgress.findMany({
+      where: { studentId, isCompleted: true },
+      select: {
+        checklistItemId: true,
+        score: true,
+      },
+    }),
+    prisma.materialChecklistProgress.findMany({
+      where: periodProgressWhere,
+      include: {
+        checklistItem: {
+          include: {
+            material: {
+              select: { id: true, title: true, description: true },
+            },
           },
         },
       },
-    },
-    orderBy: { evaluatedAt: 'desc' },
-  });
+      orderBy: { evaluatedAt: 'desc' },
+    }),
+  ]);
 
   const completedChecklistIds = new Set(
-    studentProgress.filter((p) => p.isCompleted).map((p) => p.checklistItemId)
+    cumulativeCompletedProgress.map((p) => p.checklistItemId)
+  );
+  const completedScoreByItemId = new Map<string, number | null>(
+    cumulativeCompletedProgress.map((p) => [p.checklistItemId, p.score])
   );
 
-  // Agregasi materi yang terdaftar di jadwal santri
+  // Agregasi materi yang terdaftar di jadwal santri (dengan deduplikasi SSOT getMaterialBaseKey)
   const scheduledMaterialsMap = new Map<
     string,
     {
@@ -818,20 +646,17 @@ export async function getChildDevelopmentReport(
   >();
 
   for (const sch of relevantSchedules) {
-    const formattedDate = new Date(sch.startTime).toLocaleDateString('id-ID', {
+    const formattedDate = formatJakartaDate(sch.startTime, {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
     });
-    const formattedTime =
-      new Date(sch.startTime).toLocaleTimeString('id-ID', {
-        hour: '2-digit',
-        minute: '2-digit',
-      }) + ' WIB';
+    const formattedTime = formatJakartaTime(sch.startTime, true);
 
     for (const sm of sch.scheduleMaterials) {
       if (!sm.material || !sm.material.isActive) continue;
-      const existing = scheduledMaterialsMap.get(sm.material.id);
+      const baseKey = getMaterialBaseKey(sm.material.title);
+      const existing = scheduledMaterialsMap.get(baseKey);
       const occ: ScheduledMaterialOccurrence = {
         scheduleId: sch.id,
         scheduleTitle: sch.title,
@@ -841,8 +666,11 @@ export async function getChildDevelopmentReport(
 
       if (existing) {
         existing.occurrences.push(occ);
+        if ((sm.material.checklistItems?.length || 0) > (existing.material.checklistItems?.length || 0)) {
+          existing.material = sm.material;
+        }
       } else {
-        scheduledMaterialsMap.set(sm.material.id, {
+        scheduledMaterialsMap.set(baseKey, {
           material: sm.material,
           occurrences: [occ],
         });
@@ -850,8 +678,7 @@ export async function getChildDevelopmentReport(
     }
   }
 
-  // 4B. Ambil Target Materi Bulanan Kalender untuk Jenjang Santri
-  // Mencakup materi target sesuai periode terpilih (atau seluruh target aktif tahun berjalan s/d saat ini)
+  // 4B. Ambil Target Materi Bulanan Kalender untuk Jenjang Santri (timezone WIB)
   let monthlyTargets: Array<{
     year: number;
     month: number;
@@ -861,21 +688,22 @@ export async function getChildDevelopmentReport(
 
   if (student.generationId) {
     const targetMonths: Array<{ year: number; month: number }> = [];
-    const now = new Date();
+    const startParts = startDate
+      ? getJakartaDateParts(startDate)
+      : { year: jakartaNow.year, month: 1 };
+    const endParts = endDate
+      ? getJakartaDateParts(endDate)
+      : { year: jakartaNow.year, month: jakartaNow.month };
 
-    // Tentukan rentang bulan berdasarkan filter periode
-    const startRange = startDate || new Date(now.getFullYear(), 0, 1);
-    const endRange = endDate || now;
-
-    const cursor = new Date(startRange.getFullYear(), startRange.getMonth(), 1);
-    const stopDate = new Date(endRange.getFullYear(), endRange.getMonth(), 1);
-
-    while (cursor <= stopDate) {
-      targetMonths.push({
-        year: cursor.getFullYear(),
-        month: cursor.getMonth() + 1,
-      });
-      cursor.setMonth(cursor.getMonth() + 1);
+    let curY = startParts.year;
+    let curM = startParts.month;
+    while (curY < endParts.year || (curY === endParts.year && curM <= endParts.month)) {
+      targetMonths.push({ year: curY, month: curM });
+      curM += 1;
+      if (curM > 12) {
+        curM = 1;
+        curY += 1;
+      }
     }
 
     const fetchedTargets = await prisma.materialMonthlyTarget.findMany({
@@ -905,11 +733,12 @@ export async function getChildDevelopmentReport(
 
     monthlyTargets = fetchedTargets;
 
-    // Integrasikan materi target bulanan ke dalam scheduledMaterialsMap agar terhitung di Peta Capaian
+    // Integrasikan materi target bulanan ke dalam scheduledMaterialsMap (deduplikasi baseKey)
     for (const mt of monthlyTargets) {
       if (!mt.material || !mt.material.isActive) continue;
-      if (!scheduledMaterialsMap.has(mt.material.id)) {
-        scheduledMaterialsMap.set(mt.material.id, {
+      const baseKey = getMaterialBaseKey(mt.material.title);
+      if (!scheduledMaterialsMap.has(baseKey)) {
+        scheduledMaterialsMap.set(baseKey, {
           material: mt.material,
           occurrences: [],
         });
@@ -933,25 +762,28 @@ export async function getChildDevelopmentReport(
     });
 
     for (const mat of fallbackMaterials) {
-      scheduledMaterialsMap.set(mat.id, {
-        material: mat,
-        occurrences: [],
-      });
+      const baseKey = getMaterialBaseKey(mat.title);
+      if (!scheduledMaterialsMap.has(baseKey)) {
+        scheduledMaterialsMap.set(baseKey, {
+          material: mat,
+          occurrences: [],
+        });
+      }
     }
   }
 
   // Bangun ScheduledMaterialProgressItem
   const allMaterialItems: ScheduledMaterialProgressItem[] = [];
-  for (const [matId, entry] of scheduledMaterialsMap.entries()) {
+  for (const [, entry] of scheduledMaterialsMap.entries()) {
     const { material, occurrences } = entry;
-    const catName = categorizeMaterialTitle(material.title);
+    const catName = categorizeMaterial(material);
 
     let completedCount = 0;
     const mappedChecklistItems: ScheduledMaterialChecklistItem[] = (
       material.checklistItems || []
     ).map((item: any) => {
-      const prog = studentProgress.find((p) => p.checklistItemId === item.id);
-      const isCompleted = prog?.isCompleted || completedChecklistIds.has(item.id);
+      const prog = periodStudentProgress.find((p) => p.checklistItemId === item.id);
+      const isCompleted = completedChecklistIds.has(item.id) || Boolean(prog?.isCompleted);
       if (isCompleted) completedCount++;
 
       return {
@@ -959,7 +791,7 @@ export async function getChildDevelopmentReport(
         itemTitle: item.itemTitle,
         targetType: item.pointsWeight >= 20 ? 'Target Utama' : 'Sub-Capaian',
         isCompleted,
-        score: prog?.score || null,
+        score: prog?.score ?? completedScoreByItemId.get(item.id) ?? null,
         pointsWeight: item.pointsWeight || 10,
       };
     });
@@ -968,7 +800,7 @@ export async function getChildDevelopmentReport(
     const percentage = totalItems > 0 ? Math.round((completedCount / totalItems) * 100) : 0;
 
     allMaterialItems.push({
-      id: matId,
+      id: material.id,
       title: material.title,
       category: catName,
       description: material.description,
@@ -1019,8 +851,8 @@ export async function getChildDevelopmentReport(
       ? Math.round((completedItems / totalChecklistItems) * 100)
       : 0;
 
-  // Milestone tuntas terbaru (maksimal 6)
-  const recentMilestones: RecentMilestoneItem[] = studentProgress
+  // Milestone tuntas terbaru pada periode (maksimal 6)
+  const recentMilestones: RecentMilestoneItem[] = periodStudentProgress
     .filter((p) => p.isCompleted)
     .slice(0, 6)
     .map((p) => ({
@@ -1029,7 +861,7 @@ export async function getChildDevelopmentReport(
       itemTitle: p.checklistItem.itemTitle,
       targetType: p.checklistItem.pointsWeight >= 20 ? 'Target Utama' : 'Sub-Capaian',
       score: p.score,
-      evaluatedAt: new Date(p.evaluatedAt).toLocaleDateString('id-ID', {
+      evaluatedAt: formatJakartaDate(p.evaluatedAt, {
         day: 'numeric',
         month: 'short',
         year: 'numeric',
@@ -1038,7 +870,7 @@ export async function getChildDevelopmentReport(
     }));
 
   // Materi yang memerlukan perhatian / pendampingan di rumah (yang memiliki catatan umpan balik)
-  const needsAttentionItems: NeedsAttentionItem[] = studentProgress
+  const needsAttentionItems: NeedsAttentionItem[] = periodStudentProgress
     .filter((p) => p.teacherFeedback && p.teacherFeedback.trim() !== '')
     .slice(0, 6)
     .map((p) => ({
@@ -1047,7 +879,7 @@ export async function getChildDevelopmentReport(
       itemTitle: p.checklistItem.itemTitle,
       teacherFeedback: p.teacherFeedback || '',
       score: p.score,
-      evaluatedAt: new Date(p.evaluatedAt).toLocaleDateString('id-ID', {
+      evaluatedAt: formatJakartaDate(p.evaluatedAt, {
         day: 'numeric',
         month: 'short',
         year: 'numeric',
@@ -1055,17 +887,21 @@ export async function getChildDevelopmentReport(
     }));
 
   // 4C. Rekapitulasi Materi Belum Tuntas (Hutang Materi / Backlog Lintas Bulan)
-  // Menghimpun seluruh poin checklist dari target materi bulanan yang belum diselesaikan
+  // Item yang sudah dituntaskan (isCompleted: true kumulatif) tidak lagi dihitung sebagai hutang
   const monthNames = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
   ];
 
   const unfinishedMonthlyBacklogs: UnfinishedMonthlyBacklogItem[] = [];
+  const seenBacklogBaseKeys = new Set<string>();
 
   for (const mt of monthlyTargets) {
     const mat = mt.material;
     if (!mat) continue;
+    const baseKey = `${mt.year}-${mt.month}:${getMaterialBaseKey(mat.title)}`;
+    if (seenBacklogBaseKeys.has(baseKey)) continue;
+    seenBacklogBaseKeys.add(baseKey);
 
     const items = mat.checklistItems || [];
     const unfinishedList: UnfinishedChecklistItem[] = [];
@@ -1093,7 +929,7 @@ export async function getChildDevelopmentReport(
         monthName: `${monthNames[mt.month - 1]} ${mt.year}`,
         materialId: mat.id,
         materialTitle: mat.title,
-        category: categorizeMaterialTitle(mat.title),
+        category: categorizeMaterial(mat),
         totalItems: items.length,
         completedItems: completedInMaterial,
         unfinishedItems: unfinishedList,
@@ -1149,7 +985,7 @@ export async function getChildDevelopmentReport(
     totalAdab += ev.adabScore;
     totalKeaktifan += ev.keaktifanScore;
 
-    const dateStr = new Date(ev.createdAt).toLocaleDateString('id-ID', {
+    const dateStr = formatJakartaDate(ev.createdAt, {
       day: 'numeric',
       month: 'short',
     });
@@ -1179,7 +1015,7 @@ export async function getChildDevelopmentReport(
 
       teacherNotesFeed.push({
         id: ev.id,
-        date: new Date(ev.createdAt).toLocaleDateString('id-ID', {
+        date: formatJakartaDate(ev.createdAt, {
           day: 'numeric',
           month: 'short',
           year: 'numeric',
@@ -1194,31 +1030,15 @@ export async function getChildDevelopmentReport(
   }
 
   const evaluatedSessionsCount = evaluations.length;
-  let averageAdab = 0;
-  let averageKeaktifan = 0;
-
-  // Penalti Alfa: 10 poin per sesi alpa untuk merefleksikan pelanggaran adab/ketidakhadiran
-  const alpaPenalty = Math.min(100, absent * 10);
-
-  if (evaluatedSessionsCount > 0) {
-    const rawAvgAdab = Math.round(totalAdab / evaluatedSessionsCount);
-    const rawAvgKeaktifan = Math.round(totalKeaktifan / evaluatedSessionsCount);
-
-    averageAdab = Math.max(0, rawAvgAdab - alpaPenalty);
-    averageKeaktifan = Math.max(0, rawAvgKeaktifan - alpaPenalty);
-  } else {
-    // Jika tidak ada data evaluasi sesi langsung:
-    // 1. Jika santri aktif hadir (attended > 0), gunakan nilai kedisiplinan kehadiran riil
-    // 2. Jika santri selalu ALPA atau belum ada sesi (attended === 0), skor = 0
-    if (totalSessions > 0 && attended > 0) {
-      const attendanceDisciplineBase = Math.round((onTime / totalSessions) * 100);
-      averageAdab = Math.max(0, attendanceDisciplineBase - alpaPenalty);
-      averageKeaktifan = Math.max(0, Math.round((attended / totalSessions) * 100) - alpaPenalty);
-    } else {
-      averageAdab = 0;
-      averageKeaktifan = 0;
-    }
-  }
+  const charScores = calculateCharacterScoresWithPenalty({
+    totalAdab,
+    totalKeaktifan,
+    evaluatedCount: evaluatedSessionsCount,
+    totalSessions,
+    onTimeCount: onTime,
+    attendedCount: attended,
+    absentCount: absent,
+  });
 
   const feedbackTags: FeedbackTagCount[] = Object.entries(tagCounts)
     .map(([tag, count]) => ({ tag, count }))
@@ -1226,22 +1046,20 @@ export async function getChildDevelopmentReport(
     .slice(0, 8);
 
   const characterAnalytics: CharacterAnalytics = {
-    averageAdab,
-    averageKeaktifan,
+    averageAdab: charScores.averageAdab,
+    averageKeaktifan: charScores.averageKeaktifan,
     evaluatedSessionsCount,
     trendHistory,
     feedbackTags,
     teacherNotesFeed: teacherNotesFeed.reverse(),
   };
 
-  // 6. Portofolio Tugas Mandiri & Paraf Orang Tua
-  const studentOrgIds = [
-    student.organizationId,
-    student.organization?.parentId,
-  ].filter(Boolean) as string[];
-
+  // 6. Portofolio Tugas Mandiri & Paraf Orang Tua (Terfilter per target santri & jenjang via SSOT)
   const assignmentsWhere: any = {
-    organizationId: { in: studentOrgIds },
+    OR: [
+      ...(orgAncestors.length > 0 ? [{ organizationId: { in: orgAncestors } }] : []),
+      { submissions: { some: { studentId } } },
+    ],
   };
   if (startDate || endDate) {
     assignmentsWhere.createdAt = {};
@@ -1251,24 +1069,42 @@ export async function getChildDevelopmentReport(
 
   const rawAssignments = await prisma.assignment.findMany({
     where: assignmentsWhere,
-    include: {
+    select: {
+      id: true,
+      organizationId: true,
+      classId: true,
+      materialId: true,
+      attachmentUrl: true,
+      class: { select: { id: true, generationId: true } },
+      material: { select: { id: true, targetGenerationId: true } },
       submissions: {
         where: { studentId },
-        include: {
-          parentVerification: true,
+        select: {
+          studentId: true,
+          status: true,
+          parentVerification: { select: { isVerifiedByParent: true } },
         },
         take: 1,
       },
     },
   });
 
-  const totalAssignments = rawAssignments.length;
+  const targetedAssignments = rawAssignments.filter((a) =>
+    isAssignmentForStudent(a, {
+      id: student.id,
+      organizationId: student.organizationId,
+      generationId: student.generationId,
+      orgAncestors,
+    })
+  );
+
+  const totalAssignments = targetedAssignments.length;
   let completedAssignments = 0;
   let verifiedByParentCount = 0;
 
-  for (const a of rawAssignments) {
+  for (const a of targetedAssignments) {
     const sub = a.submissions[0];
-    if (sub && (sub.status === 'GRADED' || sub.status === 'SUBMITTED')) {
+    if (sub && (sub.status === 'GRADED' || sub.status === 'SUBMITTED' || sub.status === 'VERIFIED_BY_PARENT')) {
       completedAssignments++;
     }
     if (sub?.parentVerification?.isVerifiedByParent) {
@@ -1283,7 +1119,7 @@ export async function getChildDevelopmentReport(
     percentage:
       totalAssignments > 0
         ? Math.round((completedAssignments / totalAssignments) * 100)
-        : 100,
+        : 0,
   };
 
   // 7. Gamifikasi & Lencana Prestasi
@@ -1295,7 +1131,7 @@ export async function getChildDevelopmentReport(
       name: b.badge.name,
       description: b.badge.criteriaDescription,
       iconName: b.badge.iconName,
-      earnedAt: new Date(b.unlockedAt).toLocaleDateString('id-ID', {
+      earnedAt: formatJakartaDate(b.unlockedAt, {
         day: 'numeric',
         month: 'short',
         year: 'numeric',

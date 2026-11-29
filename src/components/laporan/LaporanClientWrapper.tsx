@@ -29,17 +29,14 @@ import CharacterEvaluationCard from './CharacterEvaluationCard';
 import GamificationShowcaseCard from './GamificationShowcaseCard';
 import ExportPdfModal from './ExportPdfModal';
 import ShareWhatsAppButton from './ShareWhatsAppButton';
-
-import { type RoleTabId, type RoleTabItem } from '@/components/navigation/RoleNavTabs';
 import PageContainer from '@/components/ui/PageContainer';
+import { useToast } from '@/components/ui/Toast';
 
 interface LaporanClientWrapperProps {
   initialReport: ChildDevelopmentReport;
   availableStudents: ChildSelectorItem[];
   preloadedReportsMap: Record<string, ChildDevelopmentReport>;
   userRoleCategory: 'ORANG_TUA' | 'PENGAJAR' | 'SANTRI' | 'ADMIN';
-  availableRoles?: RoleTabItem[];
-  activeRoleTabId?: RoleTabId;
 }
 
 const PERIOD_OPTIONS = [
@@ -55,9 +52,8 @@ export default function LaporanClientWrapper({
   availableStudents,
   preloadedReportsMap,
   userRoleCategory,
-  availableRoles: _availableRoles,
-  activeRoleTabId: _activeRoleTabId,
 }: LaporanClientWrapperProps) {
+  const toast = useToast();
   const [currentStudentId, setCurrentStudentId] = useState<string>(
     initialReport.student.id
   );
@@ -97,8 +93,9 @@ export default function LaporanClientWrapper({
             ...prev,
             [key]: freshReport,
           }));
-        } catch (err) {
+        } catch (err: any) {
           console.error('Error fetching report for student', err);
+          toast.error(err?.message || 'Gagal memuat rapor santri terpilih.');
         }
       });
     }
@@ -127,8 +124,9 @@ export default function LaporanClientWrapper({
             ...prev,
             [key]: freshReport,
           }));
-        } catch (err) {
+        } catch (err: any) {
           console.error('Error fetching report for period', err);
+          toast.error(err?.message || 'Gagal memuat data rapor untuk periode tersebut.');
         }
       });
     }
@@ -218,9 +216,12 @@ export default function LaporanClientWrapper({
             <button
               type="button"
               onClick={() => setIsPdfModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold border border-slate-200 shadow-2xs transition-all active:scale-95 cursor-pointer"
+              aria-label="Cetak atau Simpan Rapor PDF"
+              title="Cetak / Simpan Rapor PDF"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold border border-slate-200 shadow-2xs transition-all active:scale-95 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5 text-slate-500" />
+              <span className="sm:hidden">Cetak</span>
               <span className="hidden sm:inline">Cetak Rapor (PDF)</span>
             </button>
 
@@ -239,7 +240,7 @@ export default function LaporanClientWrapper({
         </div>
       </div>
 
-      <div className='bg-white rounded-3xl border border-slate-200 /80 shadow-xs p-4 sm:p-6 space-y-4'>
+      <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs p-4 sm:p-6 space-y-4">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 sm:pb-0">
           <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mr-1 hidden sm:inline">
             Periode:

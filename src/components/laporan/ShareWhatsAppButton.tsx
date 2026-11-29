@@ -1,9 +1,12 @@
 'use client';
 
-import React, { useState } from 'react';
-import { MessageCircle, Copy, Check, ExternalLink, Phone } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { MessageCircle, Copy, Check, ExternalLink, Phone, X } from 'lucide-react';
 import { ChildDevelopmentReport } from '@/app/(protected)/laporan/types';
 import { formatWhatsAppUrl } from '@/lib/whatsapp';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface ShareWhatsAppButtonProps {
   report: ChildDevelopmentReport;
@@ -13,6 +16,15 @@ interface ShareWhatsAppButtonProps {
 export default function ShareWhatsAppButton({ report, userRoleCategory }: ShareWhatsAppButtonProps) {
   const [isCopied, setIsCopied] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useBodyModalLock(isModalOpen);
+  useFocusTrap(isModalOpen, modalRef, () => setIsModalOpen(false));
 
   const { student, attendance, curriculum, character } = report;
   const isSantri = userRoleCategory === 'SANTRI';
@@ -115,10 +127,13 @@ _Sistem Pengajian Terpadu_`;
         <button
           type="button"
           onClick={() => setIsModalOpen(true)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold shadow-2xs transition-all cursor-pointer"
+          aria-label="Bagikan Ringkasan Rapor ke WhatsApp"
+          title="Bagikan Ringkasan ke WhatsApp"
+          className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold shadow-2xs transition-all cursor-pointer"
         >
           <MessageCircle className="w-4 h-4" />
-          <span className='hidden sm:inline'>Bagikan ke WhatsApp</span>
+          <span className="sm:hidden">WhatsApp</span>
+          <span className="hidden sm:inline">Bagikan ke WhatsApp</span>
         </button>
 
         {/* Tombol Konsultasi dengan Wali Kelas (Jika ada nomor telp) */}
@@ -136,80 +151,90 @@ _Sistem Pengajian Terpadu_`;
       </div>
 
       {/* Modal Dialog Ringkasan WhatsApp */}
-      {isModalOpen && (
-        <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsModalOpen(false);
-          }}
-        >
-          <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 flex flex-col max-h-[85vh] animate-in zoom-in-95">
-            {/* Header Modal */}
-            <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-xs border border-emerald-200/60">
-                  <MessageCircle className="w-4 h-4" />
+      {isModalOpen &&
+        mounted &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setIsModalOpen(false);
+            }}
+          >
+            <div
+              ref={modalRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="share-wa-modal-title"
+              className="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 flex flex-col max-h-[85vh] animate-in zoom-in-95"
+            >
+              {/* Header Modal */}
+              <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-xs border border-emerald-200/60">
+                    <MessageCircle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 id="share-wa-modal-title" className="text-sm sm:text-base font-bold text-slate-900">
+                      Bagikan Ringkasan Perkembangan
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Format pesan siap kirim untuk WhatsApp keluarga
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                    Bagikan Ringkasan Perkembangan
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Format pesan siap kirim untuk WhatsApp keluarga
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-base cursor-pointer transition-colors"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Preview Teks Pesan */}
-            <div className="p-4 sm:p-5 overflow-y-auto flex-1">
-              <div className="p-3.5 rounded-2xl bg-emerald-50/50 border border-emerald-200/70 font-mono text-xs text-slate-800 whitespace-pre-wrap leading-relaxed select-all">
-                {messageText}
-              </div>
-            </div>
-
-            {/* Footer Modal Actions */}
-            <div className="p-4 border-t border-slate-100 bg-slate-50/80 flex flex-col sm:flex-row items-center justify-between gap-2.5 rounded-b-3xl">
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold border border-slate-200 shadow-2xs transition-all cursor-pointer"
-              >
-                {isCopied ? (
-                  <>
-                    <Check className="w-4 h-4 text-emerald-600" />
-                    <span className="text-emerald-700">Tersalin ke Clipboard!</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4 text-slate-500" />
-                    <span>Salin Pesan</span>
-                  </>
-                )}
-              </button>
-
-              <div className="w-full sm:w-auto flex items-center gap-2">
-                <a
-                  href={directWaUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all active:scale-95 cursor-pointer"
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  aria-label="Tutup modal bagikan WhatsApp"
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-base cursor-pointer transition-colors"
                 >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>Buka WhatsApp Sekarang</span>
-                </a>
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Preview Teks Pesan */}
+              <div className="p-4 sm:p-5 overflow-y-auto flex-1">
+                <div className="p-3.5 rounded-2xl bg-emerald-50/50 border border-emerald-200/70 font-mono text-xs text-slate-800 whitespace-pre-wrap leading-relaxed select-all">
+                  {messageText}
+                </div>
+              </div>
+
+              {/* Footer Modal Actions */}
+              <div className="p-4 border-t border-slate-100 bg-slate-50/80 flex flex-col sm:flex-row items-center justify-between gap-2.5 rounded-b-3xl">
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold border border-slate-200 shadow-2xs transition-all cursor-pointer"
+                >
+                  {isCopied ? (
+                    <>
+                      <Check className="w-4 h-4 text-emerald-600" />
+                      <span className="text-emerald-700">Tersalin ke Clipboard!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4 text-slate-500" />
+                      <span>Salin Pesan</span>
+                    </>
+                  )}
+                </button>
+
+                <div className="w-full sm:w-auto flex items-center gap-2">
+                  <a
+                    href={directWaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all active:scale-95 cursor-pointer"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>Buka WhatsApp Sekarang</span>
+                  </a>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </>
   );
 }

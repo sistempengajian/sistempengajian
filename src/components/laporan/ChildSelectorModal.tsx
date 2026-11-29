@@ -1,9 +1,11 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Search, Check, Users, UserX } from 'lucide-react';
 import { ChildSelectorItem } from '@/app/(protected)/laporan/types';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 
 interface ChildSelectorModalProps {
   isOpen: boolean;
@@ -26,27 +28,14 @@ export default function ChildSelectorModal({
 }: ChildSelectorModalProps) {
   const [search, setSearch] = useState('');
   const [mounted, setMounted] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  // Lock body scroll when modal is open
-  useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
-      };
-      window.addEventListener('keydown', handleKeyDown);
-      return () => {
-        document.body.style.overflow = '';
-        window.removeEventListener('keydown', handleKeyDown);
-      };
-    } else {
-      document.body.style.overflow = '';
-    }
-  }, [isOpen, onClose]);
+  useBodyModalLock(isOpen);
+  useFocusTrap(isOpen, modalRef, onClose);
 
   if (!isOpen || !mounted) return null;
 
@@ -64,7 +53,13 @@ export default function ChildSelectorModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 flex flex-col max-h-[85vh] sm:max-h-[80vh] animate-in slide-in-from-bottom-4 sm:zoom-in-95">
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="child-selector-modal-title"
+        className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 flex flex-col max-h-[85vh] sm:max-h-[80vh] animate-in slide-in-from-bottom-4 sm:zoom-in-95"
+      >
         {/* Drag handle (Mobile) */}
         <div className="flex-shrink-0 pt-3 pb-1 flex justify-center sm:hidden">
           <div className="w-10 h-1 bg-slate-300 rounded-full" />
@@ -77,7 +72,7 @@ export default function ChildSelectorModal({
               <div className="w-7 h-7 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center font-bold text-xs border border-teal-200/60">
                 <Users className="w-3.5 h-3.5" />
               </div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+              <h3 id="child-selector-modal-title" className="text-sm sm:text-base font-bold text-slate-900 truncate">
                 {title}
               </h3>
             </div>
@@ -86,6 +81,7 @@ export default function ChildSelectorModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Tutup modal pemilih santri"
             className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-base leading-none cursor-pointer transition-colors shrink-0"
           >
             <X className="w-4 h-4" />

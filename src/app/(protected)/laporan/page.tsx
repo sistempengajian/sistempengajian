@@ -8,7 +8,7 @@ import { ChildDevelopmentReport } from './types';
 import { UserX, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 
-import { RoleTabId, RoleTabItem } from '@/components/navigation/RoleNavTabs';
+import { type RoleTabId } from '@/components/navigation/RoleNavTabs';
 import { requireProtectedAuth } from '@/lib/auth';
 import { normalizeRoleTabParam } from '@/lib/role-context';
 import { resolveGlobalActiveRole } from '@/lib/role-context-server';
@@ -49,7 +49,7 @@ export default async function LaporanPage({
   const { effectiveUserId } = await requireProtectedAuth('lean');
 
   // 1. Ambil daftar santri yang diizinkan untuk diakses user ini menggunakan ID Prisma yang valid
-  const { students, defaultStudentId, userRoleCategory, availableRoles } =
+  const { students, defaultStudentId, userRoleCategory } =
     await getAccessibleStudents(effectiveUserId, preferredRole);
 
   if (students.length === 0 || !defaultStudentId) {
@@ -104,56 +104,6 @@ export default async function LaporanPage({
     preloadedReportsMap[`${activeStudentId}_${targetPeriod}`] ||
     (await getChildDevelopmentReport(activeStudentId, targetPeriod));
 
-  // Siapkan item navigasi role kanonik (?role=student|parent|teacher|manage)
-  const roleNavItems: RoleTabItem[] = availableRoles.map((r) => {
-    if (r.id === 'SANTRI') {
-      return {
-        id: 'student',
-        label: 'Santri',
-        roleTitle: 'Santri (Rapor Saya)',
-        badge: 'Santri',
-        subtitle: 'Lihat capaian & perkembangan belajar pribadi',
-        iconName: 'GraduationCap',
-        colorTheme: 'emerald',
-        href: '/laporan?role=student',
-      };
-    }
-    if (r.id === 'ORANG_TUA') {
-      return {
-        id: 'parent',
-        label: 'Orang Tua',
-        roleTitle: 'Orang Tua (Rapor Anak)',
-        badge: 'Wali',
-        subtitle: 'Pantau perkembangan dan rapor ananda',
-        iconName: 'Heart',
-        colorTheme: 'indigo',
-        href: '/laporan?role=parent',
-      };
-    }
-    if (r.id === 'PENGAJAR') {
-      return {
-        id: 'teacher',
-        label: 'Pengajar',
-        roleTitle: 'Wali Kelas / Pengajar',
-        badge: 'Guru',
-        subtitle: 'Kelola & evaluasi rapor santri binaan',
-        iconName: 'School',
-        colorTheme: 'teal',
-        href: '/laporan?role=teacher',
-      };
-    }
-    return {
-      id: 'manage',
-      label: 'Admin',
-      roleTitle: 'Pengurus / Admin',
-      badge: 'Admin',
-      subtitle: 'Tinjau rekap rapor santri kelompok binaan',
-      iconName: 'ShieldCheck',
-      colorTheme: 'amber',
-      href: '/laporan?role=manage',
-    };
-  });
-
   const activeRoleTabId: RoleTabId =
     userRoleCategory === 'SANTRI'
       ? 'student'
@@ -171,8 +121,6 @@ export default async function LaporanPage({
         availableStudents={students}
         preloadedReportsMap={preloadedReportsMap}
         userRoleCategory={userRoleCategory}
-        availableRoles={roleNavItems}
-        activeRoleTabId={activeRoleTabId}
       />
     </ErrorBoundary>
   );

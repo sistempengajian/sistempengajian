@@ -62,7 +62,7 @@ export default function GamificationShowcaseCard({
             </div>
           </div>
           <span className="text-sm font-black text-teal-800 bg-teal-50 px-2 py-0.5 rounded-lg border border-teal-200/60">
-            {assignments.percentage}%
+            {assignments.totalAssignments > 0 ? `${assignments.percentage}%` : 'Belum Ada'}
           </span>
         </div>
 
