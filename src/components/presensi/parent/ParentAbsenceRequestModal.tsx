@@ -432,7 +432,7 @@ export default function ParentAbsenceRequestModal({
                     <span className="block text-xs font-bold text-slate-700 uppercase tracking-wide">
                       Santri Terkait
                     </span>
-                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600 shrink-0">
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600 shrink-0">
                       Sesuai Surat
                     </span>
                   </div>
@@ -530,7 +530,7 @@ export default function ParentAbsenceRequestModal({
                     <span className="block text-xs font-bold text-slate-700 uppercase tracking-wide">
                       Sesi Jadwal Terkait
                     </span>
-                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600 shrink-0">
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600 shrink-0">
                       Sesuai Surat
                     </span>
                   </div>
@@ -542,7 +542,7 @@ export default function ParentAbsenceRequestModal({
                           'Sesi Pengajian'}
                       </span>
                       {selectedSchedule?.className && (
-                        <span className="text-[11px] px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded-md font-semibold">
+                        <span className="text-xs px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded-md font-semibold">
                           {selectedSchedule.className}
                         </span>
                       )}
@@ -626,7 +626,7 @@ export default function ParentAbsenceRequestModal({
                             {selectedSchedule.title}
                           </span>
                           {selectedSchedule.className && (
-                            <span className="text-[11px] px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded-md font-semibold">
+                            <span className="text-xs px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded-md font-semibold">
                               {selectedSchedule.className}
                             </span>
                           )}
@@ -996,7 +996,7 @@ export default function ParentAbsenceRequestModal({
                           {showDateHeader && (
                             <div className="flex items-center gap-2 pt-2 pb-0.5">
                               <span
-                                className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                                className={`text-xs font-bold px-2 py-0.5 rounded-full ${
                                   isToday
                                     ? 'bg-indigo-100 text-indigo-700'
                                     : isPast
@@ -1029,7 +1029,7 @@ export default function ParentAbsenceRequestModal({
                                   {sch.title}
                                 </span>
                                 {sch.className && (
-                                  <span className="text-[11px] px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded-md font-semibold">
+                                  <span className="text-xs px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded-md font-semibold">
                                     {sch.className}
                                   </span>
                                 )}

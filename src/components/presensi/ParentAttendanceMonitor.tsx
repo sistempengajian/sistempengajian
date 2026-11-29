@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useTransition } from 'react';
+import React, { useState, useEffect, useTransition, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import dynamic from 'next/dynamic';
 import {
@@ -28,6 +28,8 @@ import {
 import { cancelParentAbsenceRequest } from '@/app/(protected)/presensi/actions';
 import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import type { AbsenceSubmitSuccessPayload } from './parent/ParentAbsenceRequestModal';
 import type { ParentQrScanSuccessPayload } from './parent/ParentQrScannerModal';
 
@@ -54,6 +56,20 @@ export interface ChildScheduleInfo {
   isSubstitute?: boolean;
   status: 'ACTIVE' | 'SCHEDULED' | 'COMPLETED';
   materialTitles: string[];
+  cutoffMinutes?: number;
+}
+
+export interface ChildDailySessionItem {
+  schedule: ChildScheduleInfo;
+  attendanceStatus:
+    | 'HADIR'
+    | 'TERLAMBAT'
+    | 'IZIN'
+    | 'SAKIT'
+    | 'ALPA'
+    | 'NOT_STARTED';
+  checkInTime?: string | null;
+  notes?: string | null;
 }
 
 export interface ChildAttendanceSummary {
@@ -72,6 +88,7 @@ export interface ChildAttendanceSummary {
     | 'NOT_STARTED';
   todayCheckInTime?: string | null;
   todayNotes?: string | null;
+  todaySchedules?: ChildDailySessionItem[];
   monthlyStats: {
     totalSessions: number;
     hadirCount: number;
@@ -152,8 +169,10 @@ export default function ParentAttendanceMonitor({
   const [editingHistoryItem, setEditingHistoryItem] =
     useState<AbsenceHistoryItem | null>(null);
 
-  const [scanningChild, setScanningChild] =
-    useState<ChildAttendanceSummary | null>(null);
+  const [scanTarget, setScanTarget] = useState<{
+    child: ChildAttendanceSummary;
+    schedule: ChildScheduleInfo;
+  } | null>(null);
   const [selectedChildForCard, setSelectedChildForCard] =
     useState<ChildAttendanceSummary | null>(null);
   const [viewingAttachmentUrl, setViewingAttachmentUrl] = useState<string | null>(
@@ -162,11 +181,15 @@ export default function ParentAttendanceMonitor({
   const [scanSuccessData, setScanSuccessData] = useState<{
     studentName: string;
     scheduleTitle: string;
+    status: 'HADIR' | 'TERLAMBAT';
     points: number;
     time: string;
   } | null>(null);
   const [mounted, setMounted] = useState(false);
   const [isPending, startTransition] = useTransition();
+
+  const attachmentModalRef = useRef<HTMLDivElement>(null);
+  const successModalRef = useRef<HTMLDivElement>(null);
 
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
@@ -174,6 +197,14 @@ export default function ParentAttendanceMonitor({
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  useBodyModalLock(mounted && Boolean(viewingAttachmentUrl || scanSuccessData));
+  useFocusTrap(mounted && Boolean(viewingAttachmentUrl), attachmentModalRef, () => {
+    setViewingAttachmentUrl(null);
+  });
+  useFocusTrap(mounted && Boolean(scanSuccessData), successModalRef, () => {
+    setScanSuccessData(null);
+  });
 
   const handleOpenAbsenceModal = (
     child?: ChildAttendanceSummary,
@@ -212,22 +243,36 @@ export default function ParentAttendanceMonitor({
 
   const handleAbsenceSubmitSuccess = (payload: AbsenceSubmitSuccessPayload) => {
     const selectedChild = childrenList.find((c) => c.id === payload.studentId);
+    const noteText = payload.absenceNotes
+      ? `[Izin Orang Tua] ${payload.absenceNotes}`
+      : '[Izin Orang Tua] Diajukan oleh wali';
 
-    if (selectedChild?.todaySchedule?.scheduleId === payload.scheduleId) {
-      setChildrenList((prev) =>
-        prev.map((c) =>
-          c.id === payload.studentId
+    setChildrenList((prev) =>
+      prev.map((c) => {
+        if (c.id !== payload.studentId) return c;
+        const updatedPrimary =
+          c.todaySchedule?.scheduleId === payload.scheduleId
             ? {
-                ...c,
                 todayAttendanceStatus: payload.absenceStatus,
-                todayNotes: payload.absenceNotes
-                  ? `[Izin Orang Tua] ${payload.absenceNotes}`
-                  : '[Izin Orang Tua] Diajukan oleh wali',
+                todayNotes: noteText,
               }
-            : c
-        )
-      );
-    }
+            : {};
+        const updatedDaily = c.todaySchedules?.map((sess) =>
+          sess.schedule.scheduleId === payload.scheduleId
+            ? {
+                ...sess,
+                attendanceStatus: payload.absenceStatus,
+                notes: noteText,
+              }
+            : sess
+        );
+        return {
+          ...c,
+          ...updatedPrimary,
+          todaySchedules: updatedDaily,
+        };
+      })
+    );
 
     setAbsenceHistory((prev) => {
       const existingIdx = prev.findIndex(
@@ -291,17 +336,28 @@ export default function ParentAttendanceMonitor({
               if (targetScheduleId && targetStudentId) {
                 setChildrenList((prev) =>
                   prev.map((c) => {
-                    if (
-                      c.id === targetStudentId &&
+                    if (c.id !== targetStudentId) return c;
+                    const updatedPrimary =
                       c.todaySchedule?.scheduleId === targetScheduleId
-                    ) {
-                      return {
-                        ...c,
-                        todayAttendanceStatus: 'NOT_STARTED',
-                        todayNotes: null,
-                      };
-                    }
-                    return c;
+                        ? {
+                            todayAttendanceStatus: 'NOT_STARTED' as const,
+                            todayNotes: null,
+                          }
+                        : {};
+                    const updatedDaily = c.todaySchedules?.map((sess) =>
+                      sess.schedule.scheduleId === targetScheduleId
+                        ? {
+                            ...sess,
+                            attendanceStatus: 'NOT_STARTED' as const,
+                            notes: null,
+                          }
+                        : sess
+                    );
+                    return {
+                      ...c,
+                      ...updatedPrimary,
+                      todaySchedules: updatedDaily,
+                    };
                   })
                 );
               }
@@ -320,49 +376,76 @@ export default function ParentAttendanceMonitor({
     );
   };
 
-  const handleOpenParentScanModal = (child: ChildAttendanceSummary) => {
-    if (!child.todaySchedule) {
+  const handleOpenParentScanModal = (
+    child: ChildAttendanceSummary,
+    targetSchedule?: ChildScheduleInfo | null
+  ) => {
+    const chosenSchedule = targetSchedule || child.todaySchedule;
+    if (!chosenSchedule) {
       toast.info('Tidak ada jadwal pengajian aktif untuk ananda hari ini.');
       return;
     }
-    setScanningChild(child);
+    setScanTarget({ child, schedule: chosenSchedule });
   };
 
   const handleParentScanSuccess = (payload: ParentQrScanSuccessPayload) => {
     setChildrenList((prev) =>
       prev.map((c) => {
-        if (c.id === payload.studentId) {
-          const wasPresent =
-            c.todayAttendanceStatus === 'HADIR' ||
-            c.todayAttendanceStatus === 'TERLAMBAT';
-          const newTotal = wasPresent
-            ? c.monthlyStats.totalSessions
-            : c.monthlyStats.totalSessions + 1;
-          const newHadir = wasPresent
-            ? c.monthlyStats.hadirCount
-            : c.monthlyStats.hadirCount + 1;
-          const newRate =
-            newTotal > 0 ? Math.round((newHadir / newTotal) * 100) : 100;
-          return {
-            ...c,
-            todayAttendanceStatus: 'HADIR',
-            todayCheckInTime: payload.time,
-            todayNotes: 'Presensi dicatat via scan Dynamic QR oleh orang tua',
-            monthlyStats: {
-              ...c.monthlyStats,
-              hadirCount: newHadir,
-              totalSessions: newTotal,
-              attendanceRate: newRate,
-            },
-          };
-        }
-        return c;
+        if (c.id !== payload.studentId) return c;
+        const targetSess = c.todaySchedules?.find(
+          (s) => s.schedule.scheduleId === payload.scheduleId
+        );
+        const prevStatus = targetSess
+          ? targetSess.attendanceStatus
+          : c.todayAttendanceStatus;
+        const wasPresent = prevStatus === 'HADIR' || prevStatus === 'TERLAMBAT';
+        const newTotal = wasPresent
+          ? c.monthlyStats.totalSessions
+          : c.monthlyStats.totalSessions + 1;
+        const newHadir = wasPresent
+          ? c.monthlyStats.hadirCount
+          : c.monthlyStats.hadirCount + 1;
+        const newRate =
+          newTotal > 0 ? Math.round((newHadir / newTotal) * 100) : 100;
+
+        const updatedPrimary =
+          c.todaySchedule?.scheduleId === payload.scheduleId
+            ? {
+                todayAttendanceStatus: payload.status,
+                todayCheckInTime: payload.time,
+                todayNotes: 'Presensi dicatat via scan Dynamic QR oleh orang tua',
+              }
+            : {};
+
+        const updatedDaily = c.todaySchedules?.map((sess) =>
+          sess.schedule.scheduleId === payload.scheduleId
+            ? {
+                ...sess,
+                attendanceStatus: payload.status,
+                checkInTime: payload.time,
+                notes: 'Presensi dicatat via scan Dynamic QR oleh orang tua',
+              }
+            : sess
+        );
+
+        return {
+          ...c,
+          ...updatedPrimary,
+          todaySchedules: updatedDaily,
+          monthlyStats: {
+            ...c.monthlyStats,
+            hadirCount: newHadir,
+            totalSessions: newTotal,
+            attendanceRate: newRate,
+          },
+        };
       })
     );
-    setScanningChild(null);
+    setScanTarget(null);
     setScanSuccessData({
       studentName: payload.studentName,
       scheduleTitle: payload.scheduleTitle,
+      status: payload.status,
       points: payload.points,
       time: payload.time,
     });
@@ -551,123 +634,188 @@ export default function ParentAttendanceMonitor({
                 </div>
 
                 <div className="p-5 space-y-4">
-                  {child.todaySchedule ? (
-                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Calendar className="w-4 h-4 text-teal-600 shrink-0" />
-                          <span className="font-bold text-sm text-slate-900 truncate">
-                            {child.todaySchedule.scheduleTitle}
-                          </span>
-                          {child.todaySchedule.status === 'ACTIVE' && (
-                            <span className="px-2 py-0.5 text-[11px] font-bold bg-teal-100 text-teal-800 rounded-full animate-pulse">
-                              SEDANG BERLANGSUNG
-                            </span>
-                          )}
-                        </div>
+                  {(() => {
+                    const dailySessions: ChildDailySessionItem[] =
+                      child.todaySchedules && child.todaySchedules.length > 0
+                        ? child.todaySchedules
+                        : child.todaySchedule
+                        ? [
+                            {
+                              schedule: child.todaySchedule,
+                              attendanceStatus:
+                                child.todayAttendanceStatus || 'NOT_STARTED',
+                              checkInTime: child.todayCheckInTime,
+                              notes: child.todayNotes,
+                            },
+                          ]
+                        : [];
 
-                        {canRequestAbsence && (
-                          <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+                    if (dailySessions.length === 0) {
+                      return (
+                        <div className="flex flex-col items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200/60 text-xs text-slate-600">
+                          <div className="flex flex-col items-center gap-2">
+                            <Calendar className="w-8 h-8 text-slate-400 shrink-0" />
+                            <span className="text-center">
+                              Tidak ada jadwal pengajian aktif untuk ananda hari ini.
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center">
                             <button
                               type="button"
-                              onClick={() => handleOpenParentScanModal(child)}
-                              className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-all shadow-xs shrink-0 cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
-                              title="Pindai QR code ustadz untuk presensi anak"
+                              onClick={() => handleOpenAbsenceModal(child)}
+                              className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs transition-colors cursor-pointer"
                             >
-                              <Camera className="w-4 h-4 shrink-0" />
-                              <span>Scan QR Kehadiran</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenAbsenceModal(
-                                  child,
-                                  child.todaySchedule?.scheduleId
-                                )
-                              }
-                              className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition-all shadow-xs shrink-0 cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
-                            >
-                              <FileText className="w-4 h-4 shrink-0" />
-                              <span>Ajukan Surat Izin Sesi Ini</span>
+                              Izin Sesi Mendatang
                             </button>
                           </div>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-600">
-                        <div className="flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>
-                            {child.todaySchedule.startTime} -{' '}
-                            {child.todaySchedule.endTime} WIB
-                          </span>
                         </div>
-                        {child.todaySchedule.venueName && (
-                          <div className="flex items-center gap-1.5">
-                            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span className="truncate">
-                              {child.todaySchedule.venueName}
-                            </span>
+                      );
+                    }
+
+                    return (
+                      <div className="space-y-3">
+                        {dailySessions.length > 1 && (
+                          <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+                            <span>Jadwal Ananda Hari Ini ({dailySessions.length} Sesi)</span>
                           </div>
                         )}
-                        {child.todaySchedule.teacherName && (
-                          <div className="flex items-center gap-1.5">
-                            <UserCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span>
-                              Ustadz: {child.todaySchedule.teacherName}
-                              {child.todaySchedule.isSubstitute ? ' (Badal)' : ''}
-                            </span>
-                          </div>
-                        )}
-                      </div>
 
-                      {child.todaySchedule.materialTitles.length > 0 && (
-                        <div className="pt-2 border-t border-slate-200/60">
-                          <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
-                            <BookOpen className="w-3.5 h-3.5 text-teal-600" />
-                            <span>Materi Kajian Hari Ini:</span>
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {child.todaySchedule.materialTitles.map(
-                              (title, idx) => (
-                                <span
-                                  key={idx}
-                                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-2xs"
-                                >
-                                  {title}
-                                </span>
-                              )
-                            )}
-                          </div>
-                        </div>
-                      )}
+                        {dailySessions.map((sessItem) => {
+                          const sess = sessItem.schedule;
+                          const st = sessItem.attendanceStatus;
+                          const canSessionAct =
+                            st !== 'HADIR' &&
+                            st !== 'TERLAMBAT' &&
+                            st !== 'IZIN' &&
+                            st !== 'SAKIT';
 
-                      {child.todayNotes && (
-                        <div className="text-xs text-slate-600 italic bg-amber-50/70 p-2.5 rounded-xl border border-amber-200/60">
-                          Catatan: {child.todayNotes}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="flex flex-col items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200/60 text-xs text-slate-600">
-                      <div className="flex flex-col items-center gap-2">
-                        <Calendar className="w-8 h-8 text-slate-400 shrink-0" />
-                        <span className="text-center">
-                          Tidak ada jadwal pengajian aktif untuk ananda hari ini.
-                        </span>
-                      </div>
+                          return (
+                            <div
+                              key={sess.scheduleId}
+                              className={`p-4 rounded-2xl border space-y-3 ${
+                                sess.status === 'ACTIVE'
+                                  ? 'bg-indigo-50/30 border-indigo-200/80'
+                                  : 'bg-slate-50 border-slate-200/70'
+                              }`}
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                  <Calendar className="w-4 h-4 text-teal-600 shrink-0" />
+                                  <span className="font-bold text-sm text-slate-900 truncate">
+                                    {sess.scheduleTitle}
+                                  </span>
+                                  {sess.status === 'ACTIVE' && (
+                                    <span className="px-2.5 py-0.5 text-xs font-bold bg-teal-100 text-teal-800 rounded-full animate-pulse">
+                                      BERLANGSUNG
+                                    </span>
+                                  )}
+                                  {st === 'HADIR' && (
+                                    <span className="px-2.5 py-0.5 text-xs font-bold bg-emerald-100 text-emerald-800 rounded-full">
+                                      Hadir {sessItem.checkInTime ? `(${sessItem.checkInTime})` : '✓'}
+                                    </span>
+                                  )}
+                                  {st === 'TERLAMBAT' && (
+                                    <span className="px-2.5 py-0.5 text-xs font-bold bg-amber-100 text-amber-800 rounded-full">
+                                      Terlambat {sessItem.checkInTime ? `(${sessItem.checkInTime})` : ''}
+                                    </span>
+                                  )}
+                                  {st === 'IZIN' && (
+                                    <span className="px-2.5 py-0.5 text-xs font-bold bg-blue-100 text-blue-800 rounded-full">
+                                      Izin
+                                    </span>
+                                  )}
+                                  {st === 'SAKIT' && (
+                                    <span className="px-2.5 py-0.5 text-xs font-bold bg-orange-100 text-orange-800 rounded-full">
+                                      Sakit
+                                    </span>
+                                  )}
+                                </div>
 
-                      <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenAbsenceModal(child)}
-                          className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs transition-colors cursor-pointer"
-                        >
-                          Izin Sesi Mendatang
-                        </button>
+                                {canSessionAct && (
+                                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+                                    {sess.status === 'ACTIVE' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenParentScanModal(child, sess)}
+                                        className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-all shadow-xs shrink-0 cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
+                                        title="Pindai QR code ustadz untuk presensi anak"
+                                      >
+                                        <Camera className="w-4 h-4 shrink-0" />
+                                        <span>Scan QR</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenAbsenceModal(child, sess.scheduleId)
+                                      }
+                                      className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition-all shadow-xs shrink-0 cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
+                                    >
+                                      <FileText className="w-4 h-4 shrink-0" />
+                                      <span>Ajukan Izin</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-600">
+                                <div className="flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  <span>
+                                    {sess.startTime} - {sess.endTime} WIB
+                                    {sess.cutoffMinutes !== undefined
+                                      ? ` (Toleransi ${sess.cutoffMinutes}m)`
+                                      : ''}
+                                  </span>
+                                </div>
+                                {sess.venueName && (
+                                  <div className="flex items-center gap-1.5">
+                                    <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                    <span className="truncate">{sess.venueName}</span>
+                                  </div>
+                                )}
+                                {sess.teacherName && (
+                                  <div className="flex items-center gap-1.5">
+                                    <UserCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                    <span>
+                                      Ustadz: {sess.teacherName}
+                                      {sess.isSubstitute ? ' (Badal)' : ''}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+
+                              {sess.materialTitles.length > 0 && (
+                                <div className="pt-2 border-t border-slate-200/60">
+                                  <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+                                    <BookOpen className="w-3.5 h-3.5 text-teal-600" />
+                                    <span>Materi Kajian:</span>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {sess.materialTitles.map((title, idx) => (
+                                      <span
+                                        key={idx}
+                                        className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-2xs"
+                                      >
+                                        {title}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {sessItem.notes && (
+                                <div className="text-xs text-slate-600 italic bg-amber-50/70 p-2.5 rounded-xl border border-amber-200/60">
+                                  Catatan: {sessItem.notes}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   <div className="pt-2">
                     <div className="flex items-center justify-between text-xs mb-1.5">
@@ -806,30 +954,30 @@ export default function ParentAttendanceMonitor({
                           {item.studentName}
                         </span>
                         {item.reasonType === 'SAKIT' ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
                             <HeartPulse className="w-3 h-3 text-blue-600" />
                             <span>Keterangan Sakit</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
                             <Info className="w-3 h-3 text-amber-700" />
                             <span>Permohonan Izin</span>
                           </span>
                         )}
 
                         {item.status === 'PENDING' && (
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 animate-pulse">
+                          <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 text-amber-900 border border-amber-300 animate-pulse">
                             MENUNGGU VERIFIKASI USTADZ
                           </span>
                         )}
                         {item.status === 'CONFIRMED' && (
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
+                          <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
                             <Check className="w-3 h-3" />
                             <span>DISETUJUI PENGAMPU</span>
                           </span>
                         )}
                         {item.status === 'REJECTED' && (
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-1">
+                          <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-1">
                             <X className="w-3 h-3" />
                             <span>DITOLAK (DITANDAI ALPA)</span>
                           </span>
@@ -920,10 +1068,11 @@ export default function ParentAttendanceMonitor({
         />
       )}
 
-      {scanningChild && (
+      {scanTarget && (
         <ParentQrScannerModal
-          scanningChild={scanningChild}
-          onClose={() => setScanningChild(null)}
+          scanningChild={scanTarget.child}
+          targetSchedule={scanTarget.schedule}
+          onClose={() => setScanTarget(null)}
           onScanSuccess={handleParentScanSuccess}
         />
       )}
@@ -948,7 +1097,10 @@ export default function ParentAttendanceMonitor({
               if (e.target === e.currentTarget) setViewingAttachmentUrl(null);
             }}
           >
-            <div className="bg-white max-w-xl w-full rounded-3xl overflow-hidden shadow-2xl border border-slate-200">
+            <div
+              ref={attachmentModalRef}
+              className="bg-white max-w-xl w-full rounded-3xl overflow-hidden shadow-2xl border border-slate-200"
+            >
               <div className="p-4 border-b border-slate-100 flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-800">
                   Lampiran Bukti Surat Izin
@@ -984,13 +1136,24 @@ export default function ParentAttendanceMonitor({
             aria-label="Presensi Berhasil"
             className="!mt-0 fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-fade-in"
           >
-            <div className="bg-white border border-slate-100 w-full max-w-sm rounded-3xl p-6 text-center shadow-2xl flex flex-col items-center animate-in zoom-in-95">
-              <div className="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center border border-emerald-200 shadow-xs mb-3">
-                <Sparkles className="w-7 h-7 text-emerald-600 animate-pulse" />
+            <div
+              ref={successModalRef}
+              className="bg-white border border-slate-100 w-full max-w-sm rounded-3xl p-6 text-center shadow-2xl flex flex-col items-center animate-in zoom-in-95"
+            >
+              <div
+                className={`w-14 h-14 rounded-2xl flex items-center justify-center border shadow-xs mb-3 ${
+                  scanSuccessData.status === 'TERLAMBAT'
+                    ? 'bg-amber-50 text-amber-600 border-amber-200'
+                    : 'bg-emerald-50 text-emerald-600 border-emerald-200'
+                }`}
+              >
+                <Sparkles className="w-7 h-7 animate-pulse" />
               </div>
 
               <h3 className="text-lg font-black text-slate-900 tracking-tight">
-                Alhamdulillah, Presensi Hadir!
+                {scanSuccessData.status === 'TERLAMBAT'
+                  ? 'Presensi Tercatat (Terlambat)'
+                  : 'Alhamdulillah, Presensi Hadir!'}
               </h3>
 
               <p className="text-xs text-slate-600 mt-2 leading-relaxed">

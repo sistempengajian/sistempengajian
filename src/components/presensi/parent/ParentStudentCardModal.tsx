@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom';
 import { QrCode, Info, Printer, Download, Loader2 } from 'lucide-react';
 import { useToast } from '@/components/ui/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { downloadStudentCardPng, escapeHtml } from '@/lib/student-card-canvas';
 import type { ChildAttendanceSummary } from '../ParentAttendanceMonitor';
 
 interface ParentStudentCardModalProps {
@@ -30,6 +32,7 @@ export default function ParentStudentCardModal({
     setMounted(true);
   }, []);
 
+  useBodyModalLock(mounted);
   useFocusTrap(mounted, modalPanelRef, () => {
     if (!isGeneratingCardImage) onClose();
   });
@@ -60,92 +63,15 @@ export default function ParentStudentCardModal({
   const handleDownloadCardPng = async () => {
     if (!childQrDataUrl) return;
     setIsGeneratingCardImage(true);
-
     try {
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      canvas.width = 600;
-      canvas.height = 850;
-
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.lineWidth = 12;
-      ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
-
-      ctx.fillStyle = '#059669';
-      ctx.fillRect(16, 16, canvas.width - 32, 100);
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('SISTEM PENGAJIAN', canvas.width / 2, 55);
-
-      ctx.fillStyle = '#d1fae5';
-      ctx.font = '600 14px system-ui, -apple-system, sans-serif';
-      ctx.fillText('GENERASI PENERUS', canvas.width / 2, 85);
-
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
-      ctx.fillText(student.fullName, canvas.width / 2, 165);
-
-      ctx.fillStyle = '#059669';
-      ctx.font = 'bold 16px system-ui, -apple-system, sans-serif';
-      ctx.fillText(`Generasi: ${student.generationName || 'Santri'}`, canvas.width / 2, 200);
-
-      ctx.fillStyle = '#64748b';
-      ctx.font = '500 14px system-ui, -apple-system, sans-serif';
-      const subInfo = `${student.className ? student.className + ' • ' : ''}${student.organizationName || 'Kelompok Binaan'}`;
-      ctx.fillText(subInfo, canvas.width / 2, 225);
-
-      ctx.strokeStyle = '#f1f5f9';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(60, 245);
-      ctx.lineTo(canvas.width - 60, 245);
-      ctx.stroke();
-
-      const qrImage = new Image();
-      qrImage.crossOrigin = 'anonymous';
-      qrImage.src = childQrDataUrl;
-
-      await new Promise<void>((resolve, reject) => {
-        qrImage.onload = () => resolve();
-        qrImage.onerror = (e) => reject(e);
+      await downloadStudentCardPng({
+        studentId: student.id,
+        studentName: student.fullName,
+        generationName: student.generationName,
+        className: student.className,
+        organizationName: student.organizationName,
+        qrDataUrl: childQrDataUrl,
       });
-
-      const qrSize = 340;
-      const qrX = (canvas.width - qrSize) / 2;
-      const qrY = 275;
-
-      ctx.fillStyle = '#f8fafc';
-      ctx.strokeStyle = '#cbd5e1';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(qrX - 15, qrY - 15, qrSize + 30, qrSize + 30);
-      ctx.fillRect(qrX - 15, qrY - 15, qrSize + 30, qrSize + 30);
-
-      ctx.drawImage(qrImage, qrX, qrY, qrSize, qrSize);
-
-      ctx.fillStyle = '#475569';
-      ctx.font = 'bold 12px monospace';
-      ctx.fillText(`ID: ${student.id.slice(0, 18)}...`, canvas.width / 2, 665);
-
-      ctx.fillStyle = '#64748b';
-      ctx.font = '500 13px system-ui, -apple-system, sans-serif';
-      ctx.fillText(
-        'Kartu Presensi Resmi Santri • Simpan & Tunjukkan ke Pengajar',
-        canvas.width / 2,
-        750
-      );
-
-      const dataUrl = canvas.toDataURL('image/png');
-      const link = document.createElement('a');
-      link.download = `kartu-santri-${student.fullName.toLowerCase().replace(/\s+/g, '-')}.png`;
-      link.href = dataUrl;
-      link.click();
     } catch (err) {
       console.error('Download card error:', err);
       toast.error('Gagal mengunduh kartu QR santri.');
@@ -164,12 +90,19 @@ export default function ParentStudentCardModal({
       return;
     }
 
+    const safeName = escapeHtml(student.fullName);
+    const safeGen = escapeHtml(student.generationName || 'Santri');
+    const safeSubMeta = escapeHtml(
+      `${student.className ? `${student.className} • ` : ''}${student.organizationName || 'Kelompok Binaan'}`
+    );
+    const safeIdShort = escapeHtml(student.id.slice(0, 18));
+
     const htmlContent = `
       <!DOCTYPE html>
       <html>
         <head>
           <meta charset="utf-8" />
-          <title>Cetak Kartu Santri - ${student.fullName}</title>
+          <title>Cetak Kartu Santri - ${safeName}</title>
           <style>
             @page { size: 85mm 125mm; margin: 0; }
             @media print {
@@ -220,15 +153,15 @@ export default function ParentStudentCardModal({
             </div>
             <div class="body">
               <div>
-                <div class="name">${student.fullName}</div>
-                <div class="meta">Generasi: ${student.generationName || 'Santri'}</div>
-                <div class="submeta">${student.className ? student.className + ' • ' : ''}${student.organizationName || 'Kelompok Binaan'}</div>
+                <div class="name">${safeName}</div>
+                <div class="meta">Generasi: ${safeGen}</div>
+                <div class="submeta">${safeSubMeta}</div>
               </div>
               <div>
                 <div class="qr-container">
                   <img class="qr-img" src="${childQrDataUrl}" alt="QR Santri" />
                 </div>
-                <div class="student-id">ID: ${student.id.slice(0, 18)}...</div>
+                <div class="student-id">ID: ${safeIdShort}...</div>
               </div>
               <div class="footer">
                 Kartu Presensi Resmi Santri • Tunjukkan ke Pengajar Sesi

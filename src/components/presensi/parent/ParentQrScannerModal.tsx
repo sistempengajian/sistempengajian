@@ -1,70 +1,148 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import type { Html5Qrcode as Html5QrcodeType } from 'html5-qrcode';
 import { Calendar, Camera, Clock, AlertCircle, Info, Loader2 } from 'lucide-react';
 import { submitParentQrScan } from '@/app/(protected)/presensi/actions';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useQrCameraScanner } from '@/hooks/useQrCameraScanner';
 import {
   trackQrScanClientOutcome,
   triggerMicroCsatPrompt,
 } from '@/lib/telemetry-client';
-import type { ChildAttendanceSummary } from '../ParentAttendanceMonitor';
+import type { ChildAttendanceSummary, ChildScheduleInfo } from '../ParentAttendanceMonitor';
 
 export interface ParentQrScanSuccessPayload {
   studentId: string;
   studentName: string;
+  scheduleId: string;
   scheduleTitle: string;
+  status: 'HADIR' | 'TERLAMBAT';
   points: number;
   time: string;
 }
 
 interface ParentQrScannerModalProps {
   scanningChild: ChildAttendanceSummary;
+  targetSchedule?: ChildScheduleInfo | null;
   onClose: () => void;
   onScanSuccess: (payload: ParentQrScanSuccessPayload) => void;
 }
 
 /**
- * Modal kamera pemindai QR presensi sesi untuk Orang Tua (di-lazy-load agar `html5-qrcode`
- * hanya diunduh saat orang tua benar-benar membuka kamera scanner).
+ * Modal kamera pemindai QR presensi sesi untuk Orang Tua.
  */
 export default function ParentQrScannerModal({
   scanningChild,
+  targetSchedule,
   onClose,
   onScanSuccess,
 }: ParentQrScannerModalProps) {
   const [mounted, setMounted] = useState(false);
-  const [isScanningCamera, setIsScanningCamera] = useState(false);
   const [isProcessingScan, setIsProcessingScan] = useState(false);
   const [scanErrorMessage, setScanErrorMessage] = useState<string | null>(null);
 
   const modalPanelRef = useRef<HTMLDivElement>(null);
-  const scannerRef = useRef<Html5QrcodeType | null>(null);
   const isScanCooldownRef = useRef(false);
-  const isScanStartingRef = useRef(false);
+  const activeSchedule = targetSchedule || scanningChild.todaySchedule || null;
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const stopScanner = async () => {
-    setIsScanningCamera(false);
-    const scanner = scannerRef.current;
-    if (scanner) {
+  useBodyModalLock(mounted);
+
+  const stopScannerRef = useRef<() => Promise<void>>(async () => {});
+
+  const handleParentScanSuccess = useCallback(
+    async (decodedText: string) => {
+      if (isScanCooldownRef.current || isProcessingScan || !activeSchedule) return;
+
+      isScanCooldownRef.current = true;
+      setIsProcessingScan(true);
+      setScanErrorMessage(null);
+
       try {
-        if (scanner.isScanning) {
-          await scanner.stop();
+        const res = await submitParentQrScan(
+          decodedText,
+          activeSchedule.scheduleId,
+          scanningChild.id
+        );
+
+        if (res.success) {
+          if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
+            navigator.vibrate([100, 50, 100]);
+          }
+
+          const nowTimeStr = new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+
+          await stopScannerRef.current();
+          const finalStatus =
+            'status' in res && res.status === 'TERLAMBAT' ? 'TERLAMBAT' : 'HADIR';
+          onScanSuccess({
+            studentId: scanningChild.id,
+            studentName: scanningChild.fullName,
+            scheduleId: activeSchedule.scheduleId,
+            scheduleTitle: activeSchedule.scheduleTitle,
+            status: finalStatus,
+            points: res.pointsEarned ?? 10,
+            time: res.checkInTime || nowTimeStr,
+          });
+          triggerMicroCsatPrompt('parent_qr_scan');
+        } else {
+          setScanErrorMessage(res.message || 'QR code tidak valid atau sesi belum aktif.');
+          setTimeout(() => {
+            isScanCooldownRef.current = false;
+          }, 2500);
         }
-        scanner.clear();
-      } catch {
-        // Abaikan error teardown kamera
+      } catch (err: unknown) {
+        const error = err as Error;
+        setScanErrorMessage(error.message || 'Gagal memproses kode QR presensi.');
+        setTimeout(() => {
+          isScanCooldownRef.current = false;
+        }, 2500);
       } finally {
-        scannerRef.current = null;
+        setIsProcessingScan(false);
       }
-    }
-  };
+    },
+    [activeSchedule, isProcessingScan, onScanSuccess, scanningChild.fullName, scanningChild.id]
+  );
+
+  const {
+    isScanning: isScanningCamera,
+    startScanner,
+    stopScanner,
+  } = useQrCameraScanner({
+    elementId: 'parent-camera-reader',
+    onScan: handleParentScanSuccess,
+    onCameraError: () => {
+      trackQrScanClientOutcome('FAILED', 'PARENT', 'CAMERA_ERROR');
+      setScanErrorMessage(
+        'Tidak dapat mengakses kamera. Pastikan izin kamera telah diberikan di browser Anda.'
+      );
+    },
+    qrboxRatio: 0.75,
+    qrboxMax: 250,
+  });
+
+  useEffect(() => {
+    stopScannerRef.current = stopScanner;
+  }, [stopScanner]);
+
+  useEffect(() => {
+    if (!mounted || !activeSchedule) return;
+    const timer = setTimeout(() => {
+      void startScanner();
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      void stopScanner();
+    };
+  }, [mounted, activeSchedule, startScanner, stopScanner]);
 
   const handleClose = async () => {
     if (isProcessingScan) return;
@@ -76,121 +154,7 @@ export default function ParentQrScannerModal({
     void handleClose();
   });
 
-  const handleParentScanSuccess = async (decodedText: string) => {
-    if (isScanCooldownRef.current || isProcessingScan || !scanningChild.todaySchedule) return;
-
-    isScanCooldownRef.current = true;
-    setIsProcessingScan(true);
-    setScanErrorMessage(null);
-
-    try {
-      const res = await submitParentQrScan(
-        decodedText,
-        scanningChild.todaySchedule.scheduleId,
-        scanningChild.id
-      );
-
-      if (res.success) {
-        if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
-          navigator.vibrate([100, 50, 100]);
-        }
-
-        const nowTimeStr = new Date().toLocaleTimeString('id-ID', {
-          hour: '2-digit',
-          minute: '2-digit',
-        });
-
-        await stopScanner();
-        onScanSuccess({
-          studentId: scanningChild.id,
-          studentName: scanningChild.fullName,
-          scheduleTitle: scanningChild.todaySchedule.scheduleTitle,
-          points: res.pointsEarned || 10,
-          time: res.checkInTime || nowTimeStr,
-        });
-        triggerMicroCsatPrompt('parent_qr_scan');
-      } else {
-        setScanErrorMessage(res.message || 'QR code tidak valid atau sesi belum aktif.');
-        setTimeout(() => {
-          isScanCooldownRef.current = false;
-        }, 2500);
-      }
-    } catch (err: unknown) {
-      const error = err as Error;
-      setScanErrorMessage(error.message || 'Gagal memproses kode QR presensi.');
-      setTimeout(() => {
-        isScanCooldownRef.current = false;
-      }, 2500);
-    } finally {
-      setIsProcessingScan(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!mounted) return;
-    let isCancelled = false;
-
-    const timer = setTimeout(async () => {
-      if (isCancelled || isScanStartingRef.current || !scanningChild) return;
-      const container = document.getElementById('parent-camera-reader');
-      if (!container) return;
-
-      try {
-        isScanStartingRef.current = true;
-        setScanErrorMessage(null);
-
-        const { Html5Qrcode } = await import('html5-qrcode');
-        if (isCancelled) return;
-
-        const scanner = new Html5Qrcode('parent-camera-reader');
-        scannerRef.current = scanner;
-
-        await scanner.start(
-          { facingMode: 'environment' },
-          {
-            fps: 15,
-            qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-              const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
-              const size = Math.max(140, Math.min(250, Math.floor(minEdge * 0.75)));
-              return { width: size, height: size };
-            },
-            aspectRatio: 1.0,
-            videoConstraints: {
-              facingMode: 'environment',
-              aspectRatio: 1.0,
-            },
-          },
-          handleParentScanSuccess,
-          () => {}
-        );
-
-        if (isCancelled) {
-          await stopScanner();
-          return;
-        }
-        setIsScanningCamera(true);
-      } catch (err: unknown) {
-        console.error('Parent camera start error:', err);
-        if (!isCancelled) {
-          trackQrScanClientOutcome('FAILED', 'PARENT', 'CAMERA_ERROR');
-          setScanErrorMessage(
-            'Tidak dapat mengakses kamera. Pastikan izin kamera telah diberikan di browser Anda.'
-          );
-          setIsScanningCamera(false);
-        }
-      } finally {
-        isScanStartingRef.current = false;
-      }
-    }, 150);
-
-    return () => {
-      isCancelled = true;
-      clearTimeout(timer);
-      void stopScanner();
-    };
-  }, [mounted, scanningChild]);
-
-  if (!mounted || !scanningChild.todaySchedule) return null;
+  if (!mounted || !activeSchedule) return null;
 
   return createPortal(
     <div
@@ -235,13 +199,13 @@ export default function ParentQrScannerModal({
           <div className="flex items-center gap-1.5 min-w-0">
             <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
             <span className="truncate font-bold text-slate-800">
-              {scanningChild.todaySchedule.scheduleTitle}
+              {activeSchedule.scheduleTitle}
             </span>
           </div>
-          <div className="flex items-center gap-1 text-[11px] font-semibold text-emerald-800 bg-white px-2.5 py-0.5 rounded-lg border border-emerald-200/70 shadow-2xs shrink-0">
+          <div className="flex items-center gap-1 text-xs font-semibold text-emerald-800 bg-white px-2.5 py-0.5 rounded-lg border border-emerald-200/70 shadow-2xs shrink-0">
             <Clock className="w-3 h-3 text-emerald-600" />
             <span>
-              {scanningChild.todaySchedule.startTime} - {scanningChild.todaySchedule.endTime} WIB
+              {activeSchedule.startTime} - {activeSchedule.endTime} WIB
             </span>
           </div>
         </div>

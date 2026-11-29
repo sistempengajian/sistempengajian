@@ -22,7 +22,7 @@ export default async function StudentScannerServer({
   tabParam,
   availablePresensiRoles: _availablePresensiRoles,
 }: StudentScannerServerProps) {
-  const { activeSchedule, isAlreadyPresent, checkInTime } =
+  const { activeSchedule, todaySchedules, isAlreadyPresent, checkInTime } =
     await loadStudentScannerData({
       userProfile,
       requestedScheduleId,
@@ -39,6 +39,7 @@ export default async function StudentScannerServer({
             userProfile.organization?.name || 'Kelompok Pengajian'
           }
           activeSchedule={activeSchedule}
+          todaySchedules={todaySchedules}
           isAlreadyPresent={isAlreadyPresent}
           checkInTime={checkInTime}
           initialTab={resolveSantriTab(tabParam)}
