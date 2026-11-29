@@ -126,7 +126,7 @@ export async function sendScheduleBadalNotification(params: {
   teacherGender?: string | null;
   scheduleTitle?: string;
   dayDate?: string;
-  materialTitle: string;
+  materialTitle: string | string[];
   generationName: string;
   className?: string;
   venueName: string;
@@ -245,7 +245,7 @@ export async function sendScheduleReminderH1ToStudent(params: {
   endTime: string;
   venueName: string;
   organizationName: string;
-  materialTitle: string;
+  materialTitle: string | string[];
   teacherName: string;
   teacherGender?: string | null;
   notes?: string | null;
@@ -303,7 +303,9 @@ export async function sendScheduleReminderH1ToStudent(params: {
       waktu_selesai: params.endTime,
       nama_tempat: params.venueName,
       nama_kelompok: params.organizationName || '',
-      judul_materi: params.materialTitle,
+      judul_materi: Array.isArray(params.materialTitle)
+        ? params.materialTitle.join(', ')
+        : params.materialTitle,
       materi_block: materiBlock,
       nama_ustadz: sapaanUstadz,
       catatan_tambahan: formatScheduleNotesBlock(params.notes, params.teacherBroadcastNote),
@@ -373,7 +375,7 @@ export async function sendScheduleReminderH1ToTeacher(params: {
   organizationName: string;
   generationName: string | string[];
   className?: string | string[];
-  materialTitle: string;
+  materialTitle: string | string[];
   isBadal?: boolean;
   notes?: string | null;
   teacherBroadcastNote?: string | null;
@@ -478,7 +480,7 @@ export async function sendScheduleReminderCountdownTeacher(params: {
   organizationName: string;
   generationName: string | string[];
   className?: string | string[];
-  materialTitle: string;
+  materialTitle: string | string[];
   isBadal?: boolean;
   notes?: string | null;
   teacherBroadcastNote?: string | null;
@@ -572,7 +574,7 @@ export interface TeacherMultiScheduleItem {
   venueName: string;
   organizationName?: string;
   generationClassName?: string | string[];
-  materialTitle: string;
+  materialTitle: string | string[];
   isBadal?: boolean;
 }
 
@@ -828,7 +830,7 @@ export async function sendScheduleReminderCountdown(params: {
   endTime?: string;
   venueName: string;
   organizationName?: string;
-  materialTitle: string;
+  materialTitle: string | string[];
   teacherName: string;
   teacherGender?: string | null;
   notes?: string | null;
@@ -886,7 +888,9 @@ export async function sendScheduleReminderCountdown(params: {
       waktu_selesai: params.endTime || params.startTime,
       nama_tempat: params.venueName,
       nama_kelompok: params.organizationName || '',
-      judul_materi: params.materialTitle,
+      judul_materi: Array.isArray(params.materialTitle)
+        ? params.materialTitle.join(', ')
+        : params.materialTitle,
       materi_block: materiBlock,
       nama_ustadz: sapaanUstadz,
       catatan_tambahan: formatScheduleNotesBlock(params.notes, params.teacherBroadcastNote),
@@ -1452,7 +1456,7 @@ export async function sendUnifiedTeacherParentReminder(params: {
   organizationName: string;
   generationName: string | string[];
   className?: string | string[];
-  materialTitle: string;
+  materialTitle: string | string[];
   isBadal?: boolean;
   notes?: string | null;
   teacherBroadcastNote?: string | null;
@@ -1531,7 +1535,7 @@ export async function sendTeacherWithDispensationReminder(params: {
   organizationName: string;
   generationName: string | string[];
   className?: string | string[];
-  materialTitle: string;
+  materialTitle: string | string[];
   isBadal?: boolean;
   notes?: string | null;
   teacherBroadcastNote?: string | null;

@@ -3,6 +3,15 @@ import { whatsAppClient } from './WhatsAppClient';
 import { createEvaluationToken } from '@/lib/studentEvaluationToken';
 import { SendMessageResult } from './types';
 import { formatParentSalutation } from './utils';
+import {
+  getJakartaDateParts,
+  getMonthDaysCount,
+  makeJakartaDayStart,
+  makeJakartaDayEnd,
+  getMaterialBaseKey,
+  calculateCharacterScoresWithPenalty,
+  doesScheduleApplyToStudent,
+} from '@/lib/analytics-ssot';
 
 function getBaseAppUrl(): string {
   if (process.env.NEXT_PUBLIC_APP_URL) {
@@ -279,40 +288,260 @@ export async function dispatchMonthlyEvaluationsForStudents({
     }
   }
 
-  // 3. Eksekusi pengiriman untuk setiap orang tua (Konsolidasi Multi-Anak)
+  // 3. Eksekusi pengiriman untuk setiap orang tua (Konsolidasi Multi-Anak) dengan metrik SSOT riil
+  const startDate = makeJakartaDayStart(year, month, 1);
+  const lastDayOfMonth = getMonthDaysCount(year, month);
+  const endDate = makeJakartaDayEnd(year, month, lastDayOfMonth);
+  const now = new Date();
+
+  const allTargetStudentIds = Array.from(
+    new Set(Array.from(groupedByParent.values()).flatMap((g) => g.students.map((s) => s.id)))
+  );
+
+  // Batch lookup profil santri, organisasi induk, kelas, dan jadwal terlaksana dalam WIB
+  const [studentsMeta, allOrgsRaw] = await Promise.all([
+    prisma.user.findMany({
+      where: { id: { in: allTargetStudentIds } },
+      select: { id: true, organizationId: true, generationId: true },
+    }),
+    prisma.organization.findMany({ select: { id: true, parentId: true } }),
+  ]);
+
+  const orgParentById = new Map(allOrgsRaw.map((o) => [o.id, o.parentId]));
+  const getOrgAncestors = (orgId?: string | null): string[] => {
+    if (!orgId) return [];
+    const chain: string[] = [];
+    let cur: string | null | undefined = orgId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      chain.push(cur);
+      cur = orgParentById.get(cur);
+    }
+    return chain;
+  };
+
+  const studentMetaMap = new Map(studentsMeta.map((s) => [s.id, s]));
+  const metaOrgIds = Array.from(new Set(studentsMeta.map((s) => s.organizationId).filter(Boolean))) as string[];
+  const metaGenIds = Array.from(new Set(studentsMeta.map((s) => s.generationId).filter(Boolean))) as string[];
+  const ancestorOrgIds = Array.from(new Set(metaOrgIds.flatMap((id) => getOrgAncestors(id))));
+
+  const matchingClasses =
+    metaOrgIds.length > 0 && metaGenIds.length > 0
+      ? await prisma.class.findMany({
+          where: { organizationId: { in: metaOrgIds }, generationId: { in: metaGenIds } },
+          select: { id: true, organizationId: true, generationId: true },
+        })
+      : [];
+
+  const studentClassIdsMap = new Map<string, string[]>();
+  studentsMeta.forEach((s) => {
+    const ids = matchingClasses
+      .filter((c) => c.organizationId === s.organizationId && c.generationId === s.generationId)
+      .map((c) => c.id);
+    studentClassIdsMap.set(s.id, ids);
+  });
+  const allClassIds = Array.from(new Set(matchingClasses.map((c) => c.id)));
+
+  const [conductedSchedulesRaw, monthlyTargetsRaw, evaluationsRaw, periodProgressRaw, cumulativeProgressRaw] =
+    await Promise.all([
+      prisma.schedule.findMany({
+        where: {
+          status: { not: 'CANCELLED' },
+          OR: [{ approvalStatus: null }, { approvalStatus: 'APPROVED' }],
+          startTime: { gte: startDate, lte: endDate },
+          AND: [
+            {
+              OR: [
+                { attendanceSessions: { some: { records: { some: { studentId: { in: allTargetStudentIds } } } } } },
+                ...(allClassIds.length > 0
+                  ? [{ classId: { in: allClassIds } }, { targetClasses: { some: { classId: { in: allClassIds } } } }]
+                  : []),
+                ...(metaGenIds.length > 0
+                  ? [{ targetGenerations: { some: { generationId: { in: metaGenIds } } } }]
+                  : []),
+                ...(ancestorOrgIds.length > 0
+                  ? [
+                      {
+                        classId: null,
+                        targetClasses: { none: {} },
+                        targetGenerations: { none: {} },
+                        organizationId: { in: ancestorOrgIds },
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ],
+        },
+        select: {
+          id: true,
+          status: true,
+          startTime: true,
+          classId: true,
+          organizationId: true,
+          targetClasses: { select: { classId: true } },
+          targetGenerations: { select: { generationId: true } },
+          attendanceSessions: {
+            select: {
+              records: {
+                where: { studentId: { in: allTargetStudentIds } },
+                select: { studentId: true, status: true },
+              },
+            },
+            orderBy: { openedAt: 'desc' },
+          },
+        },
+      }),
+      metaGenIds.length > 0
+        ? prisma.materialMonthlyTarget.findMany({
+            where: { generationId: { in: metaGenIds }, month, year, isActive: true },
+            include: {
+              material: {
+                include: { checklistItems: { select: { id: true }, orderBy: { orderIndex: 'asc' } } },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      prisma.studentEvaluation.findMany({
+        where: {
+          studentId: { in: allTargetStudentIds },
+          schedule: { status: { not: 'CANCELLED' }, startTime: { gte: startDate, lte: endDate } },
+        },
+        select: { studentId: true, adabScore: true, keaktifanScore: true },
+      }),
+      prisma.materialChecklistProgress.findMany({
+        where: {
+          studentId: { in: allTargetStudentIds },
+          evaluatedAt: { gte: startDate, lte: endDate },
+        },
+        select: {
+          studentId: true,
+          checklistItem: {
+            select: {
+              material: {
+                select: {
+                  id: true,
+                  title: true,
+                  isActive: true,
+                  checklistItems: { select: { id: true } },
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.materialChecklistProgress.findMany({
+        where: { studentId: { in: allTargetStudentIds }, isCompleted: true },
+        select: { studentId: true, checklistItemId: true },
+      }),
+    ]);
+
+  const conductedSchedules = conductedSchedulesRaw.filter(
+    (s) => s.status === 'COMPLETED' || s.status === 'ACTIVE' || s.startTime <= now
+  );
+
   const results = [];
   for (const group of groupedByParent.values()) {
     const groupStudentIds = group.students.map((s) => s.id);
 
-    // Ambil metrik ringkas kehadiran & capaian untuk pesan WhatsApp
-    const startDate = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0));
-    const lastDayOfMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    const endDate = new Date(Date.UTC(year, month - 1, lastDayOfMonth, 23, 59, 59, 999));
-
     const studentsSummary = await Promise.all(
       group.students.map(async (st) => {
-        const records = await prisma.attendanceRecord.findMany({
-          where: {
-            studentId: st.id,
-            session: { createdAt: { gte: startDate, lte: endDate } },
-          },
-          select: { status: true },
-        });
+        const meta = studentMetaMap.get(st.id);
+        const studentClassIds = studentClassIdsMap.get(st.id) || [];
+        const studentOrgAncestors = getOrgAncestors(meta?.organizationId);
 
-        const total = Math.max(1, records.length);
-        const attended = records.filter(
-          (r) => r.status === 'HADIR' || r.status === 'TERLAMBAT'
-        ).length;
-        const rate = Math.round((attended / total) * 100);
+        const applicableSchedules = conductedSchedules.filter((sched) =>
+          doesScheduleApplyToStudent(sched, {
+            id: st.id,
+            generationId: meta?.generationId,
+            classIds: studentClassIds,
+            orgAncestors: studentOrgAncestors,
+          })
+        );
+
+        let onTime = 0;
+        let late = 0;
+        let absent = 0;
+        let totalRecordedOrMatched = 0;
+
+        if (applicableSchedules.length > 0) {
+          for (const sched of applicableSchedules) {
+            const rec = sched.attendanceSessions.flatMap((s) => s.records).find((r) => r.studentId === st.id);
+            const status = rec ? rec.status : 'ALPA';
+            if (status === 'HADIR') onTime++;
+            else if (status === 'TERLAMBAT') late++;
+            else if (status === 'ALPA') absent++;
+          }
+          totalRecordedOrMatched = applicableSchedules.length;
+        } else {
+          const directRecords = await prisma.attendanceRecord.findMany({
+            where: {
+              studentId: st.id,
+              session: { createdAt: { gte: startDate, lte: endDate } },
+            },
+            select: { status: true },
+          });
+          totalRecordedOrMatched = directRecords.length;
+          directRecords.forEach((r) => {
+            if (r.status === 'HADIR') onTime++;
+            else if (r.status === 'TERLAMBAT') late++;
+            else if (r.status === 'ALPA') absent++;
+          });
+        }
+
+        const totalSessions = totalRecordedOrMatched;
+        const attended = onTime + late;
+        const attendanceRate = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : 0;
+
+        // Kurikulum riil: irisan target bulanan + materi aktif periode ini (dengan deduplikasi getMaterialBaseKey)
+        const targetMatMap = new Map<string, Array<{ id: string }>>();
+        periodProgressRaw
+          .filter((p) => p.studentId === st.id && p.checklistItem?.material?.isActive)
+          .forEach((p) => {
+            const mat = p.checklistItem!.material!;
+            const key = getMaterialBaseKey(mat.title);
+            if (!targetMatMap.has(key)) targetMatMap.set(key, mat.checklistItems);
+          });
+        monthlyTargetsRaw
+          .filter((t) => (!meta?.generationId || t.generationId === meta.generationId) && t.material?.isActive)
+          .forEach((t) => {
+            const key = getMaterialBaseKey(t.material!.title);
+            if (!targetMatMap.has(key)) targetMatMap.set(key, t.material!.checklistItems);
+          });
+
+        const completedSet = new Set(
+          cumulativeProgressRaw.filter((p) => p.studentId === st.id).map((p) => p.checklistItemId)
+        );
+        const allTargetItems = Array.from(targetMatMap.values()).flat();
+        const completedTargetCount = allTargetItems.filter((i) => completedSet.has(i.id)).length;
+        const masteryPercentage =
+          allTargetItems.length > 0
+            ? Math.min(100, Math.round((completedTargetCount / allTargetItems.length) * 100))
+            : 0;
+
+        // Adab & Keaktifan SSOT dengan penalti Alpa
+        const evals = evaluationsRaw.filter((e) => e.studentId === st.id);
+        const totalAdab = evals.reduce((acc, e) => acc + e.adabScore, 0);
+        const totalKeaktifan = evals.reduce((acc, e) => acc + e.keaktifanScore, 0);
+        const charScores = calculateCharacterScoresWithPenalty({
+          totalAdab,
+          totalKeaktifan,
+          evaluatedCount: evals.length,
+          totalSessions,
+          onTimeCount: onTime,
+          attendedCount: attended,
+          absentCount: absent,
+        });
 
         return {
           studentName: st.fullName,
           className: st.className,
-          attendanceRate: rate,
+          attendanceRate,
           attendedSessions: attended,
-          totalSessions: total,
-          masteryPercentage: 85, // Default capaian baik
-          adabScore: rate >= 80 ? 90 : 78,
+          totalSessions,
+          masteryPercentage,
+          adabScore: charScores.averageCombined,
         };
       })
     );
@@ -355,9 +584,9 @@ export async function getSingleStudentEvaluationShareData(
   targetMonth?: number,
   targetYear?: number
 ) {
-  const now = new Date();
-  const month = targetMonth || now.getMonth() + 1;
-  const year = targetYear || now.getFullYear();
+  const jakartaNow = getJakartaDateParts(new Date());
+  const month = targetMonth || jakartaNow.month;
+  const year = targetYear || jakartaNow.year;
 
   const student = await prisma.user.findUnique({
     where: { id: studentId },

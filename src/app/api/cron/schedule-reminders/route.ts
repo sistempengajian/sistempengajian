@@ -30,6 +30,10 @@ import {
   getTargetStudentsForSchedule,
   getPersonalizedSessionInfoForStudent,
 } from '@/lib/whatsapp/scheduleNotificationService';
+import {
+  loadPlannedChecklistItemsById,
+  getTeacherMaterialDisplayList,
+} from '@/lib/whatsapp/scheduleMaterialFormatter';
 import { isScheduleCombined } from '@/lib/whatsapp/groupScheduleNotificationService';
 import { normalizePhoneNumber } from '@/lib/whatsapp/utils';
 import { ScheduleStatus, AttendanceStatus, AttendanceMethod } from '@prisma/client';
@@ -259,6 +263,11 @@ async function handleScheduleReminders(request: NextRequest) {
       `[Cron ScheduleReminders] Ditemukan ${upcomingSchedules.length} jadwal dalam jendela pengingat.`
     );
 
+    const upcomingPlannedItemIds = upcomingSchedules.flatMap(
+      (s) => s.plannedChecklistItemIds || []
+    );
+    const upcomingPlannedItemsMap = await loadPlannedChecklistItemsById(upcomingPlannedItemIds);
+
     let sentCount = 0;
     let failedCount = 0;
     let skippedCount = 0;
@@ -349,13 +358,10 @@ async function handleScheduleReminders(request: NextRequest) {
       const orgName = schedule.organization.name;
       const venueName = schedule.venuePlaceName || 'Masjid Kelompok';
 
-      // Rangkum nama ustadz dan materi
+      // Rangkum nama ustadz dan materi (khusus pengajar: tampilkan butir capaian terpilih jika ada)
       const teacherNames =
         schedule.teachers.map((t) => t.teacher.fullName).join(', ') || 'Dewan Pengajar';
-      const materialTitles =
-        schedule.scheduleMaterials.map((sm) => sm.material.title).join(', ') ||
-        schedule.title ||
-        'Materi Pengajian Rutin';
+      const teacherMaterialList = getTeacherMaterialDisplayList(schedule, upcomingPlannedItemsMap);
 
       // Tentukan Jenjang / Kelas Target dengan Penyaringan Jenjang Tanpa Santri
       const candidateGenMap = new Map<string, { id: string; name: string }>();
@@ -705,7 +711,7 @@ async function handleScheduleReminders(request: NextRequest) {
           studentName: string;
           generationName: string;
           className?: string | null;
-          materialTitle: string;
+          materialTitle: string | string[];
         };
       }
 
@@ -835,12 +841,17 @@ async function handleScheduleReminders(request: NextRequest) {
           const recipientScope = studentClass ? (studentClass.waRecipientScope ?? 'BOTH') : 'BOTH';
           const parentOption = studentClass ? (studentClass.waParentOption ?? 'ALL_PARENTS') : 'ALL_PARENTS';
 
-          const { className, generationName: genName, materialTitles: studentMaterialTitles } =
-            getPersonalizedSessionInfoForStudent({
-              schedule,
-              student,
-              monthlyTargets,
-            });
+          const {
+            className,
+            generationName: genName,
+            materialTitles: studentMaterialTitles,
+            studentMaterialList,
+          } = getPersonalizedSessionInfoForStudent({
+            schedule,
+            student,
+            monthlyTargets,
+            plannedItemsById: upcomingPlannedItemsMap,
+          });
 
           // 1. Orang Tua / Wali
           if (recipientScope !== 'STUDENTS_ONLY' && student.parents.length > 0) {
@@ -941,7 +952,7 @@ async function handleScheduleReminders(request: NextRequest) {
                     studentName: student.fullName,
                     generationName: genName,
                     className,
-                    materialTitle: studentMaterialTitles,
+                    materialTitle: studentMaterialList,
                   };
                 }
               }
@@ -1015,6 +1026,9 @@ async function handleScheduleReminders(request: NextRequest) {
 
           if (teacherTomorrowSchedules.length > 1) {
             isMultiSessionTeacher = true;
+            const tomorrowPlannedMap = await loadPlannedChecklistItemsById(
+              teacherTomorrowSchedules.flatMap((s) => s.plannedChecklistItemIds || [])
+            );
             multiSessionItems = teacherTomorrowSchedules.map((s) => {
               const sIsCombined =
                 isScheduleCombined(s) ||
@@ -1053,13 +1067,7 @@ async function handleScheduleReminders(request: NextRequest) {
                 sDisplayClassOrGenList = ['Umum'];
               }
 
-              const sMaterialTitles =
-                s.scheduleMaterials
-                  ?.map((sm: any) => sm.material?.title)
-                  .filter(Boolean)
-                  .join(', ') ||
-                s.title ||
-                'Materi Pengajian Rutin';
+              const sMaterialList = getTeacherMaterialDisplayList(s, tomorrowPlannedMap);
               const sTeacherSt = s.teachers?.find((t: any) => t.teacherId === bucket.userId);
 
               return {
@@ -1070,7 +1078,7 @@ async function handleScheduleReminders(request: NextRequest) {
                 venueName: s.venuePlaceName || 'Masjid Kelompok',
                 organizationName: s.organization?.name,
                 generationClassName: sDisplayClassOrGenList,
-                materialTitle: sMaterialTitles,
+                materialTitle: sMaterialList,
                 isBadal: sTeacherSt?.isSubstitute || false,
               };
             });
@@ -1223,9 +1231,10 @@ async function handleScheduleReminders(request: NextRequest) {
                   organizationName: orgName,
                   generationName: validGenNames,
                   className: displayClassOrGenList,
-                  materialTitle: materialTitles,
+                  materialTitle: teacherMaterialList,
                   isBadal: st?.isSubstitute,
                   notes: schedule.notes,
+                  teacherBroadcastNote: schedule.teacherBroadcastNote,
                   scheduleId: schedule.id,
                   scheduleTitle: displayScheduleTitle,
                   magicToken: mainToken,
@@ -1288,9 +1297,10 @@ async function handleScheduleReminders(request: NextRequest) {
                   organizationName: orgName,
                   generationName: validGenNames,
                   className: displayClassOrGenList,
-                  materialTitle: materialTitles,
+                  materialTitle: teacherMaterialList,
                   isBadal: st?.isSubstitute,
                   notes: schedule.notes,
+                  teacherBroadcastNote: schedule.teacherBroadcastNote,
                   scheduleId: schedule.id,
                   scheduleTitle: displayScheduleTitle,
                   magicToken: mainToken,
@@ -1355,9 +1365,10 @@ async function handleScheduleReminders(request: NextRequest) {
                     organizationName: orgName,
                     generationName: validGenNames,
                     className: displayClassOrGenList,
-                    materialTitle: materialTitles,
+                    materialTitle: teacherMaterialList,
                     isBadal: st?.isSubstitute,
                     notes: schedule.notes,
+                    teacherBroadcastNote: schedule.teacherBroadcastNote,
                     scheduleId: schedule.id,
                     scheduleTitle: displayScheduleTitle,
                     magicToken: mainToken,
@@ -1376,9 +1387,10 @@ async function handleScheduleReminders(request: NextRequest) {
                     organizationName: orgName,
                     generationName: validGenNames,
                     className: displayClassOrGenList,
-                    materialTitle: materialTitles,
+                    materialTitle: teacherMaterialList,
                     isBadal: st?.isSubstitute,
                     notes: schedule.notes,
+                    teacherBroadcastNote: schedule.teacherBroadcastNote,
                     scheduleId: schedule.id,
                     scheduleTitle: displayScheduleTitle,
                     magicToken: mainToken,
@@ -1450,6 +1462,7 @@ async function handleScheduleReminders(request: NextRequest) {
                     organizationName: orgName,
                     students: bucket.studentsAsParent,
                     notes: schedule.notes,
+                    teacherBroadcastNote: schedule.teacherBroadcastNote,
                     primaryScheduleId: schedule.id,
                     familyActionUrl,
                     magicToken: mainToken,
@@ -1466,6 +1479,7 @@ async function handleScheduleReminders(request: NextRequest) {
                     organizationName: orgName,
                     students: bucket.studentsAsParent,
                     notes: schedule.notes,
+                    teacherBroadcastNote: schedule.teacherBroadcastNote,
                     primaryScheduleId: schedule.id,
                     familyActionUrl,
                     magicToken: mainToken,
@@ -1536,6 +1550,7 @@ async function handleScheduleReminders(request: NextRequest) {
                     materialTitle: single.materialTitle,
                     teacherName: teacherNames,
                     notes: schedule.notes,
+                    teacherBroadcastNote: schedule.teacherBroadcastNote,
                     scheduleId: schedule.id,
                     magicToken: mainToken,
                     recipientUserId: bucket.userId,
@@ -1562,6 +1577,7 @@ async function handleScheduleReminders(request: NextRequest) {
                     teacherName: teacherNames,
                     teacherGender: schedule.teachers[0]?.teacher?.gender,
                     notes: schedule.notes,
+                    teacherBroadcastNote: schedule.teacherBroadcastNote,
                     scheduleId: schedule.id,
                     magicToken: mainToken,
                     recipientUserId: bucket.userId,
@@ -1635,6 +1651,7 @@ async function handleScheduleReminders(request: NextRequest) {
                     materialTitle: direct.materialTitle,
                     teacherName: teacherNames,
                     notes: schedule.notes,
+                    teacherBroadcastNote: schedule.teacherBroadcastNote,
                     scheduleId: schedule.id,
                     magicToken: mainToken,
                     recipientUserId: bucket.userId,
@@ -1660,6 +1677,7 @@ async function handleScheduleReminders(request: NextRequest) {
                     teacherName: teacherNames,
                     teacherGender: schedule.teachers[0]?.teacher?.gender,
                     notes: schedule.notes,
+                    teacherBroadcastNote: schedule.teacherBroadcastNote,
                     scheduleId: schedule.id,
                     magicToken: mainToken,
                     recipientUserId: bucket.userId,

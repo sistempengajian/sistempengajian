@@ -33,6 +33,12 @@ import {
   microDelayBetweenPairedMessages,
   isApproachingTimeout,
 } from './pacingUtils';
+import {
+  loadPlannedChecklistItemsById,
+  getTeacherMaterialDisplayList,
+  getStudentPlannedChecklistTitles,
+  PlannedChecklistItemMeta,
+} from './scheduleMaterialFormatter';
 
 export function isScheduleToday(date: Date): boolean {
   const scheduleDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(date);
@@ -627,9 +633,10 @@ export function getPersonalizedSessionInfoForStudent(params: {
   schedule: {
     id: string;
     title: string;
+    plannedChecklistItemIds?: string[] | null;
     class?: { id: string; name: string; generationId?: string | null; organizationId?: string | null } | null;
     targetClasses?: Array<{ class: { id: string; name: string; generationId?: string | null; organizationId?: string | null } | null }>;
-    scheduleMaterials?: Array<{ material: { id: string; title: string; targetGenerationId?: string | null } }>;
+    scheduleMaterials?: Array<{ slotIndex?: number; material: { id: string; title: string; targetGenerationId?: string | null } }>;
   };
   student: {
     id: string;
@@ -639,10 +646,12 @@ export function getPersonalizedSessionInfoForStudent(params: {
   };
   monthlyTargets?: Array<{
     generationId: string;
+    orderIndex?: number;
     material: { id: string; title: string };
   }>;
+  plannedItemsById?: Map<string, PlannedChecklistItemMeta>;
 }) {
-  const { schedule, student, monthlyTargets = [] } = params;
+  const { schedule, student, monthlyTargets = [], plannedItemsById } = params;
 
   // 1. Ekstrak seluruh kelas target yang terlibat
   const allTargetClasses = [
@@ -697,18 +706,31 @@ export function getPersonalizedSessionInfoForStudent(params: {
     new Set([...studentMonthlyTitles, ...studentGeneralTitles])
   );
 
-  const materialTitles =
-    combinedTitles.length > 0
-      ? combinedTitles.join(', ')
-      : ((schedule.scheduleMaterials && schedule.scheduleMaterials.length > 0)
-          ? schedule.scheduleMaterials.map((sm) => sm.material.title).join(', ')
-          : schedule.title || 'Materi Pengajian Rutin');
+  const fallbackList =
+    schedule.scheduleMaterials && schedule.scheduleMaterials.length > 0
+      ? schedule.scheduleMaterials.map((sm) => sm.material.title)
+      : [schedule.title || 'Materi Pengajian Rutin'];
+
+  const materialTitleList = combinedTitles.length > 0 ? combinedTitles : fallbackList;
+  const materialTitles = materialTitleList.join(', ');
+
+  // Khusus Santri Mandiri: prioritaskan judul butir capaian terpilih jenjang santri tsb bila pengajar sudah memilihnya
+  const studentPlannedTitles = getStudentPlannedChecklistTitles({
+    schedule,
+    plannedItemsById,
+    studentGenerationId: studentGenId,
+    monthlyTargets,
+  });
+
+  const studentMaterialList =
+    studentPlannedTitles.length > 0 ? studentPlannedTitles : materialTitleList;
 
   return {
     studentClass,
     className,
     generationName,
     materialTitles,
+    studentMaterialList,
   };
 }
 
@@ -735,10 +757,6 @@ export async function broadcastScheduleReminder(scheduleId: string) {
   const venueName = schedule.venuePlaceName || 'Masjid Kelompok';
 
   const teacherNames = schedule.teachers.map((t) => t.teacher.fullName).join(', ') || 'Dewan Pengajar';
-  const materialTitles =
-    schedule.scheduleMaterials.map((sm) => sm.material.title).join(', ') ||
-    schedule.title ||
-    'Materi Pengajian Rutin';
 
   // Tentukan Jenjang / Kelas Target dengan Penyaringan Jenjang Tanpa Santri
   const candidateGenMap = new Map<string, { id: string; name: string }>();
@@ -847,20 +865,40 @@ export async function broadcastScheduleReminder(scheduleId: string) {
     if (tc.class?.generationId) relevantGenIds.add(tc.class.generationId);
   });
 
-  const monthlyTargets = await prisma.materialMonthlyTarget.findMany({
-    where: {
-      year: sessionYear,
-      month: sessionMonth,
-      isActive: true,
-      ...(relevantGenIds.size > 0 ? { generationId: { in: Array.from(relevantGenIds) } } : {}),
-    },
-    include: {
-      material: true,
-    },
-    orderBy: {
-      orderIndex: 'asc',
-    },
+  const [monthlyTargets, plannedItemsById] = await Promise.all([
+    prisma.materialMonthlyTarget.findMany({
+      where: {
+        year: sessionYear,
+        month: sessionMonth,
+        isActive: true,
+        ...(relevantGenIds.size > 0 ? { generationId: { in: Array.from(relevantGenIds) } } : {}),
+      },
+      include: {
+        material: true,
+      },
+      orderBy: {
+        orderIndex: 'asc',
+      },
+    }),
+    loadPlannedChecklistItemsById(schedule.plannedChecklistItemIds || []),
+  ]);
+
+  const teacherMaterialOrder = new Map<string, number>();
+  monthlyTargets.forEach((mt, idx) => {
+    if (!teacherMaterialOrder.has(mt.materialId)) {
+      teacherMaterialOrder.set(mt.materialId, mt.orderIndex ?? idx);
+    }
   });
+  schedule.scheduleMaterials?.forEach((sm, idx) => {
+    if (!teacherMaterialOrder.has(sm.materialId)) {
+      teacherMaterialOrder.set(sm.materialId, 1000 + (sm.slotIndex ?? idx));
+    }
+  });
+  const teacherMaterialList = getTeacherMaterialDisplayList(
+    schedule,
+    plannedItemsById,
+    teacherMaterialOrder
+  );
 
   // Wadah Agregasi Berbasis Nomor Telepon (Phone-Centric Bucket)
   interface BroadcastPhoneBucket {
@@ -892,7 +930,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
       studentName: string;
       generationName: string;
       className?: string | null;
-      materialTitle: string;
+      materialTitle: string | string[];
     };
   }
 
@@ -932,12 +970,17 @@ export async function broadcastScheduleReminder(scheduleId: string) {
 
   // B. Masukkan Santri dan Orang Tua
   for (const student of targetStudents) {
-    const { className, generationName: genName, materialTitles: studentMaterialTitles } =
-      getPersonalizedSessionInfoForStudent({
-        schedule,
-        student,
-        monthlyTargets,
-      });
+    const {
+      className,
+      generationName: genName,
+      materialTitles: studentMaterialTitles,
+      studentMaterialList,
+    } = getPersonalizedSessionInfoForStudent({
+      schedule,
+      student,
+      monthlyTargets,
+      plannedItemsById,
+    });
 
     // 1. Orang Tua
     let parentsToNotify = student.parents;
@@ -1028,7 +1071,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
             studentName: student.fullName,
             generationName: genName,
             className,
-            materialTitle: studentMaterialTitles,
+            materialTitle: studentMaterialList,
           };
         }
       }
@@ -1081,7 +1124,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
         organizationName: orgName,
         generationName: validGenNames,
         className: displayClassOrGenList,
-        materialTitle: materialTitles,
+        materialTitle: teacherMaterialList,
         isBadal: st?.isSubstitute,
         notes: schedule.notes,
         teacherBroadcastNote: schedule.teacherBroadcastNote,
@@ -1140,7 +1183,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
           organizationName: orgName,
           generationName: validGenNames,
           className: displayClassOrGenList,
-          materialTitle: materialTitles,
+          materialTitle: teacherMaterialList,
           isBadal: st?.isSubstitute,
           notes: schedule.notes,
           teacherBroadcastNote: schedule.teacherBroadcastNote,
@@ -1205,6 +1248,9 @@ export async function broadcastScheduleReminder(scheduleId: string) {
 
           if (teacherTomorrowSchedules.length > 1) {
             isMultiSession = true;
+            const tomorrowPlannedMap = await loadPlannedChecklistItemsById(
+              teacherTomorrowSchedules.flatMap((s) => s.plannedChecklistItemIds || [])
+            );
             multiSessionItems = teacherTomorrowSchedules.map((s) => {
               const sIsCombined =
                 isScheduleCombined(s) ||
@@ -1243,13 +1289,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
                 sDisplayClassOrGenList = ['Umum'];
               }
 
-              const sMaterialTitles =
-                s.scheduleMaterials
-                  ?.map((sm: any) => sm.material?.title)
-                  .filter(Boolean)
-                  .join(', ') ||
-                s.title ||
-                'Materi Pengajian Rutin';
+              const sMaterialList = getTeacherMaterialDisplayList(s, tomorrowPlannedMap);
               const sTeacherSt = s.teachers?.find((t: any) => t.teacherId === bucket.userId);
 
               return {
@@ -1260,7 +1300,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
                 venueName: s.venuePlaceName || 'Masjid Kelompok',
                 organizationName: s.organization?.name,
                 generationClassName: sDisplayClassOrGenList,
-                materialTitle: sMaterialTitles,
+                materialTitle: sMaterialList,
                 isBadal: sTeacherSt?.isSubstitute || false,
               };
             });
@@ -1304,7 +1344,7 @@ export async function broadcastScheduleReminder(scheduleId: string) {
             organizationName: orgName,
             generationName: validGenNames,
             className: displayClassOrGenList,
-            materialTitle: materialTitles,
+            materialTitle: teacherMaterialList,
             isBadal: st?.isSubstitute,
             notes: schedule.notes,
             teacherBroadcastNote: schedule.teacherBroadcastNote,
