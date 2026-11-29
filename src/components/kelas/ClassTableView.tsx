@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { TierLevel } from '@prisma/client';
 import { ClassWithRelations } from './types';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 
 interface ClassTableViewProps {
   classes: ClassWithRelations[];
@@ -136,9 +137,14 @@ export default function ClassTableView({
                       </div>
                       <div className="flex flex-col min-w-0">
                         <span className="font-semibold text-slate-800 truncate">
-                          {cls.homeroomTeacher
-                            ? cls.homeroomTeacher.fullName
-                            : 'Belum Ditugaskan'}
+                          {cls.homeroomTeacher ? (
+                            <FormalNameWithNickname
+                              fullName={cls.homeroomTeacher.fullName}
+                              nickname={cls.homeroomTeacher.nickname}
+                            />
+                          ) : (
+                            'Belum Ditugaskan'
+                          )}
                         </span>
                         <span className="text-xs text-slate-500 truncate">
                           {cls.homeroomTeacher?.phoneNumber || 'Tidak ada kontak'}

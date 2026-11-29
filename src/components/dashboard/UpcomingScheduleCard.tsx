@@ -7,6 +7,7 @@ import type { TierLevel } from '@prisma/client';
 import type { UpcomingScheduleItem } from '@/app/(protected)/dashboard/queries';
 import type { RoleTheme } from '@/lib/theme';
 import { formatWibDate, formatWibTime } from '@/lib/utils';
+import { getBaseDisplayName } from '@/lib/student-name';
 import { IslamicCardPattern, MosqueWatermark } from '@/components/ui/IslamicDecorations';
 
 interface UpcomingScheduleCardProps {
@@ -87,9 +88,11 @@ function getRelativeStatus(
 function resolveTeacherName(teachers: UpcomingScheduleItem['teachers']): string {
   const substitute = teachers.find((t) => t.isSubstitute);
   if (substitute?.teacher?.fullName) {
-    return `${substitute.teacher.fullName} (Pengganti)`;
+    return `${getBaseDisplayName(substitute.teacher)} (Pengganti)`;
   }
-  return teachers[0]?.teacher?.fullName || 'Ustadz belum ditugaskan';
+  return teachers[0]?.teacher?.fullName
+    ? getBaseDisplayName(teachers[0].teacher)
+    : 'Ustadz belum ditugaskan';
 }
 
 export default function UpcomingScheduleCard({

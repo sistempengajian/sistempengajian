@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import prisma from '@/lib/prisma';
 import { getRoleTheme } from '@/lib/theme';
 import { getEffectiveAuthUser, requireProtectedAuth } from '@/lib/auth';
+import { getBaseDisplayName, buildDisambiguatedDisplayNameMap } from '@/lib/student-name';
 import {
   getCachedUpcomingSchedules,
   getStudentCurriculumMetrics,
@@ -169,6 +170,11 @@ async function DashboardMetrics({
       ? pjMetrics?.pendingApprovals ?? 0
       : extraPendingCount;
 
+  const childrenDisplayNameMap = buildDisambiguatedDisplayNameMap(
+    profile.children.map((c) => c.student),
+    (s) => s.id
+  );
+
   return (
     <>
       {/* 2. Grid Status Modal */}
@@ -176,7 +182,7 @@ async function DashboardMetrics({
         roleKey={theme.roleKey}
         theme={theme}
         data={{
-          fullName: profile.fullName,
+          fullName: getBaseDisplayName(profile),
           kelompokName,
           generationName: profile.generation?.name,
           gamification: profile.gamification,
@@ -184,7 +190,7 @@ async function DashboardMetrics({
             const m = childrenMetricsMap[student.id];
             return {
               id: student.id,
-              fullName: student.fullName,
+              fullName: childrenDisplayNameMap.get(student.id) || getBaseDisplayName(student),
               generationName: student.generation?.name,
               points: student.gamification?.totalPoints,
               relationshipType: relationshipType ?? undefined,
@@ -342,7 +348,7 @@ export default async function DashboardPage({
     <PageContainer variant="standard" className="space-y-4 sm:space-y-5 animate-fade-in">
       {/* 1. Hero Section — renders immediately using lean profile & active role theme */}
       <DashboardHero
-        fullName={leanProfile.fullName}
+        fullName={getBaseDisplayName(leanProfile)}
         generationName={leanProfile.generation?.name}
         kelompokName={kelompokName}
         theme={theme}

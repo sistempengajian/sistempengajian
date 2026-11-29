@@ -25,6 +25,8 @@ import {
 } from 'lucide-react';
 import { HomeroomTeacherClassData } from '../types';
 import { formatWhatsAppUrl, displayPhoneNumber } from '@/lib/whatsapp';
+import { formatParentSalutation } from '@/lib/whatsapp/utils';
+import { getBaseDisplayName, getDisplayName, matchesNameQuery } from '@/lib/student-name';
 import CustomSelect from '@/components/ui/CustomSelect';
 
 interface HomeroomClassViewProps {
@@ -89,8 +91,8 @@ export default function HomeroomClassView({ data, initialTab = 'santri' }: Homer
   const filteredStudents = (activeClass?.students || []).filter((s) => {
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
-    const matchStudent = s.fullName.toLowerCase().includes(q);
-    const matchParent = s.parents.some((p) => p.parent.fullName.toLowerCase().includes(q));
+    const matchStudent = matchesNameQuery(s, q);
+    const matchParent = s.parents.some((p) => matchesNameQuery(p.parent, q));
     return matchStudent || matchParent;
   });
 
@@ -113,7 +115,7 @@ export default function HomeroomClassView({ data, initialTab = 'santri' }: Homer
               <School className="w-3.5 h-3.5" />
               Wali Kelas Pengampu
             </span>
-            <span className="text-xs text-slate-500">• {teacherInfo.fullName}</span>
+            <span className="text-xs text-slate-500">• {getBaseDisplayName(teacherInfo)}</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight mt-1">
             Kelas Binaan Saya
@@ -324,18 +326,21 @@ export default function HomeroomClassView({ data, initialTab = 'santri' }: Homer
                   {filteredStudents.map((student) => {
                     const primaryParent = student.parents[0]?.parent || null;
                     const relationType = student.parents[0]?.relationshipType || 'WALI';
+                    const studentDisplayName = getDisplayName(student);
+                    const teacherDisplayName = getBaseDisplayName(teacherInfo);
+                    const parentSalutation = primaryParent
+                      ? formatParentSalutation(primaryParent.fullName, null, relationType)
+                      : 'Pak/Ibu Wali Santri';
 
                     // WhatsApp links
                     const studentWaUrl = formatWhatsAppUrl(
                       student.phoneNumber,
-                      `Assalamu'alaikum ${student.fullName}, ananda santri di ${activeClass?.name}...`
+                      `Assalamu'alaikum ${studentDisplayName}, ananda santri di ${activeClass?.name}...`
                     );
 
                     const parentWaUrl = formatWhatsAppUrl(
                       primaryParent?.phoneNumber,
-                      `Assalamu'alaikum Warahmatullahi Wabarakatuh Bpk/Ibu ${
-                        primaryParent?.fullName || 'Wali Santri'
-                      }, saya ${teacherInfo.fullName} wali kelas ananda ${student.fullName} di ${
+                      `Assalamu'alaikum Warahmatullahi Wabarakatuh ${parentSalutation}, saya ${teacherDisplayName} wali kelas ananda ${studentDisplayName} di ${
                         activeClass?.name
                       }. Mohon izin koordinasi mengenai perkembangan ananda...`
                     );
@@ -348,11 +353,11 @@ export default function HomeroomClassView({ data, initialTab = 'santri' }: Homer
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center gap-3">
                             <div className="w-11 h-11 rounded-full bg-teal-100 text-teal-800 flex items-center justify-center font-bold text-sm shrink-0">
-                              {student.fullName.charAt(0).toUpperCase()}
+                              {studentDisplayName.charAt(0).toUpperCase()}
                             </div>
                             <div>
                               <h3 className="text-sm font-bold text-slate-900 line-clamp-1">
-                                {student.fullName}
+                                {studentDisplayName}
                               </h3>
                               <span className="text-xs text-slate-500 font-medium">
                                 {student.gender === 'MALE' ? 'Ikhwan' : 'Akhwat'}

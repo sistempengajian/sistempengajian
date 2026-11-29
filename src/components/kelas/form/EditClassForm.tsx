@@ -21,6 +21,7 @@ import { ClassWithRelations, ClassFormReferenceData } from '../types';
 import { updateClass } from '@/app/(protected)/kelas/actions';
 import OrganizationSelectModal from '@/components/organisasi/OrganizationSelectModal';
 import OrganizationSelectTrigger from '@/components/organisasi/OrganizationSelectTrigger';
+import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 
 interface EditClassFormProps {
   classData: ClassWithRelations;
@@ -68,7 +69,7 @@ export default function EditClassForm({
     if (!q) return referenceData.availableTeachers;
     return referenceData.availableTeachers.filter(
       (t) =>
-        t.fullName.toLowerCase().includes(q) ||
+        matchesNameQuery(t, q) ||
         (t.phoneNumber && t.phoneNumber.includes(q)) ||
         (t.organizationName && t.organizationName.toLowerCase().includes(q))
     );
@@ -384,7 +385,7 @@ export default function EditClassForm({
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-xs font-bold text-slate-800 truncate">
-                              {teacher.fullName}
+                              {getBaseDisplayName(teacher)}
                             </span>
                             {teacher.currentAssignedClassesCount > 0 && (
                               <span className="px-1.5 py-0.2 rounded-full text-[11px] font-semibold bg-slate-200/80 text-slate-600">

@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { StudentClassData } from '../types';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { getBaseDisplayName, getDisplayName } from '@/lib/student-name';
 import { formatWhatsAppUrl, displayPhoneNumber } from '@/lib/whatsapp';
 
 interface StudentClassViewProps {
@@ -84,9 +85,12 @@ export default function StudentClassView({ data, initialTab = 'jadwal' }: Studen
       .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
   }, [filteredByPeriod, now]);
 
+  const homeroomTeacherName = homeroomTeacher ? getBaseDisplayName(homeroomTeacher) : null;
+  const studentName = getBaseDisplayName(student);
+
   // Siapkan URL WhatsApp untuk menghubungi Wali Kelas
-  const waGreeting = `Assalamu'alaikum Warahmatullahi Wabarakatuh Ustadz/Ustadzah ${homeroomTeacher?.fullName || 'Wali Kelas'
-    }, saya ${student.fullName} dari ${classData?.name || 'kelas pengajian'}. Mohon izin bertanya...`;
+  const waGreeting = `Assalamu'alaikum Warahmatullahi Wabarakatuh Ustadz/Ustadzah ${homeroomTeacherName || 'Wali Kelas'
+    }, saya ${studentName} dari ${classData?.name || 'kelas pengajian'}. Mohon izin bertanya...`;
 
   const waUrl = formatWhatsAppUrl(homeroomTeacher?.phoneNumber, waGreeting);
 
@@ -365,8 +369,8 @@ export default function StudentClassView({ data, initialTab = 'jadwal' }: Studen
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5">
             <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200/70 flex items-center justify-center text-lg sm:text-xl font-extrabold shrink-0 shadow-2xs">
-              {homeroomTeacher ? (
-                homeroomTeacher.fullName.charAt(0).toUpperCase()
+              {homeroomTeacherName ? (
+                homeroomTeacherName.charAt(0).toUpperCase()
               ) : (
                 <School className="w-6 h-6 text-emerald-600" />
               )}
@@ -378,7 +382,7 @@ export default function StudentClassView({ data, initialTab = 'jadwal' }: Studen
                 </span>
               </div>
               <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                {homeroomTeacher?.fullName || 'Belum Ditugaskan'}
+                {homeroomTeacherName || 'Belum Ditugaskan'}
               </h2>
               <p className="text-xs text-slate-500 flex items-center gap-1.5">
                 <Phone className="w-3.5 h-3.5 text-slate-400" />
@@ -733,22 +737,25 @@ export default function StudentClassView({ data, initialTab = 'jadwal' }: Studen
 
           {classmates.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-              {classmates.map((c) => (
-                <div
-                  key={c.id}
-                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-50/70 border border-slate-200/60"
-                >
-                  <div className="w-9 h-9 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs shrink-0">
-                    {c.fullName.charAt(0).toUpperCase()}
+              {classmates.map((c) => {
+                const cmName = getDisplayName(c);
+                return (
+                  <div
+                    key={c.id}
+                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-50/70 border border-slate-200/60"
+                  >
+                    <div className="w-9 h-9 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs shrink-0">
+                      {cmName.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-800 truncate">{cmName}</p>
+                      <span className="text-xs text-slate-500">
+                        {c.gender === 'MALE' ? 'Ikhwan' : 'Akhwat'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-800 truncate">{c.fullName}</p>
-                    <span className="text-xs text-slate-500">
-                      {c.gender === 'MALE' ? 'Ikhwan' : 'Akhwat'}
-                    </span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <p className="text-xs text-slate-500 text-center py-6">

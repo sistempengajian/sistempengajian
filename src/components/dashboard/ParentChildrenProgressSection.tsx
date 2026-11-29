@@ -5,11 +5,13 @@ import { COMMON_THEME } from '@/lib/theme';
 import { TOUCH_TARGET } from '@/lib/design-tokens';
 import ProgressCircle from '@/components/dashboard/ProgressCircle';
 import type { ChildProgressMetric } from '@/app/(protected)/dashboard/queries';
+import { buildDisambiguatedDisplayNameMap, getBaseDisplayName } from '@/lib/student-name';
 
 interface ChildItem {
   student: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     generation?: { name: string } | null;
     gamification?: { totalPoints: number } | null;
   };
@@ -25,6 +27,11 @@ export default function ParentChildrenProgressSection({
   childrenList,
   childrenMetricsMap,
 }: ParentChildrenProgressSectionProps) {
+  const displayNameMap = buildDisambiguatedDisplayNameMap(
+    childrenList.map((c) => c.student),
+    (s) => s.id
+  );
+
   return (
     <section id="anak" className={COMMON_THEME.cardClassPadded}>
       <div className="flex items-center justify-between gap-3 mb-3 pb-3 border-b border-slate-100">
@@ -58,7 +65,7 @@ export default function ParentChildrenProgressSection({
               <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="font-bold text-sm text-slate-900 leading-tight">
-                    {student.fullName}
+                    {displayNameMap.get(student.id) || getBaseDisplayName(student)}
                   </span>
                   <span className="text-xs text-slate-500 flex items-center gap-1">
                     {student.generation?.name || 'Santri'} •{' '}

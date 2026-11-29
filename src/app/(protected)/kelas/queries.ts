@@ -16,6 +16,10 @@ import {
   ChildClassOverview,
 } from '@/components/kelas/types';
 import { getScopedOrganizationIds } from '@/lib/scoped-access';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 
 /**
  * Mengambil daftar kelas terfilter dengan Scoped RBAC wilayah
@@ -128,7 +132,14 @@ export async function getClassesOverview(
         { name: { contains: search, mode: 'insensitive' } },
         { academicYear: { contains: search, mode: 'insensitive' } },
         { organization: { name: { contains: search, mode: 'insensitive' } } },
-        { homeroomTeacher: { fullName: { contains: search, mode: 'insensitive' } } },
+        {
+          homeroomTeacher: {
+            OR: [
+              { fullName: { contains: search, mode: 'insensitive' } },
+              { nickname: { contains: search, mode: 'insensitive' } },
+            ],
+          },
+        },
       ],
     });
   }
@@ -236,6 +247,7 @@ export async function getClassesOverview(
       ? {
           id: cls.homeroomTeacher.id,
           fullName: cls.homeroomTeacher.fullName,
+          nickname: cls.homeroomTeacher.nickname,
           phoneNumber: cls.homeroomTeacher.phoneNumber,
           gender: cls.homeroomTeacher.gender,
           avatarUrl: cls.homeroomTeacher.avatarUrl,
@@ -399,6 +411,7 @@ export async function getClassFormReferenceData(
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         phoneNumber: true,
         gender: true,
         organization: {
@@ -427,6 +440,7 @@ export async function getClassFormReferenceData(
   const availableTeachers = teachers.map((t) => ({
     id: t.id,
     fullName: t.fullName,
+    nickname: t.nickname,
     phoneNumber: t.phoneNumber,
     gender: t.gender,
     organizationName: t.organization?.name || null,
@@ -532,6 +546,7 @@ export async function getClassDetail(
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         gender: true,
         phoneNumber: true,
         avatarUrl: true,
@@ -636,6 +651,7 @@ export async function getClassDetail(
       ? {
           id: rawClass.homeroomTeacher.id,
           fullName: rawClass.homeroomTeacher.fullName,
+          nickname: rawClass.homeroomTeacher.nickname,
           phoneNumber: rawClass.homeroomTeacher.phoneNumber,
           gender: rawClass.homeroomTeacher.gender,
           avatarUrl: rawClass.homeroomTeacher.avatarUrl,
@@ -776,6 +792,7 @@ export async function getStudentClassData(studentUserId: string): Promise<Studen
           select: {
             id: true,
             fullName: true,
+            nickname: true,
             gender: true,
             avatarUrl: true,
           },
@@ -832,7 +849,7 @@ export async function getStudentClassData(studentUserId: string): Promise<Studen
     status: true,
     teachers: {
       where: { isPrimary: true },
-      include: { teacher: { select: { fullName: true } } },
+      include: { teacher: { select: { fullName: true, nickname: true } } },
       take: 1,
     },
     attendanceSessions: {
@@ -962,6 +979,7 @@ export async function getStudentClassData(studentUserId: string): Promise<Studen
           ? {
               id: rawClass.homeroomTeacher.id,
               fullName: rawClass.homeroomTeacher.fullName,
+              nickname: rawClass.homeroomTeacher.nickname,
               phoneNumber: rawClass.homeroomTeacher.phoneNumber,
               gender: rawClass.homeroomTeacher.gender,
               avatarUrl: rawClass.homeroomTeacher.avatarUrl,
@@ -983,10 +1001,17 @@ export async function getStudentClassData(studentUserId: string): Promise<Studen
       }
     : null;
 
+  const classmateRoster = [
+    { id: student.id, fullName: student.fullName, nickname: student.nickname },
+    ...rawClassmates,
+  ];
+  const classmateDisplayMap = buildDisambiguatedDisplayNameMap(classmateRoster);
+
   return {
     student: {
       id: student.id,
       fullName: student.fullName,
+      nickname: student.nickname,
       avatarUrl: student.avatarUrl,
       gender: student.gender,
       organization: student.organization
@@ -1016,7 +1041,10 @@ export async function getStudentClassData(studentUserId: string): Promise<Studen
     },
     classData,
     homeroomTeacher: classData?.homeroomTeacher || null,
-    classmates: rawClassmates,
+    classmates: rawClassmates.map((cm) => ({
+      ...cm,
+      displayName: classmateDisplayMap.get(cm.id) || getBaseDisplayName(cm),
+    })),
     schedules: rawSchedules.map((s) => {
       const attRecord = s.attendanceSessions?.flatMap((sess) => sess.records)?.[0];
       return {
@@ -1028,7 +1056,9 @@ export async function getStudentClassData(studentUserId: string): Promise<Studen
         startTime: s.startTime,
         endTime: s.endTime,
         status: s.status,
-        teacherName: s.teachers[0]?.teacher.fullName || null,
+        teacherName: s.teachers[0]?.teacher
+          ? getBaseDisplayName(s.teachers[0].teacher)
+          : null,
         attendanceStatus: attRecord?.status || null,
         attendanceMethod: attRecord?.method || null,
         checkInTime: attRecord?.checkInTime || null,
@@ -1116,6 +1146,7 @@ export async function getHomeroomTeacherClassData(
           select: {
             id: true,
             fullName: true,
+            nickname: true,
             gender: true,
             phoneNumber: true,
             avatarUrl: true,
@@ -1126,6 +1157,7 @@ export async function getHomeroomTeacherClassData(
                   select: {
                     id: true,
                     fullName: true,
+                    nickname: true,
                     phoneNumber: true,
                   },
                 },
@@ -1215,6 +1247,8 @@ export async function getHomeroomTeacherClassData(
         }),
       ]);
 
+      const studentDisplayMap = buildDisambiguatedDisplayNameMap(studentsRaw);
+
       const students: HomeroomStudentItem[] = studentsRaw.map((s) => {
         const totalSessions = s.attendanceRecords.length;
         const attendedSessions = s.attendanceRecords.filter((a) =>
@@ -1226,6 +1260,8 @@ export async function getHomeroomTeacherClassData(
         return {
           id: s.id,
           fullName: s.fullName,
+          nickname: s.nickname,
+          displayName: studentDisplayMap.get(s.id) || getBaseDisplayName(s),
           gender: s.gender,
           phoneNumber: s.phoneNumber,
           avatarUrl: s.avatarUrl,
@@ -1234,6 +1270,7 @@ export async function getHomeroomTeacherClassData(
             parent: {
               id: p.parent.id,
               fullName: p.parent.fullName,
+              nickname: p.parent.nickname,
               phoneNumber: p.parent.phoneNumber,
             },
           })),
@@ -1277,6 +1314,7 @@ export async function getHomeroomTeacherClassData(
           ? {
               id: cls.homeroomTeacher.id,
               fullName: cls.homeroomTeacher.fullName,
+              nickname: cls.homeroomTeacher.nickname,
               phoneNumber: cls.homeroomTeacher.phoneNumber,
               gender: cls.homeroomTeacher.gender,
               avatarUrl: cls.homeroomTeacher.avatarUrl,
@@ -1316,6 +1354,7 @@ export async function getHomeroomTeacherClassData(
     teacherInfo: {
       id: teacher.id,
       fullName: teacher.fullName,
+      nickname: teacher.nickname,
       organizationName: teacher.organization?.name || null,
     },
   };
@@ -1438,7 +1477,7 @@ async function fetchChildClassOverview(
     targetClasses: { select: { classId: true } },
     teachers: {
       where: { isPrimary: true },
-      include: { teacher: { select: { fullName: true } } },
+      include: { teacher: { select: { fullName: true, nickname: true } } },
       take: 1,
     },
     attendanceSessions: {
@@ -1477,7 +1516,7 @@ async function fetchChildClassOverview(
       },
       include: {
         assignment: true,
-        student: { select: { fullName: true } },
+        student: { select: { fullName: true, nickname: true } },
       },
       orderBy: { submittedAt: 'desc' },
       take: 5,
@@ -1524,7 +1563,7 @@ async function fetchChildClassOverview(
     assignmentId: s.assignmentId,
     taskTitle: s.assignment.title,
     taskType: s.assignment.taskType,
-    studentName: s.student.fullName,
+    studentName: child.displayName || getBaseDisplayName(s.student),
     submittedAt: s.submittedAt,
     submissionText: s.submissionText,
     mediaFileUrl: s.mediaFileUrl,
@@ -1544,7 +1583,9 @@ async function fetchChildClassOverview(
       targetScope: s.targetScope,
       isCombined: s.targetClasses.length > 1 || (s.targetClasses.length > 0 && Boolean(s.classId)),
       className: s.class?.name || null,
-      teacherName: s.teachers?.[0]?.teacher.fullName || null,
+      teacherName: s.teachers?.[0]?.teacher
+        ? getBaseDisplayName(s.teachers[0].teacher)
+        : null,
       attendanceStatus: attRecord?.status || null,
       attendanceMethod: attRecord?.method || null,
       checkInTime: attRecord?.checkInTime || null,
@@ -1591,6 +1632,7 @@ async function fetchChildClassOverview(
           ? {
               id: rawClass.homeroomTeacher.id,
               fullName: rawClass.homeroomTeacher.fullName,
+              nickname: rawClass.homeroomTeacher.nickname,
               phoneNumber: rawClass.homeroomTeacher.phoneNumber,
               gender: rawClass.homeroomTeacher.gender,
               avatarUrl: rawClass.homeroomTeacher.avatarUrl,
@@ -1647,9 +1689,16 @@ export async function getParentClassData(
     orderBy: { createdAt: 'asc' },
   });
 
+  const childDisplayMap = buildDisambiguatedDisplayNameMap(
+    relations.map((r) => r.student)
+  );
+
   const children: ParentChildItem[] = relations.map((r) => ({
     id: r.student.id,
     fullName: r.student.fullName,
+    nickname: r.student.nickname,
+    displayName:
+      childDisplayMap.get(r.student.id) || getBaseDisplayName(r.student),
     gender: r.student.gender,
     avatarUrl: r.student.avatarUrl,
     relationshipType: r.relationshipType,

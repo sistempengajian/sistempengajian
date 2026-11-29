@@ -16,6 +16,7 @@ import {
 } from '@/components/kelas/types';
 import { requireProtectedAuth } from '@/lib/auth';
 import { resolveGlobalActiveRole } from '@/lib/role-context-server';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 export const metadata: Metadata = {
   title: 'Kelas Pengajian | Sistem Pengajian',
@@ -32,6 +33,7 @@ export default async function KelasPage({ searchParams }: PageProps) {
   const currentUser = {
     id: dbUser.id,
     fullName: dbUser.fullName,
+    nickname: dbUser.nickname,
     organizationId: dbUser.organizationId,
     generationId: dbUser.generationId,
     roles: dbUser.roles,
@@ -192,7 +194,7 @@ export default async function KelasPage({ searchParams }: PageProps) {
       roleDataMap={roleDataMap}
       initialStudentTab={initialStudentTab}
       initialTeacherTab={initialTeacherTab}
-      userName={currentUser.fullName}
+      userName={getBaseDisplayName(currentUser)}
     />
   );
 }

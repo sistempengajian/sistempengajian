@@ -24,6 +24,7 @@ import { requireProtectedAuth } from '@/lib/auth';
 import { getClassDetail } from '../queries';
 import { ClassNotificationSettingsCard } from '@/components/kelas/ClassNotificationSettingsCard';
 import PageContainer from '@/components/ui/PageContainer';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 
 interface PageProps {
   params: Promise<{ id: string }>;
@@ -156,7 +157,10 @@ export default async function DetailKelasPage({ params }: PageProps) {
           {classData.homeroomTeacher ? (
             <div>
               <h3 className="text-base font-bold text-slate-900">
-                {classData.homeroomTeacher.fullName}
+                <FormalNameWithNickname
+                  fullName={classData.homeroomTeacher.fullName}
+                  nickname={classData.homeroomTeacher.nickname}
+                />
               </h3>
               <p className="text-xs text-slate-500">
                 {classData.homeroomTeacher.phoneNumber ? (
@@ -247,7 +251,10 @@ export default async function DetailKelasPage({ params }: PageProps) {
                 </div>
                 <div className="min-w-0 flex-1">
                   <h4 className="text-xs font-bold text-slate-800 truncate">
-                    {student.fullName}
+                    <FormalNameWithNickname
+                      fullName={student.fullName}
+                      nickname={student.nickname}
+                    />
                   </h4>
                   <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
                     <span>{student.gender === 'MALE' ? 'Ikhwan' : 'Akhwat'}</span>

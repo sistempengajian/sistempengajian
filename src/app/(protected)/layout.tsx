@@ -7,6 +7,7 @@ import { ActiveRoleProvider } from '@/components/navigation/ActiveRoleContext';
 import { IslamicMandalaBackdrop } from '@/components/ui/IslamicDecorations';
 import { getRoleTheme } from '@/lib/theme';
 import { requireProtectedAuth } from '@/lib/auth';
+import { getBaseDisplayName } from '@/lib/student-name';
 import { getCachedHeaderNotifications } from '@/app/(protected)/dashboard/queries';
 import {
   buildGlobalRoleItems,
@@ -25,7 +26,7 @@ export default async function ProtectedLayout({
   const { dbUser } = await requireProtectedAuth();
 
   const roleCodes: string[] = dbUser.roles.map((r) => r.role);
-  const fullName: string = dbUser.fullName;
+  const displayName: string = getBaseDisplayName(dbUser);
 
   const roleSignals = await getCachedUserRoleSignals(dbUser.id);
   const { items: availableRoles } = buildGlobalRoleItems({
@@ -77,7 +78,7 @@ export default async function ProtectedLayout({
         <AppHeader
           roleTheme={roleTheme}
           roleCodes={effectiveRoleCodes}
-          userName={fullName}
+          userName={displayName}
           notifications={notifications}
         />
 

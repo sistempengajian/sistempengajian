@@ -28,6 +28,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ParentClassData } from '../types';
+import { getBaseDisplayName, getDisplayName } from '@/lib/student-name';
 import CustomSelect from '@/components/ui/CustomSelect';
 import { formatWhatsAppUrl, displayPhoneNumber } from '@/lib/whatsapp';
 
@@ -153,9 +154,14 @@ export default function ParentClassView({ data }: ParentClassViewProps) {
     }
   };
 
+  const activeChildName = activeChild ? getDisplayName(activeChild) : '';
+  const teacherDisplayName = currentHomeroomTeacher
+    ? getBaseDisplayName(currentHomeroomTeacher)
+    : null;
+
   // Pre-filled WhatsApp message to homeroom teacher
-  const teacherWaGreeting = `Assalamu'alaikum Warahmatullahi Wabarakatuh Ustadz/Ustadzah ${currentHomeroomTeacher?.fullName || 'Wali Kelas'
-    }, saya orang tua dari ananda ${activeChild?.fullName || 'santri'} di ${currentChildClass?.name || 'kelas pengajian'
+  const teacherWaGreeting = `Assalamu'alaikum Warahmatullahi Wabarakatuh Ustadz/Ustadzah ${teacherDisplayName || 'Wali Kelas'
+    }, saya orang tua dari ananda ${activeChildName || 'santri'} di ${currentChildClass?.name || 'kelas pengajian'
     }. Mohon izin koordinasi mengenai ananda...`;
 
   const teacherWaUrl = formatWhatsAppUrl(currentHomeroomTeacher?.phoneNumber, teacherWaGreeting);
@@ -185,11 +191,11 @@ export default function ParentClassView({ data }: ParentClassViewProps) {
             <div className="flex items-center justify-between bg-white/90 backdrop-blur-md p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-2xs hover:border-indigo-200 transition-all">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-2xl bg-indigo-50 border border-indigo-200/70 text-indigo-700 font-extrabold flex items-center justify-center shrink-0 text-sm shadow-2xs">
-                  {activeChild?.fullName ? activeChild.fullName.slice(0, 2).toUpperCase() : 'AN'}
+                  {activeChildName ? activeChildName.slice(0, 2).toUpperCase() : 'AN'}
                 </div>
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-slate-900 truncate">
-                    {activeChild?.fullName}
+                    {activeChildName}
                   </p>
                 </div>
               </div>
@@ -221,7 +227,7 @@ export default function ParentClassView({ data }: ParentClassViewProps) {
                   title={children.length > 1 ? 'Klik untuk ganti ananda' : undefined}
                 >
                   <Users className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>{activeChild?.fullName}</span>
+                  <span>{activeChildName}</span>
                 </button>
                 {activeChild?.generation && (
                   <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200/60">
@@ -296,8 +302,8 @@ export default function ParentClassView({ data }: ParentClassViewProps) {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start sm:items-center gap-3.5">
                 <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-indigo-50 text-indigo-700 border border-indigo-200/70 flex items-center justify-center text-lg sm:text-xl font-extrabold shrink-0 shadow-2xs">
-                  {currentHomeroomTeacher ? (
-                    currentHomeroomTeacher.fullName.charAt(0).toUpperCase()
+                  {teacherDisplayName ? (
+                    teacherDisplayName.charAt(0).toUpperCase()
                   ) : (
                     <School className="w-6 h-6 text-indigo-600" />
                   )}
@@ -305,11 +311,11 @@ export default function ParentClassView({ data }: ParentClassViewProps) {
                 <div className="space-y-0.5">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/70">
-                      Wali Kelas {activeChild?.fullName}
+                      Wali Kelas {activeChildName}
                     </span>
                   </div>
                   <h3 className="text-base sm:text-lg font-bold text-slate-900">
-                    {currentHomeroomTeacher?.fullName || 'Belum Ditugaskan'}
+                    {teacherDisplayName || 'Belum Ditugaskan'}
                   </h3>
                   <p className="text-xs text-slate-500 flex items-center gap-1.5">
                     <Phone className="w-3.5 h-3.5 text-slate-400" />
@@ -395,7 +401,7 @@ export default function ParentClassView({ data }: ParentClassViewProps) {
               <div className="flex items-center gap-2">
                 <CalendarDays className="w-4 h-4 text-indigo-600" />
                 <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                  Sesi Pengajian {activeChild?.fullName}
+                  Sesi Pengajian {activeChildName}
                 </h3>
               </div>
               <Link
@@ -775,11 +781,11 @@ export default function ParentClassView({ data }: ParentClassViewProps) {
                           : 'bg-indigo-50 text-indigo-700 border-indigo-100'
                           }`}
                       >
-                        {child.fullName.slice(0, 2).toUpperCase()}
+                        {getDisplayName(child).slice(0, 2).toUpperCase()}
                       </div>
                       <div className="min-w-0 truncate">
                         <p className="text-sm font-bold text-slate-900 truncate">
-                          {child.fullName}
+                          {getDisplayName(child)}
                         </p>
                         <p className="text-xs text-slate-500 mt-0.5 truncate">
                           {childClass} {childOrg ? `• ${childOrg}` : ''}

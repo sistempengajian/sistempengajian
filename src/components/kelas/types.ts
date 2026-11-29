@@ -3,6 +3,7 @@ import { TierLevel, OrganizationType, UserRole, Gender } from '@prisma/client';
 export interface ClassTeacherInfo {
   id: string;
   fullName: string;
+  nickname?: string | null;
   phoneNumber: string | null;
   gender: Gender;
   avatarUrl: string | null;
@@ -123,6 +124,7 @@ export interface ClassFormReferenceData {
   availableTeachers: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     phoneNumber: string | null;
     gender: Gender;
     organizationName: string | null;
@@ -138,6 +140,8 @@ export interface ClassDetailData {
   students: {
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
     gender: Gender;
     phoneNumber: string | null;
     avatarUrl: string | null;
@@ -171,6 +175,7 @@ export interface StudentClassData {
   student: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     avatarUrl: string | null;
     gender: Gender;
     organization: ClassOrganizationInfo | null;
@@ -185,6 +190,8 @@ export interface StudentClassData {
   classmates: {
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
     gender: Gender;
     avatarUrl: string | null;
   }[];
@@ -228,6 +235,8 @@ export interface StudentClassData {
 export interface HomeroomStudentItem {
   id: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string | null;
   gender: Gender;
   phoneNumber: string | null;
   avatarUrl: string | null;
@@ -235,6 +244,7 @@ export interface HomeroomStudentItem {
     parent: {
       id: string;
       fullName: string;
+      nickname?: string | null;
       phoneNumber: string | null;
     };
     relationshipType: string;
@@ -271,6 +281,7 @@ export interface HomeroomTeacherClassData {
   teacherInfo: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     organizationName: string | null;
   };
 }
@@ -278,6 +289,8 @@ export interface HomeroomTeacherClassData {
 export interface ParentChildItem {
   id: string;
   fullName: string;
+  nickname?: string | null;
+  displayName?: string | null;
   gender: Gender;
   avatarUrl: string | null;
   relationshipType: string;

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { TierLevel } from '@prisma/client';
 import { ClassWithRelations } from './types';
+import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 
 interface ClassCardProps {
   classData: ClassWithRelations;
@@ -140,7 +141,14 @@ export default function ClassCard({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-bold text-slate-800 truncate">
-                {homeroomTeacher ? homeroomTeacher.fullName : 'Belum Ditugaskan'}
+                {homeroomTeacher ? (
+                  <FormalNameWithNickname
+                    fullName={homeroomTeacher.fullName}
+                    nickname={homeroomTeacher.nickname}
+                  />
+                ) : (
+                  'Belum Ditugaskan'
+                )}
               </span>
             </div>
             <span className="text-xs text-slate-500 block truncate">

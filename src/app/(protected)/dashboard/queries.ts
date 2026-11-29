@@ -5,6 +5,7 @@ import { formatWibDate, formatWibTime } from '@/lib/utils';
 import { parseAssignmentConfig } from '@/lib/assignmentConfig';
 import { ScheduleStatus, ScheduleType, TierLevel, UserRole } from '@prisma/client';
 import { unstable_cache } from 'next/cache';
+import { getBaseDisplayName, buildDisambiguatedDisplayNameMap } from '@/lib/student-name';
 
 export interface UpcomingScheduleItem {
   id: string;
@@ -317,6 +318,7 @@ export async function getUpcomingSchedulesForUser({
               select: {
                 id: true,
                 fullName: true,
+                nickname: true,
               },
             },
           },
@@ -738,6 +740,7 @@ export async function getChildrenProgressMetrics(
     student: {
       id: string;
       fullName: string;
+      nickname?: string | null;
       organizationId?: string | null;
       organization?: {
         parentId?: string | null;
@@ -753,8 +756,14 @@ export async function getChildrenProgressMetrics(
 
   if (!childrenList || childrenList.length === 0) return result;
 
+  const displayNameMap = buildDisambiguatedDisplayNameMap(
+    childrenList.map((c) => c.student),
+    (s) => s.id
+  );
+
   await Promise.all(
     childrenList.map(async ({ student }) => {
+      const displayName = displayNameMap.get(student.id) || getBaseDisplayName(student);
       try {
         const childOrgIds = [
           student.organizationId,
@@ -770,7 +779,7 @@ export async function getChildrenProgressMetrics(
 
         result[student.id] = {
           studentId: student.id,
-          fullName: student.fullName,
+          fullName: displayName,
           generationName: student.generation?.name,
           completedChecklists: computed.overall.completed,
           totalChecklists: computed.overall.total,
@@ -789,7 +798,7 @@ export async function getChildrenProgressMetrics(
         console.error(`Error computing metrics for child ${student.id}:`, err);
         result[student.id] = {
           studentId: student.id,
-          fullName: student.fullName,
+          fullName: displayName,
           generationName: student.generation?.name,
           completedChecklists: 0,
           totalChecklists: 0,
