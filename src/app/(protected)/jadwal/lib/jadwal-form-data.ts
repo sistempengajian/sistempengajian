@@ -21,6 +21,7 @@ const TEACHER_ELIGIBLE_ROLES: UserRole[] = [
 export interface JadwalFormTeacher {
   id: string;
   fullName: string;
+  nickname?: string | null;
   organizationId: string | null;
 }
 
@@ -192,6 +193,7 @@ export async function fetchJadwalFormData({
           select: {
             id: true,
             fullName: true,
+            nickname: true,
             organizationId: true,
           },
           orderBy: { fullName: 'asc' },

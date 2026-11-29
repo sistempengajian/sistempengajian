@@ -37,10 +37,12 @@ import {
   shuffleFisherYates,
   type RollingScopedOrganization,
 } from '../rolling-shared/rollingTheme';
+import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 
 interface TeacherOption {
   id: string;
   fullName: string;
+  nickname?: string | null;
   avatarUrl?: string | null;
   organizationId?: string | null;
   organization?: { id: string; name: string; type: string } | null;
@@ -239,6 +241,7 @@ export default function UnifiedProgramFormModal({
                       teacher: {
                         id: it.teacher.id,
                         fullName: it.teacher.fullName,
+                        nickname: it.teacher.nickname,
                         avatarUrl: it.teacher.avatarUrl,
                         organizationId: it.teacher.organizationId,
                         organization: it.teacher.organization,
@@ -247,6 +250,7 @@ export default function UnifiedProgramFormModal({
                         ? {
                             id: it.substituteTeacher.id,
                             fullName: it.substituteTeacher.fullName,
+                            nickname: it.substituteTeacher.nickname,
                             avatarUrl: it.substituteTeacher.avatarUrl,
                             organizationId: it.substituteTeacher.organizationId,
                             organization: it.substituteTeacher.organization,
@@ -393,7 +397,7 @@ export default function UnifiedProgramFormModal({
         ? allTeachers
         : scopedTeachers;
     const q = teacherSearchQuery.trim().toLowerCase();
-    return pool.filter((t) => !q || t.fullName.toLowerCase().includes(q));
+    return pool.filter((t) => !q || matchesNameQuery(t, q));
   }, [
     includeAllUnitTeachers,
     scopedTeachers,
@@ -1037,7 +1041,7 @@ export default function UnifiedProgramFormModal({
                                     >
                                       <span className="truncate">
                                         {slot.teacher
-                                          ? slot.teacher.fullName
+                                          ? getBaseDisplayName(slot.teacher)
                                           : `Pilih Ustadz ${
                                               teachersPerSession > 1
                                                 ? `#${sIdx + 1}`
@@ -1054,7 +1058,7 @@ export default function UnifiedProgramFormModal({
                                         <>
                                           <span className="text-amber-700 font-medium flex items-center gap-1 truncate">
                                             <UserCheck className="w-3 h-3 shrink-0" />
-                                            Badal: {slot.substitute.fullName}
+                                            Badal: {getBaseDisplayName(slot.substitute)}
                                           </span>
                                           <button
                                             type="button"
@@ -1467,7 +1471,7 @@ export default function UnifiedProgramFormModal({
                   >
                     <div className="min-w-0">
                       <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                        {t.fullName}
+                        {getBaseDisplayName(t)}
                       </p>
                       <p className="text-xs text-slate-500 truncate">
                         {t.organization?.name || 'Pusat'}

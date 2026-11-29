@@ -1,6 +1,7 @@
 import { ScheduleStatus, TierLevel } from '@prisma/client';
 import type { RoleTheme } from '@/lib/theme';
 import type { ScheduleItem } from './ScheduleCard';
+import { matchesNameQuery } from '@/lib/student-name';
 
 export type StatusFilterValue = 'PENDING' | ScheduleStatus;
 export type RoleScopeFilterValue = 'TEACHING' | 'HOMEROOM';
@@ -174,14 +175,14 @@ export function applyScheduleFilters(
 
   return schedules.filter((sch) => {
     if (normalizedQuery) {
-      const teacherMatch = sch.teachers?.some((t) =>
-        t.teacher?.fullName.toLowerCase().includes(normalizedQuery)
+      const teacherMatch = sch.teachers?.some(
+        (t) => t.teacher && matchesNameQuery(t.teacher, normalizedQuery)
       );
       const titleMatch = sch.title.toLowerCase().includes(normalizedQuery);
       const venueMatch = sch.venuePlaceName.toLowerCase().includes(normalizedQuery);
       const classMatch = sch.class?.name.toLowerCase().includes(normalizedQuery) || false;
       const studentMatch = sch.connectedStudents?.some((s) =>
-        s.fullName.toLowerCase().includes(normalizedQuery)
+        matchesNameQuery(s, normalizedQuery)
       );
       const targetClassMatch = sch.targetClasses?.some((tc) =>
         tc.class.name.toLowerCase().includes(normalizedQuery)

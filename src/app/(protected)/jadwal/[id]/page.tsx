@@ -24,6 +24,10 @@ import {
   getScopedRoleCodesForTab,
 } from '@/lib/role-context';
 import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
+import {
   getCachedUserRoleSignals,
   resolveGlobalActiveRole,
 } from '@/lib/role-context-server';
@@ -126,6 +130,7 @@ export default async function ScheduleDetailPage({
             select: {
               id: true,
               fullName: true,
+              nickname: true,
               avatarUrl: true,
             },
           },
@@ -142,7 +147,7 @@ export default async function ScheduleDetailPage({
       class: {
         include: {
           generation: true,
-          homeroomTeacher: { select: { id: true, fullName: true } },
+          homeroomTeacher: { select: { id: true, fullName: true, nickname: true } },
         },
       },
       targetClasses: {
@@ -505,6 +510,7 @@ export default async function ScheduleDetailPage({
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         avatarUrl: true,
       },
     });
@@ -770,7 +776,7 @@ export default async function ScheduleDetailPage({
     if (isStudentTab || (!isParentTab && isSantri)) {
       personalStudents.push({
         id: userProfile.id,
-        fullName: userProfile.fullName,
+        fullName: getBaseDisplayName(userProfile),
         avatarUrl: userProfile.avatarUrl,
         generationId: userProfile.generationId || null,
         generationName: userProfile.generation?.name || null,
@@ -782,6 +788,8 @@ export default async function ScheduleDetailPage({
       const childStudents = userProfile.children
         .map((c) => c.student)
         .filter(Boolean);
+
+      const childDisplayNameMap = buildDisambiguatedDisplayNameMap(childStudents);
 
       const matchingChildren = childStudents.filter((cs) =>
         doesParticipantMatchSchedule(
@@ -811,7 +819,7 @@ export default async function ScheduleDetailPage({
           }
           personalStudents.push({
             id: cs.id,
-            fullName: cs.fullName,
+            fullName: childDisplayNameMap.get(cs.id) || getBaseDisplayName(cs),
             avatarUrl: cs.avatarUrl,
             generationId: cs.generationId || null,
             generationName: cs.generation?.name || null,
@@ -824,7 +832,7 @@ export default async function ScheduleDetailPage({
     if (personalStudents.length === 0) {
       personalStudents.push({
         id: userProfile.id,
-        fullName: userProfile.fullName,
+        fullName: getBaseDisplayName(userProfile),
         avatarUrl: userProfile.avatarUrl,
         generationId: userProfile.generationId || null,
         generationName: userProfile.generation?.name || null,

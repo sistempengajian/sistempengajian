@@ -14,6 +14,7 @@ import CustomSelect from '@/components/ui/CustomSelect';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import type { AvailableTeacher } from '../InteractiveCalendar';
+import { getBaseDisplayName } from '@/lib/student-name';
 import {
   DETAIL_SHORT_DATE_FORMATTER,
   DETAIL_TIME_FORMATTER,
@@ -56,7 +57,7 @@ export function BadalDelegationModal({
         .filter((t) => !assignedTeacherIds.includes(t.id))
         .map((t) => ({
           value: t.id,
-          label: t.fullName,
+          label: getBaseDisplayName(t),
         })),
     [availableTeachers, assignedTeacherIds]
   );

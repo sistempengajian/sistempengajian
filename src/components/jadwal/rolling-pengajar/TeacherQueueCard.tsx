@@ -13,6 +13,7 @@ import {
   HelpCircle
 } from 'lucide-react';
 import { SelectedTeacherInfo } from './TeacherSelectModal';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 export interface TeacherSlotState {
   teacher: SelectedTeacherInfo | null;
@@ -167,18 +168,18 @@ export default function TeacherQueueCard({
                   {teacher.avatarUrl ? (
                     <img
                       src={teacher.avatarUrl}
-                      alt={teacher.fullName}
+                      alt={getBaseDisplayName(teacher)}
                       className="w-10 h-10 rounded-xl object-cover border border-sky-200 shrink-0"
                     />
                   ) : (
                     <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-100 to-indigo-100 text-sky-800 font-extrabold text-xs flex items-center justify-center border border-sky-200/60 shrink-0 shadow-2xs">
-                      {teacher.fullName.slice(0, 2).toUpperCase()}
+                      {getBaseDisplayName(teacher).slice(0, 2).toUpperCase()}
                     </div>
                   )}
 
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <h5 className="font-bold text-xs sm:text-sm text-slate-900 leading-snug truncate">
-                      {teacher.fullName}
+                      {getBaseDisplayName(teacher)}
                     </h5>
                     <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
                       <span className="truncate">{teacher.organization?.name || 'Pusat'}</span>
@@ -206,7 +207,7 @@ export default function TeacherQueueCard({
                         </span>
                         <div className="min-w-0">
                           <p className="font-bold text-xs text-slate-900 truncate">
-                            {substitute.fullName}
+                            {getBaseDisplayName(substitute)}
                           </p>
                           <p className="text-xs text-slate-500 truncate">
                             {substitute.organization?.name || 'Pusat'}

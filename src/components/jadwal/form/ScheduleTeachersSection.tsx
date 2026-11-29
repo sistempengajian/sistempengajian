@@ -11,6 +11,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { AvailableTeacher } from '../InteractiveCalendar';
+import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 import {
   FIELD_INPUT_CLASS,
   type ScheduleFormAccent,
@@ -54,7 +55,7 @@ export default function ScheduleTeachersSection({
   const teacherNameMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const t of allTeachers) {
-      map.set(t.id, t.fullName);
+      map.set(t.id, getBaseDisplayName(t));
     }
     return map;
   }, [allTeachers]);
@@ -71,7 +72,7 @@ export default function ScheduleTeachersSection({
     return baseTeacherPool.filter((t) => {
       if (selectedTeacherIds.includes(t.id)) return false;
       if (!q) return true;
-      return t.fullName.toLowerCase().includes(q);
+      return matchesNameQuery(t, q);
     });
   }, [baseTeacherPool, selectedTeacherIds, teacherQuery]);
 
@@ -80,7 +81,7 @@ export default function ScheduleTeachersSection({
     return allTeachers.filter((t) => {
       if (selectedTeacherIds.includes(t.id)) return false;
       if (!q) return true;
-      return t.fullName.toLowerCase().includes(q);
+      return matchesNameQuery(t, q);
     });
   }, [allTeachers, selectedTeacherIds, badalQuery]);
 
@@ -219,7 +220,7 @@ export default function ScheduleTeachersSection({
                     }}
                     className="w-full min-h-[42px] px-3 py-2 text-left text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
                   >
-                    <span className="truncate">{t.fullName}</span>
+                    <span className="truncate">{getBaseDisplayName(t)}</span>
                     <Plus className="w-4 h-4 text-slate-400 shrink-0" />
                   </button>
                 ))
@@ -299,7 +300,7 @@ export default function ScheduleTeachersSection({
                           }}
                           className="w-full min-h-[38px] px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-amber-50/70 cursor-pointer"
                         >
-                          {t.fullName}
+                          {getBaseDisplayName(t)}
                         </button>
                       ))
                     )}

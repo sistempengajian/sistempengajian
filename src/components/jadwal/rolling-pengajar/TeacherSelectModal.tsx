@@ -17,10 +17,12 @@ import {
 } from 'lucide-react';
 import type { TierLevel } from '@prisma/client';
 import { getAvailableTeachersForRolling } from '@/app/(protected)/jadwal/rolling-pengajar/actions';
+import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 
 export interface SelectedTeacherInfo {
   id: string;
   fullName: string;
+  nickname?: string | null;
   avatarUrl?: string | null;
   gender?: string;
   phoneNumber?: string | null;
@@ -86,7 +88,7 @@ export default function TeacherSelectModal({
       // Filter teks nama & nomor telepon
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const matchName = teacher.fullName.toLowerCase().includes(q);
+        const matchName = matchesNameQuery(teacher, q);
         const matchPhone = teacher.phoneNumber?.toLowerCase().includes(q);
         if (!matchName && !matchPhone) return false;
       }
@@ -304,12 +306,12 @@ export default function TeacherSelectModal({
                         {teacher.avatarUrl ? (
                           <img
                             src={teacher.avatarUrl}
-                            alt={teacher.fullName}
+                            alt={getBaseDisplayName(teacher)}
                             className="w-10 h-10 rounded-xl object-cover border border-slate-200"
                           />
                         ) : (
                           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-100 to-indigo-100 text-sky-800 font-extrabold text-sm flex items-center justify-center border border-sky-200/60 shadow-2xs">
-                            {teacher.fullName.slice(0, 2).toUpperCase()}
+                            {getBaseDisplayName(teacher).slice(0, 2).toUpperCase()}
                           </div>
                         )}
                         {isSelected && maxSelectCount > 1 && (
@@ -321,7 +323,7 @@ export default function TeacherSelectModal({
 
                       <div className="min-w-0 space-y-1">
                         <h4 className="font-bold text-xs sm:text-sm text-slate-900 leading-tight truncate">
-                          {teacher.fullName}
+                          {getBaseDisplayName(teacher)}
                         </h4>
 
                         <div className="flex flex-wrap items-center gap-1.5 text-xs">

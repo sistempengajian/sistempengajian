@@ -26,6 +26,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { RollingTargetScope } from '@prisma/client';
+import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 import {
   deleteRollingPengajian,
   duplicateRollingPengajian,
@@ -173,9 +174,7 @@ export default function UnifiedRollingHub({
         item.teacherRolling?.name?.toLowerCase().includes(q) ||
         item.materialRolling?.name?.toLowerCase().includes(q) ||
         item.teacherRolling?.queues?.some((qu: any) =>
-          qu.items?.some((it: any) =>
-            it.teacher?.fullName?.toLowerCase().includes(q)
-          )
+          qu.items?.some((it: any) => it.teacher && matchesNameQuery(it.teacher, q))
         ) ||
         item.targetClasses?.some((tc: any) =>
           tc.class?.name?.toLowerCase().includes(q)
@@ -617,8 +616,9 @@ export default function UnifiedRollingHub({
                           Ustadz ({getIntervalLabel(item.teacherRolling?.rollingType || 'PER_PENGAJIAN')}):
                         </span>
                         {queues.slice(0, 6).map((q: any, qIdx: number) => {
-                          const tName =
-                            q.items?.[0]?.teacher?.fullName || `Antrean #${q.stepOrder}`;
+                          const tName = q.items?.[0]?.teacher
+                            ? getBaseDisplayName(q.items[0].teacher)
+                            : `Antrean #${q.stepOrder}`;
                           const isNext =
                             Boolean(item.lastGeneratedSummary) && qIdx === nextIdx;
                           return (

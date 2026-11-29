@@ -36,6 +36,7 @@ import {
   type PreviewInput,
   type RollingBatchConflictItem,
 } from '@/app/(protected)/jadwal/rolling-jadwal/actions';
+import { getBaseDisplayName } from '@/lib/student-name';
 import {
   addDaysToWibDateStr,
   addMinutesToWibTime,
@@ -758,7 +759,9 @@ export default function RollingScheduleGeneratorModal({
                           {selectedBlueprint.teacherRolling.queues.map((q, idx) => (
                             <option key={q.stepOrder} value={idx}>
                               Antrean #{q.stepOrder} —{' '}
-                              {q.items[0]?.teacher?.fullName || q.title}
+                              {q.items[0]?.teacher
+                                ? getBaseDisplayName(q.items[0].teacher)
+                                : q.title}
                             </option>
                           ))}
                         </select>

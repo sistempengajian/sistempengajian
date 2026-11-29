@@ -28,11 +28,13 @@ import ScheduleChangeNotificationModal, {
 } from './ScheduleChangeNotificationModal';
 import { useToast } from '@/components/ui/Toast';
 import type { RoleTheme } from '@/lib/theme';
+import { getBaseDisplayName, getDisplayName } from '@/lib/student-name';
 
 export interface TeacherRelation {
   teacher: {
     id: string;
     fullName: string;
+    nickname?: string | null;
     avatarUrl?: string | null;
   };
   isPrimary: boolean;
@@ -104,6 +106,8 @@ export interface ScheduleItem {
   connectedStudents?: {
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
   }[];
   connectedClasses?: string[];
 }
@@ -113,7 +117,7 @@ interface ScheduleCardProps {
   canManage: boolean;
   canPropose?: boolean;
   currentUserId?: string | null;
-  availableTeachers?: { id: string; fullName: string }[];
+  availableTeachers?: { id: string; fullName: string; nickname?: string | null }[];
   activeRole?: 'manage' | 'teacher' | 'parent' | 'student';
   roleKey?: RoleTheme['roleKey'];
   onEdit: (schedule: ScheduleItem) => void;
@@ -220,8 +224,10 @@ function ScheduleCard({
   const substituteTeachers = schedule.teachers.filter((t) => t.isSubstitute);
   const hasBadal = substituteTeachers.length > 0;
   const displayedTeacherName = hasBadal
-    ? substituteTeachers[0].teacher.fullName
-    : primaryTeacher?.fullName || 'Belum Ditentukan';
+    ? getBaseDisplayName(substituteTeachers[0].teacher)
+    : primaryTeacher
+      ? getBaseDisplayName(primaryTeacher)
+      : 'Belum Ditentukan';
   const additionalTeachersCount =
     substituteTeachers.length > 1
       ? coTeachers.length + (substituteTeachers.length - 1)
@@ -342,7 +348,7 @@ function ScheduleCard({
             >
               <CircleUser className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
               <span className="truncate max-w-[170px] sm:max-w-[220px]">
-                {connectedStudents[0]?.fullName}
+                {connectedStudents[0] ? getDisplayName(connectedStudents[0]) : ''}
               </span>
               {connectedStudents.length > 1 && (
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-indigo-200/80 text-indigo-900 text-[11px] font-extrabold leading-none">
@@ -363,17 +369,20 @@ function ScheduleCard({
                   </span>
                 </div>
                 <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                  {connectedStudents.map((student) => (
-                    <div
-                      key={student.id}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 text-slate-800 font-medium"
-                    >
-                      <div className="w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 font-extrabold text-[11px] flex items-center justify-center shrink-0 border border-indigo-200">
-                        {student.fullName.charAt(0).toUpperCase()}
+                  {connectedStudents.map((student) => {
+                    const studentLabel = getDisplayName(student);
+                    return (
+                      <div
+                        key={student.id}
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 text-slate-800 font-medium"
+                      >
+                        <div className="w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 font-extrabold text-[11px] flex items-center justify-center shrink-0 border border-indigo-200">
+                          {studentLabel.charAt(0).toUpperCase()}
+                        </div>
+                        <span className="truncate text-xs font-semibold">{studentLabel}</span>
                       </div>
-                      <span className="truncate text-xs font-semibold">{student.fullName}</span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -681,7 +690,7 @@ function ScheduleCard({
                     ? [
                         {
                           id: primaryTeacher.id,
-                          name: primaryTeacher.fullName,
+                          name: getBaseDisplayName(primaryTeacher),
                           roleLabel: 'Utama',
                           roleClass: 'bg-teal-50 text-teal-700 border-teal-200/70',
                           isSubstitute: false,
@@ -690,14 +699,14 @@ function ScheduleCard({
                     : []),
                   ...coTeachers.map((ct) => ({
                     id: ct.teacher.id,
-                    name: ct.teacher.fullName,
+                    name: getBaseDisplayName(ct.teacher),
                     roleLabel: 'Pendamping',
                     roleClass: 'bg-slate-100 text-slate-600 border-slate-200/80',
                     isSubstitute: false,
                   })),
                   ...substituteTeachers.map((st) => ({
                     id: st.teacher.id,
-                    name: st.teacher.fullName,
+                    name: getBaseDisplayName(st.teacher),
                     roleLabel: 'Badal',
                     roleClass: 'bg-amber-50 text-amber-800 border-amber-200/80',
                     isSubstitute: true,

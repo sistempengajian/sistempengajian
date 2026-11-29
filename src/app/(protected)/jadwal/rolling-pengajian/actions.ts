@@ -236,6 +236,7 @@ export async function getRollingReferenceData(_userCtx?: ServerUserContext) {
                       select: {
                         id: true,
                         fullName: true,
+                        nickname: true,
                         avatarUrl: true,
                         organizationId: true,
                         organization: { select: { id: true, name: true, type: true } },
@@ -245,6 +246,7 @@ export async function getRollingReferenceData(_userCtx?: ServerUserContext) {
                       select: {
                         id: true,
                         fullName: true,
+                        nickname: true,
                         avatarUrl: true,
                         organizationId: true,
                         organization: { select: { id: true, name: true, type: true } },
@@ -279,6 +281,7 @@ export async function getRollingReferenceData(_userCtx?: ServerUserContext) {
           select: {
             id: true,
             fullName: true,
+            nickname: true,
             avatarUrl: true,
             organizationId: true,
             organization: { select: { id: true, name: true, type: true } },
@@ -407,6 +410,7 @@ export async function getRollingPengajianList(_userCtx?: ServerUserContext) {
                       select: {
                         id: true,
                         fullName: true,
+                        nickname: true,
                         avatarUrl: true,
                         organizationId: true,
                         organization: { select: { id: true, name: true, type: true } },
@@ -416,6 +420,7 @@ export async function getRollingPengajianList(_userCtx?: ServerUserContext) {
                       select: {
                         id: true,
                         fullName: true,
+                        nickname: true,
                         avatarUrl: true,
                         organizationId: true,
                         organization: { select: { id: true, name: true, type: true } },

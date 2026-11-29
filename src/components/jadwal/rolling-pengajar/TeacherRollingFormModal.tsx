@@ -23,6 +23,7 @@ import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import StepperInput from '../rolling-materi/StepperInput';
 import TeacherSelectModal, { SelectedTeacherInfo } from './TeacherSelectModal';
 import type { TeacherSlotState } from './TeacherQueueCard';
+import { getBaseDisplayName } from '@/lib/student-name';
 import {
   createTeacherRolling,
   updateTeacherRolling,
@@ -135,6 +136,7 @@ export default function TeacherRollingFormModal({
                   teacher: {
                     id: it.teacher.id,
                     fullName: it.teacher.fullName,
+                    nickname: it.teacher.nickname,
                     avatarUrl: it.teacher.avatarUrl,
                     gender: it.teacher.gender,
                     phoneNumber: it.teacher.phoneNumber,
@@ -145,6 +147,7 @@ export default function TeacherRollingFormModal({
                     ? {
                         id: it.substituteTeacher.id,
                         fullName: it.substituteTeacher.fullName,
+                        nickname: it.substituteTeacher.nickname,
                         avatarUrl: it.substituteTeacher.avatarUrl,
                         gender: it.substituteTeacher.gender,
                         phoneNumber: it.substituteTeacher.phoneNumber,
@@ -608,7 +611,7 @@ export default function TeacherRollingFormModal({
                               >
                                 <span className="truncate">
                                   {slot.teacher
-                                    ? slot.teacher.fullName
+                                    ? getBaseDisplayName(slot.teacher)
                                     : `Pilih Ustadz #${sIdx + 1}...`}
                                 </span>
                                 <UserPlus className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -620,7 +623,7 @@ export default function TeacherRollingFormModal({
                                     <>
                                       <span className="text-amber-700 font-medium flex items-center gap-1 truncate">
                                         <UserCheck className="w-3 h-3 shrink-0" />
-                                        Badal: {slot.substitute.fullName}
+                                        Badal: {getBaseDisplayName(slot.substitute)}
                                       </span>
                                       <button
                                         type="button"

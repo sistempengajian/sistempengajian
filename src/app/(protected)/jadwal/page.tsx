@@ -7,6 +7,10 @@ import { UserRole } from '@prisma/client';
 import { requireProtectedAuth } from '@/lib/auth';
 import { resolveGlobalActiveRole } from '@/lib/role-context-server';
 import { fetchJadwalFormData } from './lib/jadwal-form-data';
+import {
+  buildDisambiguatedDisplayNameMap,
+  getBaseDisplayName,
+} from '@/lib/student-name';
 
 export const metadata = {
   title: 'Jadwal Pengajian | Sistem Pengajian Terstruktur',
@@ -20,6 +24,7 @@ const SCHEDULE_INCLUDE = {
         select: {
           id: true,
           fullName: true,
+          nickname: true,
           avatarUrl: true,
         },
       },
@@ -96,6 +101,8 @@ function enrichSchedules(
   parentChildrenInfo?: {
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
     generationId?: string | null;
     organizationId?: string | null;
     parentOrgId?: string | null;
@@ -115,7 +122,12 @@ function enrichSchedules(
       }
     }
 
-    let connectedStudents: { id: string; fullName: string }[] = [];
+    let connectedStudents: {
+      id: string;
+      fullName: string;
+      nickname?: string | null;
+      displayName?: string | null;
+    }[] = [];
     if (roleId === 'parent' && parentChildrenInfo && parentChildrenInfo.length > 0) {
       const scheduleClassIds = new Set<string>();
       if (sch.class?.id) scheduleClassIds.add(sch.class.id);
@@ -138,14 +150,24 @@ function enrichSchedules(
         // 1. Cek kelas spesifik anak
         const classMatched = child.classIds.some((cId) => scheduleClassIds.has(cId));
         if (classMatched) {
-          connectedStudents.push({ id: child.id, fullName: child.fullName });
+          connectedStudents.push({
+            id: child.id,
+            fullName: child.fullName,
+            nickname: child.nickname,
+            displayName: child.displayName,
+          });
           continue;
         }
 
         // 2. Cek jenjang / generasi anak
         const genMatched = child.generationId && scheduleGenIds.has(child.generationId);
         if (genMatched) {
-          connectedStudents.push({ id: child.id, fullName: child.fullName });
+          connectedStudents.push({
+            id: child.id,
+            fullName: child.fullName,
+            nickname: child.nickname,
+            displayName: child.displayName,
+          });
           continue;
         }
 
@@ -154,7 +176,12 @@ function enrichSchedules(
           isGeneral &&
           (sch.organizationId === child.organizationId || sch.organizationId === child.parentOrgId)
         ) {
-          connectedStudents.push({ id: child.id, fullName: child.fullName });
+          connectedStudents.push({
+            id: child.id,
+            fullName: child.fullName,
+            nickname: child.nickname,
+            displayName: child.displayName,
+          });
           continue;
         }
       }
@@ -164,6 +191,8 @@ function enrichSchedules(
         connectedStudents.push({
           id: parentChildrenInfo[0].id,
           fullName: parentChildrenInfo[0].fullName,
+          nickname: parentChildrenInfo[0].nickname,
+          displayName: parentChildrenInfo[0].displayName,
         });
       }
     }
@@ -294,6 +323,8 @@ export default async function JadwalPage({
   let parentChildrenInfo: {
     id: string;
     fullName: string;
+    nickname?: string | null;
+    displayName?: string | null;
     generationId?: string | null;
     organizationId?: string | null;
     parentOrgId?: string | null;
@@ -320,10 +351,16 @@ export default async function JadwalPage({
 
     const childClassResults = await Promise.all(childClassesPromises);
     allChildClassIds = childClassResults.flat().map((c) => c.id);
+    const childDisplayMap = buildDisambiguatedDisplayNameMap(
+      userProfile.children.map((rel) => rel.student)
+    );
 
     parentChildrenInfo = userProfile.children.map((rel, idx) => ({
       id: rel.student.id,
       fullName: rel.student.fullName,
+      nickname: rel.student.nickname,
+      displayName:
+        childDisplayMap.get(rel.student.id) || getBaseDisplayName(rel.student),
       generationId: rel.student.generationId,
       organizationId: rel.student.organizationId,
       parentOrgId: rel.student.organization?.parentId,

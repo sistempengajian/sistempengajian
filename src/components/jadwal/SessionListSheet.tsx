@@ -32,7 +32,7 @@ interface SessionListSheetProps {
   canManage: boolean;
   canPropose: boolean;
   currentUserId?: string | null;
-  availableTeachers: { id: string; fullName: string }[];
+  availableTeachers: { id: string; fullName: string; nickname?: string | null }[];
   activeRole?: 'manage' | 'teacher' | 'parent' | 'student';
   roleKey: RoleTheme['roleKey'];
   accent: CalendarAccentTokens;

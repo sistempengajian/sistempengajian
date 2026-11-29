@@ -119,6 +119,7 @@ export async function getTeacherRollings(_userCtx?: ServerUserContext) {
                   select: {
                     id: true,
                     fullName: true,
+                    nickname: true,
                     avatarUrl: true,
                     gender: true,
                     phoneNumber: true,
@@ -134,6 +135,7 @@ export async function getTeacherRollings(_userCtx?: ServerUserContext) {
                   select: {
                     id: true,
                     fullName: true,
+                    nickname: true,
                     avatarUrl: true,
                     gender: true,
                     phoneNumber: true,
@@ -213,6 +215,7 @@ export async function getAvailableTeachersForRolling(tierFilter?: string, roleFi
       select: {
         id: true,
         fullName: true,
+        nickname: true,
         phoneNumber: true,
         gender: true,
         avatarUrl: true,

@@ -24,6 +24,7 @@ import {
   deleteTeacherRolling,
   duplicateTeacherRolling,
 } from '@/app/(protected)/jadwal/rolling-pengajar/actions';
+import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
 import {
@@ -85,8 +86,8 @@ export default function TeacherRollingListView({
       const matchTeacher = r.queues?.some((queue: any) =>
         queue.items?.some(
           (it: any) =>
-            it.teacher?.fullName?.toLowerCase().includes(q) ||
-            it.substituteTeacher?.fullName?.toLowerCase().includes(q)
+            (it.teacher && matchesNameQuery(it.teacher, q)) ||
+            (it.substituteTeacher && matchesNameQuery(it.substituteTeacher, q))
         )
       );
       if (!matchName && !matchDesc && !matchTeacher) return false;
@@ -369,7 +370,7 @@ export default function TeacherRollingListView({
                             >
                               <div className="flex items-center justify-between gap-1">
                                 <span className="font-bold text-slate-900 truncate">
-                                  {it.teacher?.fullName || 'Pengajar Belum Terpilih'}
+                                  {it.teacher ? getBaseDisplayName(it.teacher) : 'Pengajar Belum Terpilih'}
                                 </span>
                                 <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
                                   Slot {sIdx + 1}
@@ -385,7 +386,7 @@ export default function TeacherRollingListView({
                                   <span className="px-1.5 py-0.5 rounded bg-amber-100 font-semibold text-xs">
                                     Badal:
                                   </span>
-                                  <span className="truncate">{it.substituteTeacher.fullName}</span>
+                                  <span className="truncate">{getBaseDisplayName(it.substituteTeacher)}</span>
                                 </div>
                               )}
                             </div>

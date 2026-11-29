@@ -27,6 +27,7 @@ import {
   buildOrgWhereFilter,
   isOrgAllowed,
 } from '../lib/rolling-auth';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 export interface RollingBatchConflictItem {
   generatedDate: string;
@@ -115,8 +116,8 @@ const BLUEPRINT_SELECT = {
               slotIndex: true,
               teacherId: true,
               substituteTeacherId: true,
-              teacher: { select: { fullName: true } },
-              substituteTeacher: { select: { fullName: true } },
+              teacher: { select: { fullName: true, nickname: true } },
+              substituteTeacher: { select: { fullName: true, nickname: true } },
             },
           },
         },
@@ -176,9 +177,11 @@ function mapBlueprintToGeneratorInput(
           items: q.items.map((i: any) => ({
             slotIndex: i.slotIndex,
             teacherId: i.teacherId,
-            teacherName: i.teacher.fullName,
+            teacherName: getBaseDisplayName(i.teacher),
             substituteTeacherId: i.substituteTeacherId,
-            substituteTeacherName: i.substituteTeacher?.fullName ?? null,
+            substituteTeacherName: i.substituteTeacher
+              ? getBaseDisplayName(i.substituteTeacher)
+              : null,
           })),
         })),
       },
@@ -244,7 +247,10 @@ export async function getRollingPengajianForSchedule() {
         endTime: Date;
         rollingTeacherStepOrder: number | null;
         rollingMaterialStepOrder: number | null;
-        teachers: { isPrimary: boolean; teacher: { fullName: string } }[];
+        teachers: {
+          isPrimary: boolean;
+          teacher: { fullName: string; nickname?: string | null };
+        }[];
       }
     >();
 
@@ -260,7 +266,7 @@ export async function getRollingPengajianForSchedule() {
           teachers: {
             select: {
               isPrimary: true,
-              teacher: { select: { fullName: true } },
+              teacher: { select: { fullName: true, nickname: true } },
             },
           },
         },
@@ -297,10 +303,12 @@ export async function getRollingPengajianForSchedule() {
                 : 0,
             lastTeacherStepOrder: latest.rollingTeacherStepOrder,
             lastMaterialStepOrder: latest.rollingMaterialStepOrder,
-            lastTeacherName:
-              latest.teachers.find((t) => t.isPrimary)?.teacher.fullName ||
-              latest.teachers[0]?.teacher.fullName ||
-              null,
+            lastTeacherName: (() => {
+              const target =
+                latest.teachers.find((t) => t.isPrimary)?.teacher ||
+                latest.teachers[0]?.teacher;
+              return target ? getBaseDisplayName(target) : null;
+            })(),
             lastSessionDateLabel: formatWibConflictWindow(
               latest.startTime,
               latest.endTime

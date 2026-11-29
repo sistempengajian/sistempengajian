@@ -45,6 +45,7 @@ import { useConfirm } from '@/components/ui/ConfirmModal';
 export interface AvailableTeacher {
   id: string;
   fullName: string;
+  nickname?: string | null;
   organizationId?: string | null;
 }
 

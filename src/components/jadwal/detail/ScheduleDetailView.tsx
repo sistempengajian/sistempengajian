@@ -39,6 +39,7 @@ import {
   rejectScheduleProposal,
   broadcastScheduleReminderAction,
 } from '@/app/(protected)/jadwal/actions';
+import { getBaseDisplayName } from '@/lib/student-name';
 import type { ScheduleNotificationData } from '../ScheduleChangeNotificationModal';
 import type {
   AvailableTeacher,
@@ -109,7 +110,12 @@ interface ScheduleDetailViewProps {
   canEdit?: boolean;
   canDelete?: boolean;
   canApprove?: boolean;
-  requestedByUser?: { id: string; fullName: string; avatarUrl?: string | null } | null;
+  requestedByUser?: {
+    id: string;
+    fullName: string;
+    nickname?: string | null;
+    avatarUrl?: string | null;
+  } | null;
   currentUserId?: string;
   availableTeachers?: AvailableTeacher[];
   availableClasses?: AvailableClass[];
@@ -843,7 +849,7 @@ export default function ScheduleDetailView({
 
   const teacherNamesText =
     schedule.teachers
-      ?.map((t: any) => t.teacher?.fullName)
+      ?.map((t: any) => (t.teacher ? getBaseDisplayName(t.teacher) : null))
       .filter(Boolean)
       .join(', ') || '';
 
@@ -889,7 +895,7 @@ export default function ScheduleDetailView({
                 </div>
                 <p className="text-xs text-amber-800 leading-relaxed">
                   {requestedByUser
-                    ? `Diajukan oleh ${requestedByUser.fullName} (${
+                    ? `Diajukan oleh ${getBaseDisplayName(requestedByUser)} (${
                         schedule.requesterType === 'WALI_KELAS' ? 'Wali Kelas' : 'Pengajar'
                       }). `
                     : 'Jadwal ini diajukan oleh Pengajar / Wali Kelas dan sedang menunggu peninjauan. '}
@@ -1511,7 +1517,7 @@ export default function ScheduleDetailView({
                   </div>
                   <div className="min-w-0">
                     <div className="font-bold text-slate-900 leading-snug">
-                      {primaryTeacherRel?.teacher?.fullName || 'Belum Ditentukan'}
+                      {primaryTeacherRel?.teacher ? getBaseDisplayName(primaryTeacherRel.teacher) : 'Belum Ditentukan'}
                     </div>
                     <div className="text-slate-500 font-medium">Pengampu Utama</div>
                   </div>
@@ -1528,7 +1534,7 @@ export default function ScheduleDetailView({
                     </div>
                     <div className="min-w-0">
                       <div className="font-bold text-slate-900 leading-snug">
-                        {ct.teacher.fullName}
+                        {getBaseDisplayName(ct.teacher)}
                       </div>
                       <div className="text-slate-500 font-medium">Pendamping</div>
                     </div>
@@ -1546,7 +1552,7 @@ export default function ScheduleDetailView({
                     </div>
                     <div className="min-w-0">
                       <div className="font-bold text-slate-900 leading-snug">
-                        {st.teacher?.fullName}
+                        {st.teacher ? getBaseDisplayName(st.teacher) : ''}
                       </div>
                       <div className="text-amber-800 font-semibold flex items-center gap-2">
                         <span>Ustadz Badal</span>
@@ -1705,10 +1711,11 @@ export default function ScheduleDetailView({
             <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4">
               <span className="text-slate-500 font-medium">Pengampu Utama</span>
               <span className="font-semibold text-slate-900">
-                {primaryTeacherRel?.teacher?.fullName || 'Belum Ditentukan'}
+                {primaryTeacherRel?.teacher ? getBaseDisplayName(primaryTeacherRel.teacher) : 'Belum Ditentukan'}
                 {substituteTeacherRels.length > 0
                   ? ` (Badal: ${substituteTeacherRels
-                      .map((st: any) => st.teacher?.fullName)
+                      .map((st: any) => (st.teacher ? getBaseDisplayName(st.teacher) : ''))
+                      .filter(Boolean)
                       .join(', ')})`
                   : ''}
               </span>

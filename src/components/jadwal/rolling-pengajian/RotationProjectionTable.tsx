@@ -11,6 +11,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import type { RollingIntervalType } from '@prisma/client';
+import { getBaseDisplayName } from '@/lib/student-name';
 
 interface RotationProjectionTableProps {
   materialRolling?: any | null;
@@ -197,11 +198,13 @@ export default function RotationProjectionTable({
                         <div key={t.id || tIdx} className="space-y-0.5 text-xs">
                           <div className="flex items-center gap-1.5 text-slate-900 font-semibold">
                             <User className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                            <span className="truncate">{t.teacher?.fullName || 'Pengajar'}</span>
+                            <span className="truncate">
+                              {t.teacher ? getBaseDisplayName(t.teacher) : 'Pengajar'}
+                            </span>
                           </div>
                           {t.substituteTeacher && (
                             <div className="text-xs text-amber-700 pl-5">
-                              Badal: {t.substituteTeacher.fullName}
+                              Badal: {getBaseDisplayName(t.substituteTeacher)}
                             </div>
                           )}
                         </div>
