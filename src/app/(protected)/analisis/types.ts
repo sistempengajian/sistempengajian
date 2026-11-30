@@ -80,7 +80,7 @@ export interface AttendanceTrendItem {
   izin: number;
   sakit: number;
   alpa: number;
-  rate: number; // persentase hadir+terlambat
+  rate: number; // persentase hadir+terlambat+izin+sakit
   completedSessions?: number; // Total sesi pengajian selesai di pekan ini
 }
 
@@ -170,6 +170,8 @@ export interface TeachingRecapStudentRecord {
 export interface TeachingRecapItem {
   checklistItemId: string;
   itemTitle: string;
+  itemDescription?: string | null;
+  orderIndex?: number;
   materialId: string;
   materialTitle: string;
   targetGenerationId: string;

@@ -324,8 +324,8 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
                   </div>
                 </div>
 
-                {/* Segmentation Reason Chips (formerly in TopAndAtRiskPerformers) */}
-                {hasReasons && (student.status === 'TOP' || student.status === 'AT_RISK') && (
+                {/* Segmentation Reason Chips */}
+                {hasReasons && (
                   <div className="flex flex-wrap gap-1">
                     {student.reasons.slice(0, 2).map((reason, rIdx) => (
                       <span
@@ -333,7 +333,9 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
                         className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold border ${
                           student.status === 'TOP'
                             ? 'bg-emerald-50 text-emerald-800 border-emerald-200/70'
-                            : 'bg-rose-50 text-rose-800 border-rose-200/70'
+                            : student.status === 'AT_RISK'
+                            ? 'bg-rose-50 text-rose-800 border-rose-200/70'
+                            : 'bg-blue-50/70 text-slate-700 border-blue-200/70'
                         }`}
                       >
                         {reason}
@@ -477,10 +479,14 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
                             <span>•</span>
                             <span className="truncate">{student.organizationName}</span>
                           </div>
-                          {student.reasons && student.reasons.length > 0 && (student.status === 'TOP' || student.status === 'AT_RISK') && (
+                          {student.reasons && student.reasons.length > 0 && (
                             <p
                               className={`text-[11px] font-semibold mt-1 truncate ${
-                                student.status === 'TOP' ? 'text-emerald-700' : 'text-rose-700'
+                                student.status === 'TOP'
+                                  ? 'text-emerald-700'
+                                  : student.status === 'AT_RISK'
+                                  ? 'text-rose-700'
+                                  : 'text-slate-600'
                               }`}
                             >
                               {student.reasons.slice(0, 2).join(' • ')}

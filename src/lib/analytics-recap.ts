@@ -16,6 +16,7 @@ export interface RecapStudentInput {
 export interface RecapChecklistItemMeta {
   id: string;
   itemTitle: string;
+  description?: string | null;
   orderIndex: number;
   materialId: string;
   materialTitle: string;
@@ -38,7 +39,12 @@ export interface RecapConductedScheduleInput {
       title: string;
       targetGenerationId: string;
       targetGeneration?: { id: string; name: string } | null;
-      checklistItems: Array<{ id: string; itemTitle: string; orderIndex: number }>;
+      checklistItems: Array<{
+        id: string;
+        itemTitle: string;
+        description?: string | null;
+        orderIndex: number;
+      }>;
     };
   }>;
 }
@@ -51,7 +57,12 @@ export interface RecapMonthlyTargetInput {
     title: string;
     targetGenerationId: string;
     targetGeneration?: { id: string; name: string } | null;
-    checklistItems: Array<{ id: string; itemTitle: string; orderIndex: number }>;
+    checklistItems: Array<{
+      id: string;
+      itemTitle: string;
+      description?: string | null;
+      orderIndex: number;
+    }>;
   } | null;
 }
 
@@ -66,6 +77,7 @@ export interface RecapProgressInput {
   checklistItem?: {
     id: string;
     itemTitle: string;
+    description?: string | null;
     orderIndex?: number;
     material: {
       id: string;
@@ -191,8 +203,11 @@ export function buildTeachingAchievementRecap(
   const plannedCrossGenItemIds = new Set<string>();
 
   const upsertMeta = (meta: RecapChecklistItemMeta) => {
-    if (!itemMetaById.has(meta.id)) {
+    const existing = itemMetaById.get(meta.id);
+    if (!existing) {
       itemMetaById.set(meta.id, meta);
+    } else if (!existing.description && meta.description) {
+      existing.description = meta.description;
     }
   };
 
@@ -204,6 +219,7 @@ export function buildTeachingAchievementRecap(
       upsertMeta({
         id: ci.id,
         itemTitle: ci.itemTitle,
+        description: ci.description ?? null,
         orderIndex: ci.orderIndex,
         materialId: mat.id,
         materialTitle: mat.title,
@@ -250,6 +266,7 @@ export function buildTeachingAchievementRecap(
         upsertMeta({
           id: ci.id,
           itemTitle: ci.itemTitle,
+          description: ci.description ?? null,
           orderIndex: ci.orderIndex,
           materialId: mat.id,
           materialTitle: mat.title,
@@ -279,6 +296,7 @@ export function buildTeachingAchievementRecap(
     upsertMeta({
       id: ci.id,
       itemTitle: ci.itemTitle,
+      description: ci.description ?? null,
       orderIndex: ci.orderIndex ?? 0,
       materialId: ci.material.id,
       materialTitle: ci.material.title,
@@ -436,6 +454,8 @@ export function buildTeachingAchievementRecap(
     recapItems.push({
       checklistItemId: meta.id,
       itemTitle: meta.itemTitle,
+      itemDescription: meta.description ?? null,
+      orderIndex: meta.orderIndex,
       materialId: meta.materialId,
       materialTitle: meta.materialTitle,
       targetGenerationId: meta.targetGenerationId,

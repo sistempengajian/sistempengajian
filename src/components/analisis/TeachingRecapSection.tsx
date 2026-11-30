@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import {
   BookCheck,
+  BookOpen,
   CheckCircle2,
   Clock,
   ChevronRight,
@@ -58,7 +59,17 @@ const SOURCE_BADGE_MAP: Record<
   },
 };
 
-const PAGE_LIMIT_DEFAULT = 6;
+const PAGE_LIMIT_DEFAULT = 4;
+
+interface MaterialGroup {
+  materialId: string;
+  materialTitle: string;
+  targetGenerationName: string;
+  taughtItemsCount: number;
+  untaughtItemsCount: number;
+  totalTaughtStudentEvents: number;
+  items: TeachingRecapItem[];
+}
 
 export const TeachingRecapSection: React.FC<TeachingRecapSectionProps> = ({
   recap,
@@ -102,6 +113,7 @@ export const TeachingRecapSection: React.FC<TeachingRecapSectionProps> = ({
       if (q) {
         return (
           item.itemTitle.toLowerCase().includes(q) ||
+          (item.itemDescription && item.itemDescription.toLowerCase().includes(q)) ||
           item.materialTitle.toLowerCase().includes(q) ||
           item.targetGenerationName.toLowerCase().includes(q)
         );
@@ -110,11 +122,61 @@ export const TeachingRecapSection: React.FC<TeachingRecapSectionProps> = ({
     });
   }, [recap?.items, includeUntaughtItems, sourceFilter, searchQuery]);
 
+  const groupedMaterials = useMemo<MaterialGroup[]>(() => {
+    const groupMap = new Map<string, MaterialGroup>();
+
+    filteredItems.forEach((item) => {
+      let group = groupMap.get(item.materialId);
+      if (!group) {
+        group = {
+          materialId: item.materialId,
+          materialTitle: item.materialTitle,
+          targetGenerationName: item.targetGenerationName,
+          taughtItemsCount: 0,
+          untaughtItemsCount: 0,
+          totalTaughtStudentEvents: 0,
+          items: [],
+        };
+        groupMap.set(item.materialId, group);
+      }
+
+      if (item.taughtCount > 0) {
+        group.taughtItemsCount += 1;
+        group.totalTaughtStudentEvents += item.taughtCount;
+      } else {
+        group.untaughtItemsCount += 1;
+      }
+      group.items.push(item);
+    });
+
+    const groups = Array.from(groupMap.values());
+    groups.forEach((group) => {
+      group.items.sort((a, b) => {
+        if (a.taughtCount > 0 && b.taughtCount === 0) return -1;
+        if (a.taughtCount === 0 && b.taughtCount > 0) return 1;
+        const orderDiff = (a.orderIndex ?? 0) - (b.orderIndex ?? 0);
+        if (orderDiff !== 0) return orderDiff;
+        return a.itemTitle.localeCompare(b.itemTitle);
+      });
+    });
+
+    groups.sort((a, b) => {
+      if (a.taughtItemsCount > 0 && b.taughtItemsCount === 0) return -1;
+      if (a.taughtItemsCount === 0 && b.taughtItemsCount > 0) return 1;
+      if (b.totalTaughtStudentEvents !== a.totalTaughtStudentEvents) {
+        return b.totalTaughtStudentEvents - a.totalTaughtStudentEvents;
+      }
+      return a.materialTitle.localeCompare(b.materialTitle);
+    });
+
+    return groups;
+  }, [filteredItems]);
+
   if (!recap) return null;
 
-  const visibleItems = showAllCards
-    ? filteredItems
-    : filteredItems.slice(0, PAGE_LIMIT_DEFAULT);
+  const visibleGroups = showAllCards
+    ? groupedMaterials
+    : groupedMaterials.slice(0, PAGE_LIMIT_DEFAULT);
 
   const hasUntaughtTargets = recap.totals.untaughtPlannedOrMonthlyItems > 0;
 
@@ -238,97 +300,135 @@ export const TeachingRecapSection: React.FC<TeachingRecapSectionProps> = ({
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
-            {visibleItems.map((item) => {
-              const totalRelevant = item.taughtCount + item.untaughtCount;
-              const pct =
-                totalRelevant > 0
-                  ? Math.min(100, Math.round((item.taughtCount / totalRelevant) * 100))
-                  : item.taughtCount > 0
-                  ? 100
-                  : 0;
+        <div className="space-y-3.5">
+          {visibleGroups.map((group) => (
+            <div
+              key={group.materialId}
+              className="rounded-2xl border border-slate-200/85 bg-slate-50/45 overflow-hidden shadow-2xs"
+            >
+              {/* Material Category Header */}
+              <div className="px-3.5 py-2.5 sm:px-4 bg-white border-b border-slate-200/75 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-teal-50 text-teal-700 border border-teal-200/70 shrink-0">
+                    <BookOpen className="w-3.5 h-3.5" />
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                    {group.materialTitle}
+                  </h4>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold bg-blue-50 text-blue-800 border border-blue-200/80 shrink-0">
+                    <Layers className="w-3 h-3 text-blue-600" />
+                    {group.targetGenerationName}
+                  </span>
+                </div>
 
-              return (
-                <button
-                  key={item.checklistItemId}
-                  type="button"
-                  onClick={() => openDetailModal(item)}
-                  className="w-full text-left rounded-2xl border border-slate-200/85 bg-slate-50/50 hover:bg-white hover:border-teal-300 p-3.5 transition-all cursor-pointer space-y-2.5 shadow-2xs active:scale-[0.99]"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold bg-blue-50 text-blue-800 border border-blue-200/80">
-                        <Layers className="w-3 h-3 text-blue-600" />
-                        {item.targetGenerationName}
-                      </span>
-                      {item.sources.map((src) => (
-                        <span
-                          key={src}
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold border ${SOURCE_BADGE_MAP[src].badgeClass}`}
-                        >
-                          {SOURCE_BADGE_MAP[src].label}
-                        </span>
-                      ))}
-                    </div>
-
-                    <p className="text-xs sm:text-sm font-bold text-slate-900 leading-snug line-clamp-2">
-                      {item.itemTitle}
-                    </p>
-                    <p className="text-xs text-slate-500 truncate">{item.materialTitle}</p>
-                  </div>
-
-                  {/* Progress Track */}
-                  <div className="h-1.5 w-full rounded-full bg-slate-200/80 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-teal-600 transition-all duration-300"
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-
-                  {/* Counts Footer */}
-                  <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-bold text-emerald-700 inline-flex items-center gap-1">
-                        <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
-                        {item.taughtCount} Sudah
-                        {item.inProgressCount > 0 ? ` (${item.inProgressCount} proses)` : ''}
-                      </span>
-                      <span className="text-slate-300">•</span>
-                      <span
-                        className={`font-bold inline-flex items-center gap-1 ${
-                          item.untaughtCount > 0 ? 'text-rose-700' : 'text-slate-500'
-                        }`}
-                      >
-                        <UserX className="w-3.5 h-3.5" />
-                        {item.untaughtCount} Belum
-                      </span>
-                      {item.crossGenCount > 0 && (
-                        <span className="text-indigo-700 font-semibold">
-                          • +{item.crossGenCount} Lintas Jenjang
-                        </span>
-                      )}
-                    </div>
-
-                    <span className="font-bold text-teal-700 inline-flex items-center gap-0.5 shrink-0">
-                      Rincian
-                      <ChevronRight className="w-3.5 h-3.5" />
+                <div className="flex items-center gap-1.5 text-xs shrink-0">
+                  <span className="px-2 py-0.5 rounded-full font-bold bg-emerald-50 text-emerald-800 border border-emerald-200/70">
+                    {group.taughtItemsCount} Diajarkan
+                  </span>
+                  {includeUntaughtItems && group.untaughtItemsCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full font-bold bg-amber-50 text-amber-800 border border-amber-200/70">
+                      {group.untaughtItemsCount} Belum
                     </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                  )}
+                </div>
+              </div>
 
-          {filteredItems.length > PAGE_LIMIT_DEFAULT && (
+              {/* Achievement Item Cards (No Redundant Material Name) */}
+              <div className="p-2.5 sm:p-3 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {group.items.map((item) => {
+                  const totalRelevant = item.taughtCount + item.untaughtCount;
+                  const pct =
+                    totalRelevant > 0
+                      ? Math.min(100, Math.round((item.taughtCount / totalRelevant) * 100))
+                      : item.taughtCount > 0
+                      ? 100
+                      : 0;
+
+                  return (
+                    <button
+                      key={item.checklistItemId}
+                      type="button"
+                      onClick={() => openDetailModal(item)}
+                      className="w-full text-left rounded-xl border border-slate-200/85 bg-white hover:border-teal-300 p-3.5 transition-all cursor-pointer flex flex-col justify-between gap-2.5 shadow-2xs active:scale-[0.99]"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {item.sources.map((src) => (
+                            <span
+                              key={src}
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border ${SOURCE_BADGE_MAP[src].badgeClass}`}
+                            >
+                              {SOURCE_BADGE_MAP[src].label}
+                            </span>
+                          ))}
+                        </div>
+
+                        <p className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
+                          {item.itemTitle}
+                        </p>
+
+                        {item.itemDescription && (
+                          <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
+                            {item.itemDescription}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-2 pt-0.5">
+                        {/* Progress Track */}
+                        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-teal-600 transition-all duration-300"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+
+                        {/* Counts Footer */}
+                        <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-emerald-700 inline-flex items-center gap-1">
+                              <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                              {item.taughtCount} Sudah
+                              {item.inProgressCount > 0 ? ` (${item.inProgressCount} proses)` : ''}
+                            </span>
+                            <span className="text-slate-300">•</span>
+                            <span
+                              className={`font-bold inline-flex items-center gap-1 ${
+                                item.untaughtCount > 0 ? 'text-rose-700' : 'text-slate-500'
+                              }`}
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                              {item.untaughtCount} Belum
+                            </span>
+                            {item.crossGenCount > 0 && (
+                              <span className="text-indigo-700 font-semibold">
+                                • +{item.crossGenCount} Lintas
+                              </span>
+                            )}
+                          </div>
+
+                          <span className="font-bold text-teal-700 inline-flex items-center gap-0.5 shrink-0">
+                            Rincian
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+
+          {groupedMaterials.length > PAGE_LIMIT_DEFAULT && (
             <button
               type="button"
               onClick={() => setShowAllCards((prev) => !prev)}
               className="w-full min-h-[40px] py-2 px-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 hover:bg-slate-100 text-xs font-bold text-slate-700 transition-colors cursor-pointer"
             >
               {showAllCards
-                ? 'Ringkas Daftar Capaian'
-                : `Tampilkan Semua (${filteredItems.length} Butir Capaian)`}
+                ? 'Ringkas Daftar Materi'
+                : `Tampilkan Semua (${groupedMaterials.length} Materi • ${filteredItems.length} Butir)`}
             </button>
           )}
         </div>
@@ -378,7 +478,12 @@ export const TeachingRecapSection: React.FC<TeachingRecapSectionProps> = ({
                   >
                     {selectedItem.itemTitle}
                   </h4>
-                  <p className="text-xs text-slate-500">{selectedItem.materialTitle}</p>
+                  <p className="text-xs font-semibold text-teal-700">{selectedItem.materialTitle}</p>
+                  {selectedItem.itemDescription && (
+                    <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-200/75 rounded-xl px-2.5 py-2 mt-1">
+                      {selectedItem.itemDescription}
+                    </p>
+                  )}
                 </div>
 
                 <button

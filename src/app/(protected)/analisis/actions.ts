@@ -13,9 +13,11 @@ import {
   getJakartaDateParts,
   formatJakartaDate,
   getMaterialBaseKey,
+  countEquivalentPresent,
   calculateCharacterScoresWithPenalty,
   doesScheduleApplyToStudent,
   isAssignmentForStudent,
+  categorizeStudentPerformance,
 } from '@/lib/analytics-ssot';
 import { classifyCurriculumCategory } from '@/lib/curriculumClassification';
 import { buildTeachingAchievementRecap } from '@/lib/analytics-recap';
@@ -983,7 +985,7 @@ export async function getAnalyticsDashboardData(
                 targetGenerationId: true,
                 targetGeneration: { select: { id: true, name: true } },
                 checklistItems: {
-                  select: { id: true, itemTitle: true, orderIndex: true },
+                  select: { id: true, itemTitle: true, description: true, orderIndex: true },
                   orderBy: { orderIndex: 'asc' },
                 },
               },
@@ -1097,7 +1099,12 @@ export async function getAnalyticsDashboardData(
     globalTotalConductedStudentSessions += sTotal;
   });
 
-  const validPresentCount = globalCountHadir + globalCountTerlambat;
+  const validPresentCount = countEquivalentPresent({
+    hadir: globalCountHadir,
+    terlambat: globalCountTerlambat,
+    izin: globalCountIzin,
+    sakit: globalCountSakit,
+  });
   const attendanceRate =
     globalTotalConductedStudentSessions > 0
       ? Math.round((validPresentCount / globalTotalConductedStudentSessions) * 100)
@@ -1374,7 +1381,8 @@ export async function getAnalyticsDashboardData(
       evaluatedCount: sEval.count,
       totalSessions: sAtt.total,
       onTimeCount: sAtt.hadir,
-      attendedCount: sAtt.hadir + sAtt.terlambat,
+      attendedCount: countEquivalentPresent(sAtt),
+      excusedCount: sAtt.izin + sAtt.sakit,
       absentCount: sAtt.alpa,
     });
 
@@ -1401,7 +1409,8 @@ export async function getAnalyticsDashboardData(
   const scoreRukun = avgAdab;
   const scoreKompak = attendanceRate;
   const scoreKerjasama = avgKeaktifan;
-  const scoreJujur = validPresentCount > 0 ? Math.round((globalCountHadir / validPresentCount) * 100) : 0;
+  const physicalPresentCount = globalCountHadir + globalCountTerlambat;
+  const scoreJujur = physicalPresentCount > 0 ? Math.round((globalCountHadir / physicalPresentCount) * 100) : 0;
   const scoreAmanah = curriculumMasteryRate;
   const scoreMujhidMuzhid = Math.round(
     scoreRukun * 0.35 + scoreKompak * 0.35 + scoreAmanah * 0.30
@@ -1440,6 +1449,13 @@ export async function getAnalyticsDashboardData(
     },
   ];
 
+  const distinctSchedulesInAttendance = new Set<string>();
+  attendanceRecordsRaw.forEach((r) => {
+    const schId = r.session?.schedule?.id;
+    if (schId) distinctSchedulesInAttendance.add(schId);
+  });
+  const completedSessionsCount = Math.max(conductedSchedules.length, distinctSchedulesInAttendance.size);
+
   // 5. Analisis Profil Setiap Santri & Skor Komposit Terpadu
   const allStudents: PerformerStudentItem[] = studentsProfileRaw.map((student) => {
     const sAtt = studentAttendanceMap.get(student.id) || {
@@ -1464,50 +1480,25 @@ export async function getAnalyticsDashboardData(
       source: 'NONE' as const,
     };
 
+    const attendedCount = countEquivalentPresent(sAtt);
     const studentAttRate =
-      sAtt.total > 0 ? Math.round(((sAtt.hadir + sAtt.terlambat) / sAtt.total) * 100) : 0;
+      sAtt.total > 0 ? Math.round((attendedCount / sAtt.total) * 100) : 0;
     const clampedCurrRate = Math.min(100, Math.max(0, sCurr.curriculumRate));
     const studentCharScore = sScores.charScore;
 
-    const hasActivity = sAtt.total > 0 || sCurr.completedItemsCount > 0 || sEval.count > 0;
-    const compositeScore = hasActivity
-      ? Math.min(100, Math.round(studentAttRate * 0.40 + clampedCurrRate * 0.35 + studentCharScore * 0.25))
-      : 0;
-
-    const reasons: string[] = [];
-    let status: 'TOP' | 'STABLE' | 'AT_RISK' = 'STABLE';
-
-    if (!hasActivity) {
-      if (globalTotalConductedStudentSessions > 0) {
-        status = 'AT_RISK';
-        reasons.push('Tidak memiliki catatan presensi / evaluasi sesi (Perlu ditindaklanjuti)');
-      } else {
-        status = 'STABLE';
-        reasons.push('Belum ada jadwal sesi pengajian pada periode ini');
-      }
-    } else if (compositeScore >= 85 && studentAttRate >= 90 && sAtt.alpa === 0 && studentCharScore >= 80) {
-      status = 'TOP';
-      if (studentAttRate === 100) reasons.push('Presensi Sempurna (100%)');
-      if (clampedCurrRate >= 80) reasons.push(`Capaian kurikulum sangat tinggi (${clampedCurrRate}%)`);
-      if (studentCharScore >= 90) reasons.push('Adab & akhlak istimewa');
-    } else if (
-      (sAtt.total > 0 && studentAttRate < 75) ||
-      sAtt.alpa >= 1 ||
-      (sAtt.total > 0 && (sAtt.hadir + sAtt.terlambat) === 0) ||
-      (sCurr.targetItemsCount > 0 && clampedCurrRate < 40) ||
-      (sScores.source !== 'NONE' && studentCharScore < 70)
-    ) {
-      status = 'AT_RISK';
-      if (sAtt.alpa >= 1) reasons.push(`Alpa ${sAtt.alpa}x dalam periode ini`);
-      if (sAtt.total > 0 && (sAtt.hadir + sAtt.terlambat) === 0) reasons.push('Tidak pernah hadir pada sesi yang tercatat');
-      else if (sAtt.total > 0 && studentAttRate < 75) reasons.push(`Tingkat kehadiran rendah (${studentAttRate}%)`);
-      if (sCurr.targetItemsCount > 0 && clampedCurrRate < 40) reasons.push(`Capaian kurikulum terhambat (${clampedCurrRate}%)`);
-      if (sScores.source !== 'NONE' && studentCharScore < 70) reasons.push('Perlu bimbingan adab & keaktifan');
-    }
-
-    if (reasons.length === 0) {
-      reasons.push('Progres belajar stabil & konsisten');
-    }
+    const { compositeScore, status, reasons } = categorizeStudentPerformance({
+      attendanceTotal: sAtt.total,
+      attendanceRate: studentAttRate,
+      attendedCount,
+      alpaCount: sAtt.alpa,
+      curriculumRate: clampedCurrRate,
+      curriculumTargetCount: sCurr.targetItemsCount,
+      curriculumCompletedCount: sCurr.completedItemsCount,
+      characterScore: studentCharScore,
+      characterSource: sScores.source,
+      evaluatedCount: sEval.count,
+      unitConductedSessionsCount: completedSessionsCount,
+    });
 
     const parent = student.parents[0]?.parent;
 
@@ -1605,7 +1596,13 @@ export async function getAnalyticsDashboardData(
     }
 
     const totalInWeek = h + t + iz + sk + al;
-    const rate = totalInWeek > 0 ? Math.round(((h + t) / totalInWeek) * 100) : 0;
+    const weekEquivalentPresent = countEquivalentPresent({
+      hadir: h,
+      terlambat: t,
+      izin: iz,
+      sakit: sk,
+    });
+    const rate = totalInWeek > 0 ? Math.round((weekEquivalentPresent / totalInWeek) * 100) : 0;
 
     const sDay = getJakartaDateParts(weekStart).day;
     const sMonth = formatJakartaDate(weekStart, { month: 'short' });
@@ -1788,13 +1785,6 @@ export async function getAnalyticsDashboardData(
     }
   }
 
-  const distinctSchedulesInAttendance = new Set<string>();
-  attendanceRecordsRaw.forEach((r) => {
-    const schId = r.session?.schedule?.id;
-    if (schId) distinctSchedulesInAttendance.add(schId);
-  });
-  const completedSessionsCount = Math.max(conductedSchedules.length, distinctSchedulesInAttendance.size);
-
   const summary: AnalyticsSummaryKPI = {
     totalStudents: targetStudentIds.length,
     activeStudentsCount: allStudents.length,
@@ -1924,6 +1914,7 @@ export async function getAnalyticsDashboardData(
           select: {
             id: true,
             itemTitle: true,
+            description: true,
             orderIndex: true,
             materialId: true,
             material: {
@@ -1953,6 +1944,7 @@ export async function getAnalyticsDashboardData(
       .map((ci) => ({
         id: ci.id,
         itemTitle: ci.itemTitle,
+        description: ci.description,
         orderIndex: ci.orderIndex,
         materialId: ci.material.id,
         materialTitle: ci.material.title,
