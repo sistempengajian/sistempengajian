@@ -9,6 +9,7 @@ import { resolveMaterialsForSchedule } from '@/lib/curriculumVersionResolver';
 import { getParentAbsenceHistory } from '@/app/(protected)/presensi/actions';
 import { AttendanceStatus, ApprovalStatus, UserRole } from '@prisma/client';
 import { buildDisambiguatedDisplayNameMap, getBaseDisplayName } from '@/lib/student-name';
+import { countEquivalentPresent } from '@/lib/analytics-ssot';
 import type { RoleTabItem } from '@/components/navigation/RoleNavTabs';
 import type {
   ChildAttendanceSummary,
@@ -1698,7 +1699,12 @@ export async function loadPjTerritorySessions(
     ).length;
 
     pendingLeaveTotal += pendingLeaveCount;
-    totalHadirOrLate += hadirCount + terlambatCount;
+    totalHadirOrLate += countEquivalentPresent({
+      hadir: hadirCount,
+      terlambat: terlambatCount,
+      izin: izinCount,
+      sakit: sakitCount,
+    });
     totalAllRecords += records.length;
 
     return {

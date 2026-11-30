@@ -17,6 +17,7 @@ import {
   formatJakartaTime,
   getJakartaMinutesOfDay,
   getMaterialBaseKey,
+  countEquivalentPresent,
   calculateCharacterScoresWithPenalty,
   doesScheduleApplyToStudent,
   isAssignmentForStudent,
@@ -561,7 +562,12 @@ export async function getChildDevelopmentReport(
   }
 
   const totalSessions = onTime + late + permission + sick + absent;
-  const attended = onTime + late;
+  const attended = countEquivalentPresent({
+    hadir: onTime,
+    terlambat: late,
+    izin: permission,
+    sakit: sick,
+  });
   const attendancePercentage =
     totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : 0;
 
@@ -583,7 +589,12 @@ export async function getChildDevelopmentReport(
     if (hasAbsent) {
       break;
     }
-    if (dayItem.status === 'HADIR' || dayItem.status === 'TERLAMBAT') {
+    if (
+      dayItem.status === 'HADIR' ||
+      dayItem.status === 'TERLAMBAT' ||
+      dayItem.status === 'IZIN' ||
+      dayItem.status === 'SAKIT'
+    ) {
       currentStreak++;
     } else {
       break;
@@ -1048,6 +1059,7 @@ export async function getChildDevelopmentReport(
     totalSessions,
     onTimeCount: onTime,
     attendedCount: attended,
+    excusedCount: permission + sick,
     absentCount: absent,
   });
 

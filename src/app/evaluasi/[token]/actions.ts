@@ -10,6 +10,7 @@ import {
   makeJakartaDayStart,
   makeJakartaDayEnd,
   getMaterialBaseKey,
+  countEquivalentPresent,
   calculateCharacterScoresWithPenalty,
   doesScheduleApplyToStudent,
 } from '@/lib/analytics-ssot';
@@ -342,7 +343,12 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
       }
 
       const totalSessions = Math.max(attendanceSchedules.length, onTime + late + permission + sick + absent);
-      const attended = onTime + late;
+      const attended = countEquivalentPresent({
+        hadir: onTime,
+        terlambat: late,
+        izin: permission,
+        sakit: sick,
+      });
       const attendancePercentage = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : 0;
 
       let statusColor: 'emerald' | 'amber' | 'rose' = 'emerald';
@@ -384,6 +390,7 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         totalSessions,
         onTimeCount: onTime,
         attendedCount: attended,
+        excusedCount: permission + sick,
         absentCount: absent,
       });
       const averageAdab = charScores.averageAdab;
@@ -413,7 +420,13 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         let wAttended = 0;
         for (const s of weekScheds) {
           const rec = s.attendanceSessions.flatMap((sess) => sess.records)[0];
-          if (rec && (rec.status === AttendanceStatus.HADIR || rec.status === AttendanceStatus.TERLAMBAT)) {
+          if (
+            rec &&
+            (rec.status === AttendanceStatus.HADIR ||
+              rec.status === AttendanceStatus.TERLAMBAT ||
+              rec.status === AttendanceStatus.IZIN ||
+              rec.status === AttendanceStatus.SAKIT)
+          ) {
             wAttended++;
           }
         }
@@ -591,7 +604,8 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
       const scoreRukun = averageAdab;
       const scoreKompak = attendancePercentage;
       const scoreKerjasama = averageKeaktifan;
-      const scoreJujur = attended > 0 ? Math.round((onTime / attended) * 100) : 0;
+      const physicalAttended = onTime + late;
+      const scoreJujur = physicalAttended > 0 ? Math.round((onTime / physicalAttended) * 100) : 0;
       const scoreAmanah = masteryPercentage;
       const scoreMujhidMuzhid = Math.round(
         scoreRukun * 0.35 + scoreKompak * 0.35 + scoreAmanah * 0.30

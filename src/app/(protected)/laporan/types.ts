@@ -43,7 +43,7 @@ export interface AbsenceRecordItem {
 
 export interface AttendanceAnalytics {
   totalSessions: number;
-  attended: number; // HADIR + TERLAMBAT
+  attended: number; // HADIR + TERLAMBAT + IZIN + SAKIT
   onTime: number; // HADIR
   late: number; // TERLAMBAT
   permission: number; // IZIN

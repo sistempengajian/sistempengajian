@@ -9,6 +9,7 @@ import {
   makeJakartaDayStart,
   makeJakartaDayEnd,
   getMaterialBaseKey,
+  countEquivalentPresent,
   calculateCharacterScoresWithPenalty,
   doesScheduleApplyToStudent,
 } from '@/lib/analytics-ssot';
@@ -473,6 +474,8 @@ export async function dispatchMonthlyEvaluationsForStudents({
 
         let onTime = 0;
         let late = 0;
+        let permission = 0;
+        let sick = 0;
         let absent = 0;
         let totalRecordedOrMatched = 0;
 
@@ -482,6 +485,8 @@ export async function dispatchMonthlyEvaluationsForStudents({
             const status = rec ? rec.status : 'ALPA';
             if (status === 'HADIR') onTime++;
             else if (status === 'TERLAMBAT') late++;
+            else if (status === 'IZIN') permission++;
+            else if (status === 'SAKIT') sick++;
             else if (status === 'ALPA') absent++;
           }
           totalRecordedOrMatched = applicableSchedules.length;
@@ -497,12 +502,19 @@ export async function dispatchMonthlyEvaluationsForStudents({
           directRecords.forEach((r) => {
             if (r.status === 'HADIR') onTime++;
             else if (r.status === 'TERLAMBAT') late++;
+            else if (r.status === 'IZIN') permission++;
+            else if (r.status === 'SAKIT') sick++;
             else if (r.status === 'ALPA') absent++;
           });
         }
 
         const totalSessions = totalRecordedOrMatched;
-        const attended = onTime + late;
+        const attended = countEquivalentPresent({
+          hadir: onTime,
+          terlambat: late,
+          izin: permission,
+          sakit: sick,
+        });
         const attendanceRate = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : 0;
 
         // Kurikulum riil: irisan target bulanan + materi aktif periode ini (dengan deduplikasi getMaterialBaseKey)
@@ -542,6 +554,7 @@ export async function dispatchMonthlyEvaluationsForStudents({
           totalSessions,
           onTimeCount: onTime,
           attendedCount: attended,
+          excusedCount: permission + sick,
           absentCount: absent,
         });
 
