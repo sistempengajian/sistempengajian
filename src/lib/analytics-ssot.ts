@@ -250,10 +250,29 @@ export function getMaterialBaseKey(title: string): string {
 }
 
 /**
+ * Menghitung total presensi yang dihitung setara hadir (HADIR + TERLAMBAT + IZIN + SAKIT),
+ * sehingga hanya ALPA yang mengurangi tingkat kehadiran.
+ */
+export function countEquivalentPresent(counts: {
+  hadir?: number;
+  terlambat?: number;
+  izin?: number;
+  sakit?: number;
+}): number {
+  return (
+    (counts.hadir || 0) +
+    (counts.terlambat || 0) +
+    (counts.izin || 0) +
+    (counts.sakit || 0)
+  );
+}
+
+/**
  * Rumus SSOT Karakter & Adab dengan Penalti Alpa (disetujui pada audit):
  * - Jika ada evaluasi guru (`evaluatedCount > 0`), rata-rata Adab & Keaktifan dikurangi penalti Alpa (`absent * 10`, maks 100).
- * - Jika belum ada evaluasi guru namun santri pernah hadir (`attendedCount > 0`), estimasi dihitung dari kedisiplinan/kehadiran dikurangi penalti Alpa.
- * - Jika belum ada sesi atau tidak pernah hadir sama sekali, skor = 0 (Belum Dinilai / Tidak Hadir).
+ * - Jika belum ada evaluasi guru namun santri memiliki catatan hadir/izin/sakit (`attendedCount > 0`),
+ *   estimasi dihitung dari kedisiplinan (`onTimeCount + excusedCount`) & keikutsertaan (`attendedCount`) dikurangi penalti Alpa.
+ * - Jika belum ada sesi atau hanya Alpa (`attendedCount === 0`), skor = 0 (Belum Dinilai / Tidak Hadir).
  */
 export function calculateCharacterScoresWithPenalty(params: {
   totalAdab: number;
@@ -262,6 +281,7 @@ export function calculateCharacterScoresWithPenalty(params: {
   totalSessions: number;
   onTimeCount: number;
   attendedCount: number;
+  excusedCount?: number;
   absentCount: number;
 }): {
   averageAdab: number;
@@ -277,6 +297,7 @@ export function calculateCharacterScoresWithPenalty(params: {
     totalSessions,
     onTimeCount,
     attendedCount,
+    excusedCount = 0,
     absentCount,
   } = params;
 
@@ -297,7 +318,8 @@ export function calculateCharacterScoresWithPenalty(params: {
   }
 
   if (totalSessions > 0 && attendedCount > 0) {
-    const disciplineBase = Math.round((onTimeCount / totalSessions) * 100);
+    const effectiveDisciplineCount = Math.min(totalSessions, onTimeCount + excusedCount);
+    const disciplineBase = Math.round((effectiveDisciplineCount / totalSessions) * 100);
     const participationBase = Math.round((attendedCount / totalSessions) * 100);
     const averageAdab = Math.max(0, disciplineBase - alpaPenalty);
     const averageKeaktifan = Math.max(0, participationBase - alpaPenalty);
@@ -438,4 +460,183 @@ export function escapeCsvCell(value: string | number | null | undefined): string
   const raw = value === null || value === undefined ? '' : String(value);
   const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+export interface StudentPerformanceCategorizationInput {
+  attendanceTotal: number;
+  attendanceRate: number;
+  attendedCount: number;
+  alpaCount: number;
+  curriculumRate: number;
+  curriculumTargetCount: number;
+  curriculumCompletedCount: number;
+  characterScore: number;
+  characterSource: 'TEACHER_EVAL' | 'ATTENDANCE_FALLBACK' | 'NONE';
+  evaluatedCount: number;
+  unitConductedSessionsCount: number;
+}
+
+export interface StudentPerformanceCategorizationResult {
+  compositeScore: number;
+  status: 'TOP' | 'STABLE' | 'AT_RISK';
+  reasons: string[];
+}
+
+/**
+ * Menghitung skor komposit (dengan re-normalisasi bobot dinamis jika target kurikulum/karakter belum tersedia)
+ * serta menentukan kategori performa santri (`TOP` / `STABLE` / `AT_RISK`) dan alasan spesifiknya.
+ */
+export function categorizeStudentPerformance(
+  input: StudentPerformanceCategorizationInput
+): StudentPerformanceCategorizationResult {
+  const {
+    attendanceTotal,
+    attendanceRate,
+    attendedCount,
+    alpaCount,
+    curriculumRate,
+    curriculumTargetCount,
+    curriculumCompletedCount,
+    characterScore,
+    characterSource,
+    evaluatedCount,
+    unitConductedSessionsCount,
+  } = input;
+
+  const clampedAtt = Math.min(100, Math.max(0, attendanceRate));
+  const clampedCurr = Math.min(100, Math.max(0, curriculumRate));
+  const clampedChar = Math.min(100, Math.max(0, characterScore));
+
+  const hasCurriculumTarget = curriculumTargetCount > 0;
+  const hasAttendanceComponent = attendanceTotal > 0;
+  const hasCurriculumComponent = curriculumTargetCount > 0 || curriculumCompletedCount > 0;
+  const hasCharacterComponent = characterSource !== 'NONE';
+  const hasActivity = attendanceTotal > 0 || curriculumCompletedCount > 0 || evaluatedCount > 0;
+
+  if (!hasActivity) {
+    if (unitConductedSessionsCount >= 2) {
+      return {
+        compositeScore: 0,
+        status: 'AT_RISK',
+        reasons: [`Belum ada catatan aktivitas setelah ${unitConductedSessionsCount} sesi berjalan`],
+      };
+    }
+    if (unitConductedSessionsCount === 1) {
+      return {
+        compositeScore: 0,
+        status: 'STABLE',
+        reasons: ['Baru 1 sesi berjalan, menunggu catatan evaluasi berikutnya'],
+      };
+    }
+    return {
+      compositeScore: 0,
+      status: 'STABLE',
+      reasons: ['Belum ada jadwal sesi pengajian pada periode ini'],
+    };
+  }
+
+  // Re-normalisasi bobot dinamis (40% Presensi, 35% Kurikulum, 25% Karakter) untuk komponen aktif
+  let weightedSum = 0;
+  let activeWeight = 0;
+  if (hasAttendanceComponent) {
+    weightedSum += clampedAtt * 0.40;
+    activeWeight += 0.40;
+  }
+  if (hasCurriculumComponent) {
+    weightedSum += clampedCurr * 0.35;
+    activeWeight += 0.35;
+  }
+  if (hasCharacterComponent) {
+    weightedSum += clampedChar * 0.25;
+    activeWeight += 0.25;
+  }
+  const compositeScore =
+    activeWeight > 0 ? Math.min(100, Math.round(weightedSum / activeWeight)) : 0;
+
+  // 1. Kategori Unggul (TOP)
+  const meetsCurriculumForTop = !hasCurriculumTarget || clampedCurr >= 70;
+  if (
+    compositeScore >= 85 &&
+    clampedAtt >= 88 &&
+    alpaCount === 0 &&
+    clampedChar >= 80 &&
+    meetsCurriculumForTop
+  ) {
+    const reasons: string[] = [];
+    if (clampedAtt === 100) reasons.push('Presensi Sempurna (100%)');
+    else reasons.push(`Presensi sangat baik (${clampedAtt}%)`);
+
+    if (hasCurriculumTarget) {
+      reasons.push(
+        clampedCurr >= 85
+          ? `Capaian kurikulum sangat tinggi (${clampedCurr}%)`
+          : `Target kurikulum tercapai (${clampedCurr}%)`
+      );
+    }
+    if (clampedChar >= 90) reasons.push('Adab & akhlak istimewa');
+    else reasons.push(`Indeks karakter baik (${clampedChar})`);
+
+    return { compositeScore, status: 'TOP', reasons };
+  }
+
+  // 2. Kategori Perlu Bina (AT_RISK)
+  const hasRepeatedAlpa = alpaCount >= 2;
+  const singleAlpaUntolerated = alpaCount === 1 && !(clampedAtt >= 80 && compositeScore >= 70);
+  const zeroAttendance = attendanceTotal > 0 && attendedCount === 0;
+  const lowAttendance = attendanceTotal > 0 && clampedAtt < 75;
+  const lowCurriculum = hasCurriculumTarget && clampedCurr < 40;
+  const lowCharacter = hasCharacterComponent && clampedChar < 70;
+
+  if (
+    hasRepeatedAlpa ||
+    singleAlpaUntolerated ||
+    zeroAttendance ||
+    lowAttendance ||
+    lowCurriculum ||
+    lowCharacter
+  ) {
+    const reasons: string[] = [];
+    if (hasRepeatedAlpa) {
+      reasons.push(`Alpa ${alpaCount}x dalam periode ini`);
+    } else if (singleAlpaUntolerated) {
+      reasons.push(`Alpa 1x di luar batas toleransi (Presensi ${clampedAtt}%, Komposit ${compositeScore})`);
+    }
+    if (zeroAttendance) {
+      reasons.push('Tidak pernah hadir pada sesi yang tercatat');
+    } else if (lowAttendance) {
+      reasons.push(`Tingkat kehadiran rendah (${clampedAtt}%)`);
+    }
+    if (lowCurriculum) {
+      reasons.push(`Capaian kurikulum terhambat (${clampedCurr}%)`);
+    }
+    if (lowCharacter) {
+      reasons.push(`Perlu bimbingan adab & keaktifan (${clampedChar})`);
+    }
+    return { compositeScore, status: 'AT_RISK', reasons };
+  }
+
+  // 3. Kategori Stabil (STABLE) dengan alasan spesifik & area penguatan
+  const stableReasons: string[] = [];
+  if (alpaCount === 1) {
+    stableReasons.push('Alpa 1x (masih dalam batas toleransi stabil)');
+  }
+  if (attendanceTotal === 0) {
+    stableReasons.push('Menunggu rekaman presensi sesi santri');
+  } else if (clampedAtt < 88) {
+    stableReasons.push(`Tingkatkan kehadiran (${clampedAtt}% → target ≥88%)`);
+  }
+  if (hasCurriculumTarget && clampedCurr < 70) {
+    stableReasons.push(`Penguatan kurikulum (${clampedCurr}% → target ≥70%)`);
+  }
+  if (hasCharacterComponent && clampedChar < 80) {
+    stableReasons.push(`Tingkatkan adab & keaktifan (${clampedChar} → target ≥80)`);
+  }
+  if (stableReasons.length === 0 && compositeScore < 85) {
+    stableReasons.push(`Konsisten; dorong skor komposit (${compositeScore} → ≥85) untuk Unggul`);
+  }
+  if (stableReasons.length === 0) {
+    stableReasons.push('Progres belajar stabil & konsisten');
+  }
+
+  return { compositeScore, status: 'STABLE', reasons: stableReasons };
 }
