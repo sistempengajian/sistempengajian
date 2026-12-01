@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { maskStudentName } from './privacyUtils';
 import { escapeCsvCell, formatJakartaDate } from '@/lib/analytics-ssot';
+import { buildGenerusRecapCsvContent } from '@/lib/curriculumClassification';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 
@@ -45,7 +46,34 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
     window.print();
   };
 
-  const handleExportCSV = () => {
+  const downloadCsvFile = (csvContent: string, filename: string) => {
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', filename);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const sanitizeFileSlug = (val: string) =>
+    val.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'Unit';
+
+  const handleExportRecapCSV = () => {
+    const csvContent = buildGenerusRecapCsvContent(data.allStudents, (fullName) =>
+      maskStudentName(fullName, Boolean(isPrivacyMode))
+    );
+    const scopeSlug = sanitizeFileSlug(data.scopeInfo.name);
+    const periodSlug = sanitizeFileSlug(data.scopeInfo.periodLabel);
+    downloadCsvFile(
+      csvContent,
+      `Rekap_Capaian_Generus_${scopeSlug}_${periodSlug}_${Date.now()}.csv`
+    );
+  };
+
+  const handleExportSummaryCSV = () => {
     const headers = [
       'No',
       'Nama Santri',
@@ -108,18 +136,10 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
         ...rows.map((r) => r.join(',')),
       ].join('\r\n');
 
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute(
-      'download',
-      `Laporan_Analisis_${data.scopeInfo.name.replace(/\s+/g, '_')}_${Date.now()}.csv`
+    downloadCsvFile(
+      csvContent,
+      `Laporan_Analisis_${sanitizeFileSlug(data.scopeInfo.name)}_${Date.now()}.csv`
     );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return createPortal(
@@ -306,25 +326,36 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
         </div>
 
         {/* Modal Actions Footer */}
-        <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/70 p-4 print:hidden">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-t border-slate-100 bg-slate-50/70 p-4 print:hidden">
           <span className="text-xs font-semibold text-slate-500">
             {data.allStudents.length} santri terangkum
           </span>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 justify-end">
             <button
               type="button"
-              onClick={handleExportCSV}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 transition-colors shadow-2xs cursor-pointer"
+              onClick={handleExportSummaryCSV}
+              title="Unduh CSV ringkasan KPI & skor komposit"
+              className="min-h-[38px] flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors shadow-2xs cursor-pointer"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-slate-500" />
+              <span>CSV Ringkas KPI</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportRecapCSV}
+              title="Unduh CSV format rekap 12 kolom (8 bidang pembinaan generus)"
+              className="min-h-[38px] flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-2 text-xs font-bold text-emerald-800 transition-colors shadow-2xs cursor-pointer"
             >
               <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-              <span>Unduh CSV</span>
+              <span>Unduh CSV Rekap Generus</span>
             </button>
 
             <button
               type="button"
               onClick={handlePrint}
-              className="flex items-center gap-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 px-4 py-2 text-xs font-bold text-white shadow-2xs transition-all cursor-pointer"
+              className="min-h-[38px] flex items-center gap-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 px-4 py-2 text-xs font-bold text-white shadow-2xs transition-all cursor-pointer"
             >
               <Printer className="h-4 w-4" />
               <span>Cetak Ringkasan</span>
