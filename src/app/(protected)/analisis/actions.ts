@@ -12,14 +12,18 @@ import {
   getJakartaPeriodRange,
   getJakartaDateParts,
   formatJakartaDate,
-  getMaterialBaseKey,
   countEquivalentPresent,
   calculateCharacterScoresWithPenalty,
   doesScheduleApplyToStudent,
   isAssignmentForStudent,
   categorizeStudentPerformance,
 } from '@/lib/analytics-ssot';
-import { classifyCurriculumCategory } from '@/lib/curriculumClassification';
+import {
+  computeStudentMaterialProgressBreakdown,
+  buildStudentExportRecapDomains,
+  type ExportRecapDomainKey,
+  type ExportRecapProgressEntry,
+} from '@/lib/curriculumClassification';
 import { buildTeachingAchievementRecap } from '@/lib/analytics-recap';
 import {
   AnalyticsScopeType,
@@ -37,6 +41,7 @@ import {
   HomeroomClassOption,
   ParentEngagementSummary,
   ParentVerificationItem,
+  StudentDomainRecapStat,
 } from './types';
 
 const analyticsUserIdSchema = z.string().uuid('ID pengguna tidak valid.').optional();
@@ -731,7 +736,7 @@ export async function getAnalyticsDashboardData(
         nickname: true,
         gender: true,
         organization: { select: { id: true, name: true, type: true, parentId: true } },
-        generation: { select: { id: true, name: true } },
+        generation: { select: { id: true, code: true, name: true } },
         parents: {
           take: 1,
           select: {
@@ -1146,31 +1151,53 @@ export async function getAnalyticsDashboardData(
       completedItemsCount: number;
       curriculumRate: number;
       targetMaterials: MaterialWithChecklists[];
+      recapDomains: Record<ExportRecapDomainKey, StudentDomainRecapStat>;
     }
   >();
 
-  const studentCompletedItemIdsMap = new Map<string, Set<string>>();
-  const studentProgressMaterialsMap = new Map<string, MaterialWithChecklists[]>();
+  const studentProgressEntriesMap = new Map<string, ExportRecapProgressEntry[]>();
+  const studentPeriodProgressMaterialsMap = new Map<string, MaterialWithChecklists[]>();
 
   checklistProgressRaw.forEach((p) => {
-    if (!p.isCompleted && p.status !== 'COMPLETED') return;
-    if (!studentCompletedItemIdsMap.has(p.studentId)) {
-      studentCompletedItemIdsMap.set(p.studentId, new Set<string>());
-    }
-    studentCompletedItemIdsMap.get(p.studentId)!.add(p.checklistItemId);
+    const isDone = p.isCompleted || p.status === 'COMPLETED';
+    const normalizedStatus: ExportRecapProgressEntry['status'] = isDone
+      ? 'COMPLETED'
+      : p.status === 'IN_PROGRESS'
+        ? 'IN_PROGRESS'
+        : 'NOT_STARTED';
+    if (normalizedStatus === 'NOT_STARTED') return;
+
+    const item = p.checklistItem;
+    const mat = item?.material;
+    if (!item || !mat) return;
 
     const evalTime = p.evaluatedAt ? new Date(p.evaluatedAt).getTime() : null;
     const isInPeriod =
       !startDate ||
       !endDate ||
       (evalTime !== null && evalTime >= startDate.getTime() && evalTime <= endDate.getTime());
+    const isInSelectedPeriod = period === 'ALL' || isInPeriod;
 
-    const mat = p.checklistItem?.material;
-    if (mat && isInPeriod) {
-      if (!studentProgressMaterialsMap.has(p.studentId)) {
-        studentProgressMaterialsMap.set(p.studentId, []);
+    if (!studentProgressEntriesMap.has(p.studentId)) {
+      studentProgressEntriesMap.set(p.studentId, []);
+    }
+    studentProgressEntriesMap.get(p.studentId)!.push({
+      checklistItemId: p.checklistItemId,
+      itemTitle: item.itemTitle,
+      itemDescription: item.description,
+      materialId: mat.id,
+      materialTitle: mat.title,
+      materialDescription: mat.description,
+      isCompleted: isDone,
+      status: normalizedStatus,
+      isInSelectedPeriod,
+    });
+
+    if (isInSelectedPeriod) {
+      if (!studentPeriodProgressMaterialsMap.has(p.studentId)) {
+        studentPeriodProgressMaterialsMap.set(p.studentId, []);
       }
-      studentProgressMaterialsMap.get(p.studentId)!.push({
+      studentPeriodProgressMaterialsMap.get(p.studentId)!.push({
         id: mat.id,
         title: mat.title,
         description: mat.description,
@@ -1203,7 +1230,7 @@ export async function getAnalyticsDashboardData(
     'Fiqih & Ibadah': 0,
     'Pegon & Literasi': 0,
   };
-  const categoryCompleted: Record<string, number> = {
+  const categoryEarnedSum: Record<string, number> = {
     "Al-Qur'an & Tahfidz": 0,
     'Hadits & Sunnah': 0,
     'Doa & Dzikir Harian': 0,
@@ -1212,31 +1239,20 @@ export async function getAnalyticsDashboardData(
   };
 
   studentsProfileRaw.forEach((student) => {
-    const completedSet = studentCompletedItemIdsMap.get(student.id) || new Set<string>();
-    const progressMats = studentProgressMaterialsMap.get(student.id) || [];
-    const targetMaterialMap = new Map<string, MaterialWithChecklists>();
+    // Kunci penyebut target strictly per mat.id pada silabus jenjang asli santri (hindari timpaan/inflasi lintas jenjang & semester)
+    const ownTargetById = new Map<string, MaterialWithChecklists>();
 
-    // A. Materi dimana santri memiliki progres tercatat di periode ini
-    progressMats.forEach((mat) => {
-      const key = getMaterialBaseKey(mat.title);
-      if (!targetMaterialMap.has(key)) {
-        targetMaterialMap.set(key, mat);
-      }
-    });
-
-    // B. Target silabus periodik (MaterialMonthlyTarget) untuk jenjang santri
+    // A. Target silabus periodik resmi jenjang santri (MaterialMonthlyTarget) atau master ALL
     if (period !== 'ALL') {
       const genTargets = student.generation?.id
         ? monthlyTargetsByGen.get(student.generation.id) || []
         : [];
       genTargets.forEach((mat) => {
-        const key = getMaterialBaseKey(mat.title);
-        if (!targetMaterialMap.has(key)) {
-          targetMaterialMap.set(key, mat);
+        if (!ownTargetById.has(mat.id)) {
+          ownTargetById.set(mat.id, mat);
         }
       });
     } else {
-      // Periode ALL: seluruh master kurikulum aktif
       allMasterMaterialsRaw
         .filter(
           (m) =>
@@ -1245,15 +1261,31 @@ export async function getAnalyticsDashboardData(
             !m.targetGenerationId
         )
         .forEach((mat) => {
-          const key = getMaterialBaseKey(mat.title);
-          if (!targetMaterialMap.has(key)) {
-            targetMaterialMap.set(key, mat);
+          if (!ownTargetById.has(mat.id)) {
+            ownTargetById.set(mat.id, mat);
           }
         });
     }
 
-    // C. Fallback jika masih kosong: cari materi yang cocok dengan jenjang atau filter bulan
-    if (targetMaterialMap.size === 0) {
+    // B. Fallback jika jenjang santri belum memiliki target periodik resmi: gunakan materi progres periode terpilih
+    if (ownTargetById.size === 0) {
+      const progressMats = studentPeriodProgressMaterialsMap.get(student.id) || [];
+      const sameGenProgressMats = student.generation?.id
+        ? progressMats.filter(
+            (mat) => mat.targetGenerationId === student.generation!.id || !mat.targetGenerationId
+          )
+        : progressMats;
+      const fallbackProgressMats =
+        sameGenProgressMats.length > 0 ? sameGenProgressMats : progressMats;
+      fallbackProgressMats.forEach((mat) => {
+        if (!ownTargetById.has(mat.id)) {
+          ownTargetById.set(mat.id, mat);
+        }
+      });
+    }
+
+    // C. Fallback jika masih kosong: cari materi master yang cocok dengan jenjang dan filter bulan
+    if (ownTargetById.size === 0) {
       allMasterMaterialsRaw
         .filter(
           (m) =>
@@ -1262,15 +1294,14 @@ export async function getAnalyticsDashboardData(
         )
         .slice(0, 4)
         .forEach((mat) => {
-          const key = getMaterialBaseKey(mat.title);
-          if (!targetMaterialMap.has(key)) {
-            targetMaterialMap.set(key, mat);
+          if (!ownTargetById.has(mat.id)) {
+            ownTargetById.set(mat.id, mat);
           }
         });
     }
 
     // D. Safe Fallback pro-rata
-    if (targetMaterialMap.size === 0 && allMasterMaterialsRaw.length > 0) {
+    if (ownTargetById.size === 0 && allMasterMaterialsRaw.length > 0) {
       const divisor = period === 'THIS_SEMESTER' ? 2 : period === 'ALL' ? 1 : 12;
       const masterForGen = allMasterMaterialsRaw.filter(
         (m) => !student.generation?.id || m.targetGenerationId === student.generation.id
@@ -1278,62 +1309,56 @@ export async function getAnalyticsDashboardData(
       const candidates = masterForGen.length > 0 ? masterForGen : allMasterMaterialsRaw;
       const quota = Math.max(1, Math.ceil(candidates.length / divisor));
       candidates.slice(0, quota).forEach((mat) => {
-        const key = getMaterialBaseKey(mat.title);
-        if (!targetMaterialMap.has(key)) {
-          targetMaterialMap.set(key, mat);
+        if (!ownTargetById.has(mat.id)) {
+          ownTargetById.set(mat.id, mat);
         }
       });
     }
 
-    const finalTargetMaterials = Array.from(targetMaterialMap.values());
-    const allTargetChecklistItems = finalTargetMaterials.flatMap((m) => m.checklistItems);
-    const totalTargetItems = allTargetChecklistItems.length;
-    let completedInTarget = 0;
+    const finalTargetMaterials = Array.from(ownTargetById.values());
+    const progressEntries = studentProgressEntriesMap.get(student.id) || [];
+    const breakdown = computeStudentMaterialProgressBreakdown(
+      finalTargetMaterials,
+      progressEntries,
+      0.5
+    );
 
-    allTargetChecklistItems.forEach((chk) => {
-      const isDone = completedSet.has(chk.id);
-      if (isDone) completedInTarget++;
-
-      const mat = finalTargetMaterials.find((m) => m.checklistItems.some((c) => c.id === chk.id));
-      const cat = classifyCurriculumCategory(
-        chk.itemTitle,
-        mat?.title || '',
-        chk.description || '',
-        mat?.description || ''
-      );
-      categoryTargets[cat] = (categoryTargets[cat] || 0) + 1;
-      if (isDone) {
-        categoryCompleted[cat] = (categoryCompleted[cat] || 0) + 1;
-      }
+    Object.entries(breakdown.categoryTargets).forEach(([cat, tCount]) => {
+      categoryTargets[cat] = (categoryTargets[cat] || 0) + tCount;
+    });
+    Object.entries(breakdown.categoryEarned).forEach(([cat, earnedCount]) => {
+      categoryEarnedSum[cat] = (categoryEarnedSum[cat] || 0) + earnedCount;
     });
 
-    const studentRate =
-      totalTargetItems > 0
-        ? Math.min(100, Math.round((completedInTarget / totalTargetItems) * 100))
-        : 0;
-
     studentCurriculumMap.set(student.id, {
-      targetItemsCount: totalTargetItems,
-      completedItemsCount: completedInTarget,
-      curriculumRate: studentRate,
+      targetItemsCount: breakdown.totalTargetItems,
+      completedItemsCount: breakdown.completedItemsCount,
+      curriculumRate: breakdown.curriculumRate,
       targetMaterials: finalTargetMaterials,
+      recapDomains: breakdown.recapDomains,
     });
   });
 
   const totalTargetAllCategories = Object.values(categoryTargets).reduce((a, b) => a + b, 0);
-  const totalCompletedAllCategories = Object.values(categoryCompleted).reduce((a, b) => a + b, 0);
+  const totalEarnedAllCategories = Object.values(categoryEarnedSum).reduce((a, b) => a + b, 0);
 
   const curriculumMasteryRate =
     totalTargetAllCategories > 0
-      ? Math.min(100, Math.round((totalCompletedAllCategories / totalTargetAllCategories) * 100))
+      ? Math.min(100, Math.round((totalEarnedAllCategories / totalTargetAllCategories) * 100))
       : 0;
 
   const curriculumCategories: CurriculumCategoryMastery[] = standardCategories
-    .filter((cat) => (categoryTargets[cat.key] || 0) > 0 || (categoryCompleted[cat.key] || 0) > 0)
+    .filter((cat) => (categoryTargets[cat.key] || 0) > 0 || (categoryEarnedSum[cat.key] || 0) > 0)
     .map((cat) => {
       const target = categoryTargets[cat.key] || 0;
-      const completed = categoryCompleted[cat.key] || 0;
-      const rate = target > 0 ? Math.min(100, Math.round((completed / target) * 100)) : (completed > 0 ? 100 : 0);
+      const earned = categoryEarnedSum[cat.key] || 0;
+      const completed = target > 0 ? Math.min(target, Math.round(earned)) : Math.round(earned);
+      const rate =
+        target > 0
+          ? Math.min(100, Math.round((earned / target) * 100))
+          : earned > 0
+            ? 100
+            : 0;
       return {
         category: cat.key,
         masteryRate: rate,
@@ -1471,6 +1496,7 @@ export async function getAnalyticsDashboardData(
       completedItemsCount: 0,
       curriculumRate: 0,
       targetMaterials: [],
+      recapDomains: buildStudentExportRecapDomains([], []),
     };
     const sEval = studentEvalMap.get(student.id) || { totalAdab: 0, totalKeaktifan: 0, count: 0 };
     const sScores = studentScoresMap.get(student.id) || {
@@ -1509,6 +1535,7 @@ export async function getAnalyticsDashboardData(
       gender: student.gender,
       className: student.generation?.name || 'Santri',
       generationName: student.generation?.name || '-',
+      generationCode: student.generation?.code,
       organizationName: student.organization?.name || '-',
       attendanceRate: studentAttRate,
       curriculumRate: clampedCurrRate,
@@ -1518,6 +1545,7 @@ export async function getAnalyticsDashboardData(
       status,
       parentName: parent?.fullName,
       parentPhone: parent?.phoneNumber || undefined,
+      recapDomains: sCurr.recapDomains,
     };
   });
 

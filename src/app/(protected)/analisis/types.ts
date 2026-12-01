@@ -1,3 +1,5 @@
+import type { ExportRecapDomainKey } from '@/lib/curriculumClassification';
+
 export type AnalyticsScopeType =
   | 'CLASS'
   | 'HOMEROOM_ALL'
@@ -108,6 +110,12 @@ export interface BenchmarkComparisonItem {
   characterScore: number;
 }
 
+export interface StudentDomainRecapStat {
+  completed: number;
+  target: number;
+  percentage10: number | null; // kelipatan 10 (0..100), null jika target === 0
+}
+
 export interface PerformerStudentItem {
   studentId: string;
   fullName: string;
@@ -115,6 +123,7 @@ export interface PerformerStudentItem {
   gender: 'MALE' | 'FEMALE';
   className: string;
   generationName: string;
+  generationCode?: string;
   organizationName: string;
   attendanceRate: number;
   curriculumRate: number;
@@ -125,6 +134,7 @@ export interface PerformerStudentItem {
   parentName?: string;
   parentPhone?: string;
   homeroomTeacherName?: string;
+  recapDomains?: Record<ExportRecapDomainKey, StudentDomainRecapStat>;
 }
 
 export interface ParentVerificationItem {
