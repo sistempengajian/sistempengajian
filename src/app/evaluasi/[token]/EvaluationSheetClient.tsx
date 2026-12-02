@@ -164,6 +164,17 @@ export default function EvaluationSheetClient({ studentsData }: EvaluationSheetC
                         ({data.student.className})
                       </span>
                     )}
+                    <span
+                      className={`text-[11px] font-extrabold px-1.5 py-0.5 rounded-md ${
+                        data.performanceStatus === 'TOP'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : data.performanceStatus === 'STABLE'
+                            ? 'bg-blue-100 text-blue-800'
+                            : 'bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      {data.performanceLabel}
+                    </span>
                   </button>
                 );
               })}
@@ -230,7 +241,17 @@ export default function EvaluationSheetClient({ studentsData }: EvaluationSheetC
                     <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60">
                       {student.organizationName}
                     </span>
-                    
+                    <span
+                      className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-md border ${
+                        currentData.performanceStatus === 'TOP'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : currentData.performanceStatus === 'STABLE'
+                            ? 'bg-blue-50 text-blue-800 border-blue-200'
+                            : 'bg-rose-50 text-rose-800 border-rose-200'
+                      }`}
+                    >
+                      Status Rapor: {currentData.performanceLabel}
+                    </span>
                   </div>
                   <h2 className="text-base sm:text-xl font-black text-slate-900 tracking-tight mt-0.5">
                     <FormalNameWithNickname

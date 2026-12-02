@@ -3,16 +3,20 @@
 import prisma from '@/lib/prisma';
 import { verifyEvaluationToken } from '@/lib/studentEvaluationToken';
 import { AttendanceStatus } from '@prisma/client';
-import { classifyCurriculumCategory } from '@/lib/curriculumClassification';
+import {
+  classifyCurriculumCategory,
+  computeStudentMaterialProgressBreakdown,
+  type ExportRecapProgressEntry,
+} from '@/lib/curriculumClassification';
 import {
   getJakartaDateParts,
   getMonthDaysCount,
   makeJakartaDayStart,
   makeJakartaDayEnd,
-  getMaterialBaseKey,
   countEquivalentPresent,
   calculateCharacterScoresWithPenalty,
   doesScheduleApplyToStudent,
+  categorizeStudentPerformance,
 } from '@/lib/analytics-ssot';
 import { getBaseDisplayName } from '@/lib/student-name';
 
@@ -106,6 +110,8 @@ export interface StudentEvaluationData {
     totalPoints: number;
     level: number;
   };
+  performanceStatus: 'TOP' | 'STABLE' | 'AT_RISK';
+  performanceLabel: 'Unggul' | 'Stabil' | 'Perlu Dibina';
 }
 
 export interface MonthlyEvaluationResponse {
@@ -177,6 +183,10 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         error: 'Data santri untuk tautan ini tidak ditemukan di sistem.',
       };
     }
+
+    // Urutkan sesuai urutan studentIds di token agar urutan tab konsisten dengan pesan WA
+    const orderIndex = new Map(studentIds.map((id, idx) => [id, idx]));
+    students.sort((a, b) => (orderIndex.get(a.id) ?? 999) - (orderIndex.get(b.id) ?? 999));
 
     const orgParentById = new Map(allOrgsRaw.map((o) => [o.id, o.parentId]));
     const getOrgAncestors = (orgId?: string | null): string[] => {
@@ -455,40 +465,10 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         });
       });
 
-      // E. Kurikulum & Target Materi Bulan Ini (Data Riil dengan SSOT getMaterialBaseKey)
-      const targetMaterialMap = new Map<string, any>();
+      // E. Kurikulum & Target Materi Bulan Ini (SSOT Terpadu: kunci target jenjang asli + bobot IN_PROGRESS 0.5)
+      const targetMaterialById = new Map<string, any>();
 
-      // 1. Ambil materi dimana santri memiliki progres tercatat di bulan ini
-      const monthProgressRecords = await prisma.materialChecklistProgress.findMany({
-        where: {
-          studentId: student.id,
-          evaluatedAt: { gte: startDate, lte: endDate },
-        },
-        include: {
-          checklistItem: {
-            include: {
-              material: {
-                include: {
-                  checklistItems: { orderBy: { orderIndex: 'asc' } },
-                },
-              },
-            },
-          },
-        },
-        orderBy: { evaluatedAt: 'desc' },
-      });
-
-      for (const pr of monthProgressRecords) {
-        const mat = pr.checklistItem?.material;
-        if (mat && mat.isActive) {
-          const key = getMaterialBaseKey(mat.title);
-          if (!targetMaterialMap.has(key)) {
-            targetMaterialMap.set(key, mat);
-          }
-        }
-      }
-
-      // 2. Ambil dari MaterialMonthlyTarget spesifik untuk jenjang santri di bulan & tahun ini
+      // 1. Target silabus resmi jenjang santri pada bulan & tahun evaluasi
       const monthlyTargets = await prisma.materialMonthlyTarget.findMany({
         where: {
           generationId: student.generationId || undefined,
@@ -507,16 +487,64 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
       });
 
       for (const t of monthlyTargets) {
-        if (t.material && t.material.isActive) {
-          const key = getMaterialBaseKey(t.material.title);
-          if (!targetMaterialMap.has(key)) {
-            targetMaterialMap.set(key, t.material);
+        if (t.material && t.material.isActive && !targetMaterialById.has(t.material.id)) {
+          targetMaterialById.set(t.material.id, t.material);
+        }
+      }
+
+      // Ambil seluruh progres checklist santri (COMPLETED & IN_PROGRESS) untuk pencocokan SSOT
+      const studentAllProgress = await prisma.materialChecklistProgress.findMany({
+        where: {
+          studentId: student.id,
+          OR: [{ isCompleted: true }, { status: 'IN_PROGRESS' }],
+        },
+        select: {
+          checklistItemId: true,
+          isCompleted: true,
+          status: true,
+          evaluatedAt: true,
+          checklistItem: {
+            select: {
+              id: true,
+              itemTitle: true,
+              description: true,
+              material: {
+                include: {
+                  checklistItems: { orderBy: { orderIndex: 'asc' } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: { evaluatedAt: 'desc' },
+      });
+
+      // 2. Fallback jika jenjang belum memiliki MaterialMonthlyTarget resmi: ambil dari materi progres bulan ini
+      if (targetMaterialById.size === 0) {
+        const periodProgressMats = studentAllProgress
+          .filter((pr) => {
+            const evalTime = pr.evaluatedAt ? new Date(pr.evaluatedAt).getTime() : null;
+            return (
+              evalTime !== null &&
+              evalTime >= startDate.getTime() &&
+              evalTime <= endDate.getTime() &&
+              pr.checklistItem?.material?.isActive
+            );
+          })
+          .map((pr) => pr.checklistItem!.material!);
+        const sameGenMats = student.generationId
+          ? periodProgressMats.filter((m) => m.targetGenerationId === student.generationId)
+          : periodProgressMats;
+        const chosenFallback = sameGenMats.length > 0 ? sameGenMats : periodProgressMats;
+        for (const mat of chosenFallback) {
+          if (!targetMaterialById.has(mat.id)) {
+            targetMaterialById.set(mat.id, mat);
           }
         }
       }
 
-      // 3. Fallback jika masih kosong: Cari materi dengan kode bulan untuk jenjang santri
-      if (targetMaterialMap.size === 0) {
+      // 3. Fallback jika masih kosong: cari materi dengan kode bulan untuk jenjang santri
+      if (targetMaterialById.size === 0) {
         const monthMaterials = await prisma.material.findMany({
           where: {
             isActive: true,
@@ -531,48 +559,65 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
         });
 
         for (const m of monthMaterials) {
-          const key = getMaterialBaseKey(m.title);
-          if (!targetMaterialMap.has(key)) {
-            targetMaterialMap.set(key, m);
+          if (!targetMaterialById.has(m.id)) {
+            targetMaterialById.set(m.id, m);
           }
         }
       }
 
-      const finalTargetMaterials = Array.from(targetMaterialMap.values());
-      const allTargetChecklistItemIds = finalTargetMaterials.flatMap((m) =>
-        m.checklistItems.map((c: any) => c.id)
-      );
+      const finalTargetMaterials = Array.from(targetMaterialById.values());
+      const progressEntries: ExportRecapProgressEntry[] = studentAllProgress
+        .filter((p) => p.checklistItem && p.checklistItem.material)
+        .map((p) => {
+          const isDone = p.isCompleted || p.status === 'COMPLETED';
+          const normalizedStatus: ExportRecapProgressEntry['status'] = isDone
+            ? 'COMPLETED'
+            : p.status === 'IN_PROGRESS'
+              ? 'IN_PROGRESS'
+              : 'NOT_STARTED';
+          const evalTime = p.evaluatedAt ? new Date(p.evaluatedAt).getTime() : null;
+          const isInSelectedPeriod =
+            evalTime !== null && evalTime >= startDate.getTime() && evalTime <= endDate.getTime();
+          return {
+            checklistItemId: p.checklistItemId,
+            itemTitle: p.checklistItem.itemTitle,
+            itemDescription: p.checklistItem.description,
+            materialId: p.checklistItem.material.id,
+            materialTitle: p.checklistItem.material.title,
+            materialDescription: p.checklistItem.material.description,
+            isCompleted: isDone,
+            status: normalizedStatus,
+            isInSelectedPeriod,
+          };
+        })
+        .filter((e) => e.status !== 'NOT_STARTED');
 
-      // Ambil seluruh progres checklist santri pada materi target ini
-      const studentAllTargetProgress = await prisma.materialChecklistProgress.findMany({
-        where: {
-          studentId: student.id,
-          checklistItemId: { in: allTargetChecklistItemIds },
-          isCompleted: true,
-        },
-        select: { checklistItemId: true },
-      });
+      const ssotBreakdown = computeStudentMaterialProgressBreakdown(
+        finalTargetMaterials.map((m) => ({
+          id: m.id,
+          title: m.title,
+          description: m.description,
+          checklistItems: (m.checklistItems || []).map((c: any) => ({
+            id: c.id,
+            itemTitle: c.itemTitle,
+            description: c.description,
+          })),
+        })),
+        progressEntries,
+        0.5
+      );
 
       const completedChecklistSet = new Set(
-        studentAllTargetProgress.map((p) => p.checklistItemId)
+        progressEntries.filter((p) => p.isCompleted).map((p) => p.checklistItemId)
       );
 
-      let totalChecklistItems = 0;
-      let completedChecklistItems = 0;
-
       const materials: MonthlyMaterialItem[] = finalTargetMaterials.map((mat) => {
-        const items: MonthlyChecklistItem[] = mat.checklistItems.map((chk: any) => {
-          totalChecklistItems++;
-          const isDone = completedChecklistSet.has(chk.id);
-          if (isDone) completedChecklistItems++;
-
-          return {
-            id: chk.id,
-            itemTitle: chk.itemTitle,
-            pointsWeight: chk.pointsWeight,
-            isCompleted: isDone,
-          };
-        });
+        const items: MonthlyChecklistItem[] = mat.checklistItems.map((chk: any) => ({
+          id: chk.id,
+          itemTitle: chk.itemTitle,
+          pointsWeight: chk.pointsWeight,
+          isCompleted: completedChecklistSet.has(chk.id),
+        }));
 
         const isMatCompleted = items.length > 0 && items.every((i) => i.isCompleted);
 
@@ -587,13 +632,29 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
 
       const totalTargetMaterials = materials.length;
       const completedTargetMaterials = materials.filter((m) => m.isCompleted).length;
+      const totalChecklistItems = ssotBreakdown.totalTargetItems;
+      const completedChecklistItems = ssotBreakdown.completedItemsCount;
+      const masteryPercentage = ssotBreakdown.curriculumRate;
 
-      const masteryPercentage =
-        totalChecklistItems > 0
-          ? Math.round((completedChecklistItems / totalChecklistItems) * 100)
-          : totalTargetMaterials > 0
-          ? Math.round((completedTargetMaterials / totalTargetMaterials) * 100)
-          : 0;
+      const perfResult = categorizeStudentPerformance({
+        attendanceTotal: totalSessions,
+        attendanceRate: attendancePercentage,
+        attendedCount: attended,
+        alpaCount: absent,
+        curriculumRate: masteryPercentage,
+        curriculumTargetCount: totalChecklistItems,
+        curriculumCompletedCount: completedChecklistItems,
+        characterScore: charScores.averageCombined,
+        characterSource: charScores.source,
+        evaluatedCount: evalCount,
+        unitConductedSessionsCount: totalSessions,
+      });
+      const performanceLabel: 'Unggul' | 'Stabil' | 'Perlu Dibina' =
+        perfResult.status === 'TOP'
+          ? 'Unggul'
+          : perfResult.status === 'STABLE'
+            ? 'Stabil'
+            : 'Perlu Dibina';
 
       let curriculumPredicate = 'Cukup (C)';
       if (masteryPercentage >= 85) curriculumPredicate = 'Sangat Baik (A)';
@@ -731,6 +792,8 @@ export async function getMonthlyEvaluationData(token: string): Promise<MonthlyEv
           totalPoints: student.gamification?.totalPoints || 0,
           level: student.gamification?.level || 1,
         },
+        performanceStatus: perfResult.status,
+        performanceLabel,
       });
     }
 
