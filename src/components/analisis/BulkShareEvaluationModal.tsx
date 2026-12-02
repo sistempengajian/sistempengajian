@@ -1,6 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -28,6 +35,9 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useToast } from '@/components/ui/Toast';
 import CustomSelect from '@/components/ui/CustomSelect';
 import DuplicateSendConfirmModal from './DuplicateSendConfirmModal';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 const MONTH_NAMES_ID = [
   'Januari',
@@ -87,7 +97,13 @@ export default function BulkShareEvaluationModal({
   const [recipients, setRecipients] = useState<BulkEvaluationRecipientPreview[]>([]);
   const [checkedKeys, setCheckedKeys] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [expandedPreviewKeys, setExpandedPreviewKeys] = useState<Set<string>>(new Set());
+  const [expandedPreviewKey, setExpandedPreviewKey] = useState<string | null>(null);
+  const listContainerRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const cardRefCallbacksRef = useRef<
+    Map<string, (el: HTMLDivElement | null) => void>
+  >(new Map());
+  const pendingAnchorRef = useRef<{ key: string; beforeTop: number } | null>(null);
 
   const [isSending, setIsSending] = useState<boolean>(false);
   const [duplicateConfirmTargets, setDuplicateConfirmTargets] = useState<
@@ -99,12 +115,13 @@ export default function BulkShareEvaluationModal({
   }, []);
 
   useEffect(() => {
+    pendingAnchorRef.current = null;
+    setExpandedPreviewKey(null);
     if (isOpen) {
       setSelectedMonth(initialMonth);
       setSelectedYear(initialYear);
       setSearchQuery('');
       setDuplicateConfirmTargets(null);
-      setExpandedPreviewKeys(new Set());
     }
   }, [isOpen, initialMonth, initialYear]);
 
@@ -147,6 +164,8 @@ export default function BulkShareEvaluationModal({
     if (!isOpen || studentIds.length === 0) return;
 
     let isCancelled = false;
+    pendingAnchorRef.current = null;
+    setExpandedPreviewKey(null);
     setLoading(true);
     setLoadError(null);
     setDuplicateConfirmTargets(null);
@@ -203,6 +222,48 @@ export default function BulkShareEvaluationModal({
     );
   }, [recipients, searchQuery]);
 
+  useEffect(() => {
+    if (loading || !expandedPreviewKey) return;
+    const isExpandedRecipientVisible = filteredRecipients.some(
+      (r) => r.recipientKey === expandedPreviewKey
+    );
+    if (!isExpandedRecipientVisible) {
+      pendingAnchorRef.current = null;
+      setExpandedPreviewKey(null);
+    }
+  }, [filteredRecipients, expandedPreviewKey, loading]);
+
+  const getCardRef = useCallback((key: string) => {
+    let cb = cardRefCallbacksRef.current.get(key);
+    if (!cb) {
+      cb = (el: HTMLDivElement | null) => {
+        if (el) {
+          cardRefs.current.set(key, el);
+        } else {
+          cardRefs.current.delete(key);
+        }
+      };
+      cardRefCallbacksRef.current.set(key, cb);
+    }
+    return cb;
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    pendingAnchorRef.current = null;
+    if (!anchor || anchor.key !== expandedPreviewKey) return;
+
+    const container = listContainerRef.current;
+    const el = cardRefs.current.get(anchor.key);
+    if (!container || !el) return;
+
+    const afterTop = el.getBoundingClientRect().top;
+    const delta = afterTop - anchor.beforeTop;
+    if (Math.abs(delta) > 1) {
+      container.scrollTop += delta;
+    }
+  }, [expandedPreviewKey]);
+
   const stats = useMemo(() => {
     const withPhone = recipients.filter((r) => r.hasPhone);
     const alreadySentCount = withPhone.filter((r) => r.alreadySent).length;
@@ -253,12 +314,22 @@ export default function BulkShareEvaluationModal({
   };
 
   const togglePreviewExpand = (key: string) => {
-    setExpandedPreviewKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    const prev = expandedPreviewKey;
+    const next = prev === key ? null : key;
+    if (next !== null && prev !== null && next !== prev) {
+      const targetEl = cardRefs.current.get(next);
+      if (targetEl) {
+        pendingAnchorRef.current = {
+          key: next,
+          beforeTop: targetEl.getBoundingClientRect().top,
+        };
+      } else {
+        pendingAnchorRef.current = null;
+      }
+    } else {
+      pendingAnchorRef.current = null;
+    }
+    setExpandedPreviewKey(next);
   };
 
   const executeDispatchQueue = async (
@@ -497,7 +568,7 @@ export default function BulkShareEvaluationModal({
         </div>
 
         {/* Scrollable Recipient Cards List */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-2.5">
+        <div ref={listContainerRef} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-2.5">
           {loading ? (
             <div className="py-12 flex flex-col items-center justify-center gap-2.5 text-slate-500">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
@@ -520,11 +591,12 @@ export default function BulkShareEvaluationModal({
               const isQueuedInProgress =
                 recipient.lastSendStatus === 'QUEUED' || recipient.lastSendStatus === 'SENDING';
               const isChecked = checkedKeys.has(recipient.recipientKey);
-              const isExpanded = expandedPreviewKeys.has(recipient.recipientKey);
+              const isExpanded = expandedPreviewKey === recipient.recipientKey;
 
               return (
                 <div
                   key={recipient.recipientKey}
+                  ref={getCardRef(recipient.recipientKey)}
                   className={`rounded-2xl border p-3 sm:p-3.5 transition ${
                     !recipient.hasPhone
                       ? 'border-slate-200 bg-slate-50/70 opacity-75'

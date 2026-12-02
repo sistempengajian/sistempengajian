@@ -1,17 +1,13 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
-  Award,
   AlertCircle,
   CheckCircle2,
-  ChevronRight,
   ChevronDown,
   ChevronUp,
   Sparkles,
-  BookMarked,
-  HeartHandshake,
   Calendar,
   Clock,
   ListChecks,
@@ -19,6 +15,8 @@ import {
   History,
 } from 'lucide-react';
 import { CurriculumMasteryAnalytics } from '@/app/(protected)/laporan/types';
+import { useStickyAccordion } from '@/hooks/useStickyAccordion';
+import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 
 interface CurriculumMasteryCardProps {
   curriculum: CurriculumMasteryAnalytics;
@@ -26,24 +24,76 @@ interface CurriculumMasteryCardProps {
 
 export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryCardProps) {
   const [activeTab, setActiveTab] = useState<'KATEGORI' | 'MILESTONE' | 'PENDAMPINGAN' | 'BELUM_TUNTAS'>('KATEGORI');
-  const [expandedMaterialIds, setExpandedMaterialIds] = useState<Set<string>>(new Set());
   const [activeScheduleTooltipId, setActiveScheduleTooltipId] = useState<string | null>(null);
 
   const backlogItems = curriculum.unfinishedMonthlyBacklogs || [];
   const totalBacklogCount = backlogItems.reduce((acc, b) => acc + b.unfinishedItems.length, 0);
 
+  const accordion = useStickyAccordion({
+    defaultExpandedId: null,
+    recheckKey: `${activeTab}:${curriculum.categories.length}:${backlogItems.length}`,
+  });
+
+  const handleTabChange = (
+    tab: 'KATEGORI' | 'MILESTONE' | 'PENDAMPINGAN' | 'BELUM_TUNTAS'
+  ) => {
+    setActiveTab(tab);
+    accordion.setExpandedId(null);
+    setActiveScheduleTooltipId(null);
+  };
+
   const toggleScheduleTooltip = (id: string) => {
     setActiveScheduleTooltipId((prev) => (prev === id ? null : id));
   };
 
-  const toggleMaterialExpand = (id: string) => {
-    setExpandedMaterialIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggleMaterialExpand = (itemKey: string) => {
+    setActiveScheduleTooltipId(null);
+    accordion.toggle(itemKey);
   };
+
+  const expandedMeta = useMemo(() => {
+    const expandedKey = accordion.expandedId;
+    if (!expandedKey) return null;
+
+    if (activeTab === 'KATEGORI') {
+      for (const cat of curriculum.categories) {
+        for (const mat of cat.materials || []) {
+          const itemKey = `cat_${cat.name}::${mat.id}`;
+          if (itemKey === expandedKey) {
+            return {
+              title: mat.title,
+              subtitle: `${cat.name} • ${mat.completedItems}/${mat.totalItems} Tuntas (${mat.percentage}%)`,
+              percentage: mat.percentage,
+            };
+          }
+        }
+      }
+    } else if (activeTab === 'BELUM_TUNTAS') {
+      for (const item of backlogItems) {
+        const toggleKey = `backlog_${item.materialId}_${item.year}_${item.month}`;
+        if (toggleKey === expandedKey) {
+          const progressPct =
+            item.totalItems > 0
+              ? Math.round((item.completedItems / item.totalItems) * 100)
+              : 0;
+          return {
+            title: item.materialTitle,
+            subtitle: `${item.monthName} • ${item.unfinishedItems.length} Poin Belum Tuntas`,
+            percentage: progressPct,
+          };
+        }
+      }
+    }
+
+    return null;
+  }, [accordion.expandedId, activeTab, curriculum.categories, backlogItems]);
+
+  useEffect(() => {
+    if (accordion.expandedId !== null && !expandedMeta) {
+      accordion.setExpandedId(null);
+      setActiveScheduleTooltipId(null);
+    }
+  }, [accordion.expandedId, accordion.setExpandedId, expandedMeta]);
 
   const totalScheduledMaterials = curriculum.categories.reduce(
     (acc, c) => acc + (c.materials?.length || 0),
@@ -91,7 +141,7 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
       <div className="flex items-center gap-1.5 p-1 bg-slate-100/80 rounded-2xl border border-slate-200/60 overflow-x-auto no-scrollbar">
         <button
           type="button"
-          onClick={() => setActiveTab('KATEGORI')}
+          onClick={() => handleTabChange('KATEGORI')}
           className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${activeTab === 'KATEGORI'
             ? 'bg-white text-teal-800 shadow-2xs border border-slate-200/80'
             : 'text-slate-600 hover:text-slate-900'
@@ -101,7 +151,7 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('MILESTONE')}
+          onClick={() => handleTabChange('MILESTONE')}
           className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${activeTab === 'MILESTONE'
             ? 'bg-white text-teal-800 shadow-2xs border border-slate-200/80'
             : 'text-slate-600 hover:text-slate-900'
@@ -111,7 +161,7 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('PENDAMPINGAN')}
+          onClick={() => handleTabChange('PENDAMPINGAN')}
           className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${activeTab === 'PENDAMPINGAN'
             ? 'bg-white text-amber-900 shadow-2xs border border-slate-200/80'
             : 'text-slate-600 hover:text-slate-900'
@@ -126,7 +176,7 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('BELUM_TUNTAS')}
+          onClick={() => handleTabChange('BELUM_TUNTAS')}
           className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${activeTab === 'BELUM_TUNTAS'
             ? 'bg-white text-rose-800 shadow-2xs border border-slate-200/80'
             : 'text-slate-600 hover:text-slate-900'
@@ -197,10 +247,12 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
                 {cat.materials && cat.materials.length > 0 ? (
                   <div className="space-y-2 pt-1">
                     {cat.materials.map((mat) => {
-                      const isExpanded = expandedMaterialIds.has(mat.id);
+                      const itemKey = `cat_${cat.name}::${mat.id}`;
+                      const isExpanded = accordion.isExpanded(itemKey);
                       return (
                         <div
-                          key={mat.id}
+                          key={itemKey}
+                          ref={accordion.getCardRef(itemKey)}
                           className="bg-white rounded-xl border border-slate-200/80 shadow-2xs p-3 space-y-2.5 transition-all"
                         >
                           {/* Judul Materi & Status Tuntas */}
@@ -242,7 +294,7 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
                             <div className="relative inline-block pt-0.5">
                               <button
                                 type="button"
-                                onClick={() => toggleScheduleTooltip(mat.id)}
+                                onClick={() => toggleScheduleTooltip(itemKey)}
                                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100/80 text-emerald-800 border border-emerald-200/70 text-xs font-semibold transition-all cursor-pointer shadow-2xs active:scale-95"
                               >
                                 <Calendar className="w-3.5 h-3.5 text-emerald-600" />
@@ -251,13 +303,13 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
                                   {mat.schedules.length}
                                 </span>
                                 <ChevronDown
-                                  className={`w-3 h-3 text-emerald-600 transition-transform duration-200 ${activeScheduleTooltipId === mat.id ? 'rotate-180' : ''
+                                  className={`w-3 h-3 text-emerald-600 transition-transform duration-200 ${activeScheduleTooltipId === itemKey ? 'rotate-180' : ''
                                     }`}
                                 />
                               </button>
 
                               {/* Tooltip Popover Daftar Pengajian */}
-                              {activeScheduleTooltipId === mat.id && (
+                              {activeScheduleTooltipId === itemKey && (
                                 <>
                                   {/* Backdrop transparan untuk menutup saat klik di luar */}
                                   <div
@@ -333,7 +385,7 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
                             <div className="pt-1 border-t border-slate-100">
                               <button
                                 type="button"
-                                onClick={() => toggleMaterialExpand(mat.id)}
+                                onClick={() => toggleMaterialExpand(itemKey)}
                                 className="flex items-center justify-between w-full text-xs font-bold text-teal-700 hover:text-teal-800 cursor-pointer transition-colors"
                               >
                                 <span className="flex items-center gap-1.5">
@@ -355,47 +407,57 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
 
                               {/* Daftar Item Checklist (Accordion Expanded) */}
                               {isExpanded && (
-                                <div className="mt-2 space-y-1.5 pl-2 sm:pl-3 border-l-2 border-teal-200">
-                                  {mat.checklistItems.map((item) => (
-                                    <div
-                                      key={item.id}
-                                      className={`p-2 rounded-lg flex items-start justify-between gap-2 text-xs transition-colors ${item.isCompleted
-                                        ? 'bg-emerald-50/60 text-emerald-950'
-                                        : 'bg-slate-50 text-slate-600'
-                                        }`}
-                                    >
-                                      <div className="flex items-start gap-2 min-w-0">
-                                        {item.isCompleted ? (
-                                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                                        ) : (
-                                          <div className="w-4 h-4 rounded-full border border-slate-300 shrink-0 mt-0.5" />
-                                        )}
-                                        <div className="min-w-0">
-                                          <span className="font-semibold text-slate-800 leading-tight">
-                                            {item.itemTitle}
-                                          </span>
-                                          <div className="flex items-center gap-2 mt-0.5">
-                                            <span className="text-xs text-slate-500 font-medium">
-                                              {item.targetType || 'Target'} ({item.pointsWeight} poin)
+                                <>
+                                  <div
+                                    ref={accordion.headerSentinelRef}
+                                    className="!mt-0 h-0 w-full pointer-events-none"
+                                  />
+                                  <div className="mt-2 space-y-1.5 pl-2 sm:pl-3 border-l-2 border-teal-200">
+                                    {mat.checklistItems.map((item) => (
+                                      <div
+                                        key={item.id}
+                                        className={`p-2 rounded-lg flex items-start justify-between gap-2 text-xs transition-colors ${item.isCompleted
+                                          ? 'bg-emerald-50/60 text-emerald-950'
+                                          : 'bg-slate-50 text-slate-600'
+                                          }`}
+                                      >
+                                        <div className="flex items-start gap-2 min-w-0">
+                                          {item.isCompleted ? (
+                                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                                          ) : (
+                                            <div className="w-4 h-4 rounded-full border border-slate-300 shrink-0 mt-0.5" />
+                                          )}
+                                          <div className="min-w-0">
+                                            <span className="font-semibold text-slate-800 leading-tight">
+                                              {item.itemTitle}
                                             </span>
+                                            <div className="flex items-center gap-2 mt-0.5">
+                                              <span className="text-xs text-slate-500 font-medium">
+                                                {item.targetType || 'Target'} ({item.pointsWeight} poin)
+                                              </span>
+                                            </div>
                                           </div>
                                         </div>
-                                      </div>
 
-                                      <div className="shrink-0 text-right">
-                                        {item.isCompleted ? (
-                                          <span className="text-[11px] font-extrabold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-md">
-                                            Tuntas {item.score !== null ? `(${item.score})` : ''}
-                                          </span>
-                                        ) : (
-                                          <span className="text-xs text-slate-500 font-medium">
-                                            Belum Diuji
-                                          </span>
-                                        )}
+                                        <div className="shrink-0 text-right">
+                                          {item.isCompleted ? (
+                                            <span className="text-[11px] font-extrabold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-md">
+                                              Tuntas {item.score !== null ? `(${item.score})` : ''}
+                                            </span>
+                                          ) : (
+                                            <span className="text-xs text-slate-500 font-medium">
+                                              Belum Diuji
+                                            </span>
+                                          )}
+                                        </div>
                                       </div>
-                                    </div>
-                                  ))}
-                                </div>
+                                    ))}
+                                  </div>
+                                  <div
+                                    ref={accordion.footerSentinelRef}
+                                    className="!mt-0 h-0 w-full pointer-events-none"
+                                  />
+                                </>
                               )}
                             </div>
                           )}
@@ -545,12 +607,13 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
             <div className="space-y-3">
               {backlogItems.map((item) => {
                 const toggleKey = `backlog_${item.materialId}_${item.year}_${item.month}`;
-                const isExpanded = expandedMaterialIds.has(toggleKey);
+                const isExpanded = accordion.isExpanded(toggleKey);
                 const progressPct = item.totalItems > 0 ? Math.round((item.completedItems / item.totalItems) * 100) : 0;
 
                 return (
                   <div
                     key={toggleKey}
+                    ref={accordion.getCardRef(toggleKey)}
                     className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden transition-all hover:border-slate-300"
                   >
                     {/* Header Item Backlog */}
@@ -610,44 +673,54 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
 
                     {/* Rincian Poin Checklist yang Belum Tuntas */}
                     {isExpanded && (
-                      <div className="px-3.5 pb-3.5 sm:px-4 sm:pb-4 pt-1 border-t border-slate-100 bg-slate-50/50 space-y-2">
-                        <p className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                          <ListChecks className="w-3.5 h-3.5 text-rose-600" />
-                          <span>Daftar Poin Yang Belum Diujikan / Belum Tuntas:</span>
-                        </p>
-                        <div className="space-y-1.5">
-                          {item.unfinishedItems.map((u, idx) => (
-                            <div
-                              key={u.id}
-                              className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs flex items-center justify-between gap-2 shadow-2xs"
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="w-5 h-5 rounded-md bg-rose-50 text-rose-700 font-bold text-[11px] flex items-center justify-center shrink-0 border border-rose-100">
-                                  {idx + 1}
-                                </span>
-                                <div className="min-w-0">
-                                  <p className="font-bold text-slate-900 truncate">
-                                    {u.itemTitle}
-                                  </p>
-                                  {u.description && (
-                                    <p className="text-xs text-slate-500 truncate mt-0.5">
-                                      {u.description}
+                      <>
+                        <div
+                          ref={accordion.headerSentinelRef}
+                          className="!mt-0 h-0 w-full pointer-events-none"
+                        />
+                        <div className="px-3.5 pb-3.5 sm:px-4 sm:pb-4 pt-1 border-t border-slate-100 bg-slate-50/50 space-y-2">
+                          <p className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                            <ListChecks className="w-3.5 h-3.5 text-rose-600" />
+                            <span>Daftar Poin Yang Belum Diujikan / Belum Tuntas:</span>
+                          </p>
+                          <div className="space-y-1.5">
+                            {item.unfinishedItems.map((u, idx) => (
+                              <div
+                                key={u.id}
+                                className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs flex items-center justify-between gap-2 shadow-2xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="w-5 h-5 rounded-md bg-rose-50 text-rose-700 font-bold text-[11px] flex items-center justify-center shrink-0 border border-rose-100">
+                                    {idx + 1}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-900 truncate">
+                                      {u.itemTitle}
                                     </p>
-                                  )}
+                                    {u.description && (
+                                      <p className="text-xs text-slate-500 truncate mt-0.5">
+                                        {u.description}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200/60">
+                                    +{u.pointsWeight} Poin
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                    {u.targetType}
+                                  </span>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200/60">
-                                  +{u.pointsWeight} Poin
-                                </span>
-                                <span className="px-1.5 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-                                  {u.targetType}
-                                </span>
-                              </div>
-                            </div>
-                          ))}
+                            ))}
+                          </div>
                         </div>
-                      </div>
+                        <div
+                          ref={accordion.footerSentinelRef}
+                          className="!mt-0 h-0 w-full pointer-events-none"
+                        />
+                      </>
                     )}
                   </div>
                 );
@@ -656,6 +729,22 @@ export default function CurriculumMasteryCard({ curriculum }: CurriculumMasteryC
           )}
         </div>
       )}
+
+      <StickyAccordionPortal
+        containerVariant="wide"
+        isExpanded={Boolean(expandedMeta)}
+        isStickyHeaderVisible={accordion.isStickyHeaderVisible}
+        isInputFocused={accordion.isInputFocused}
+        title={expandedMeta?.title ?? ''}
+        subtitle={expandedMeta?.subtitle}
+        progressPercent={expandedMeta?.percentage}
+        pillLabel="Tutup Rincian"
+        headerCloseLabel="Tutup"
+        onClose={() => {
+          setActiveScheduleTooltipId(null);
+          accordion.closeAndScroll();
+        }}
+      />
     </div>
   );
 }

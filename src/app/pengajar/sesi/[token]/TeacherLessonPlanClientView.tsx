@@ -34,6 +34,8 @@ import {
   MaterialMetric,
   ChecklistItemMetric,
 } from '@/app/pengajar/actions';
+import { useStickyAccordion } from '@/hooks/useStickyAccordion';
+import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 
 interface TeacherLessonPlanClientViewProps {
   token: string;
@@ -202,12 +204,20 @@ export default function TeacherLessonPlanClientView({
   // Tab yang aktif
   const currentTab = tabs.find((t) => t.generationId === activeTabId) || tabs[0];
 
+  const accordion = useStickyAccordion({
+    expandedId: expandedMaterialId,
+    onExpandedIdChange: setExpandedMaterialId,
+    recheckKey: `${activeTabId}:${currentTab?.materials.length ?? 0}`,
+  });
+
+  const expandedMaterial = useMemo(
+    () => currentTab?.materials.find((m) => m.id === expandedMaterialId) || null,
+    [currentTab, expandedMaterialId]
+  );
+
   // Toggle Accordion Materi (Single-Open: menutup materi lain saat materi baru dibuka)
   const handleToggleAccordion = (materialId: string) => {
-    if (expandedMaterialId === materialId) {
-      // Klik pada materi yang sedang terbuka -> tutup accordion
-      setExpandedMaterialId(null);
-    } else {
+    if (expandedMaterialId !== materialId) {
       // Buka materi baru -> snapshot urutan capaian dengan item yang dipilih saat ini di paling atas!
       let targetMat: MaterialMetric | undefined;
       for (const tab of tabs) {
@@ -233,9 +243,9 @@ export default function TeacherLessonPlanClientView({
           [materialId]: sortedIds,
         }));
       }
-
-      setExpandedMaterialId(materialId);
     }
+
+    accordion.toggle(materialId);
   };
 
   // Pindah Tab Jenjang
@@ -312,7 +322,10 @@ export default function TeacherLessonPlanClientView({
   return (
     <div className="min-h-screen bg-slate-50/60 pb-16 font-sans antialiased text-slate-800">
       {/* Top Header Banner */}
-      <header className="bg-white border-b border-slate-200/80 sticky top-0 z-30 shadow-2xs backdrop-blur-md bg-white/95">
+      <header
+        data-app-header="true"
+        className="bg-white border-b border-slate-200/80 sticky top-0 z-30 shadow-2xs backdrop-blur-md bg-white/95"
+      >
         <div className="max-w-4xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
@@ -706,6 +719,7 @@ export default function TeacherLessonPlanClientView({
                   return (
                     <div
                       key={mat.id}
+                      ref={accordion.getCardRef(mat.id)}
                       className={`rounded-3xl border shadow-2xs hover:shadow-xs transition-all overflow-hidden ${
                         hasPlannedItems
                           ? 'bg-indigo-50/40 border-indigo-200/90 shadow-indigo-100/30'
@@ -815,99 +829,109 @@ export default function TeacherLessonPlanClientView({
 
                       {/* Accordion Body: List Capaian Items */}
                       {isExpanded && (
-                        <div className="border-t border-slate-100 p-4 sm:p-5 bg-slate-50/50 space-y-3 animate-in fade-in-50 duration-200">
-                          <div className="flex items-center justify-between text-xs text-slate-500 pb-1">
-                            <span className="font-bold text-slate-700">
-                              Daftar Sub-Capaian ({mat.checklistItems.length}):
-                            </span>
-                          </div>
+                        <>
+                          <div
+                            ref={accordion.headerSentinelRef}
+                            className="!mt-0 h-0 w-full pointer-events-none"
+                          />
+                          <div className="border-t border-slate-100 p-4 sm:p-5 bg-slate-50/50 space-y-3 animate-in fade-in-50 duration-200">
+                            <div className="flex items-center justify-between text-xs text-slate-500 pb-1">
+                              <span className="font-bold text-slate-700">
+                                Daftar Sub-Capaian ({mat.checklistItems.length}):
+                              </span>
+                            </div>
 
-                          {displayItems.length === 0 ? (
-                            <p className="text-xs text-slate-500 italic py-2">
-                              Belum ada rincian sub-capaian checklist pada materi ini.
-                            </p>
-                          ) : (
-                            <div className="space-y-2.5">
-                              {displayItems.map((item) => {
-                                const isPlanned = plannedIds.has(item.id);
-                                const isLowMastery =
-                                  item.totalStudentsInGen > 0 &&
-                                  item.masteryPercentage < 50;
+                            {displayItems.length === 0 ? (
+                              <p className="text-xs text-slate-500 italic py-2">
+                                Belum ada rincian sub-capaian checklist pada materi ini.
+                              </p>
+                            ) : (
+                              <div className="space-y-2.5">
+                                {displayItems.map((item) => {
+                                  const isPlanned = plannedIds.has(item.id);
+                                  const isLowMastery =
+                                    item.totalStudentsInGen > 0 &&
+                                    item.masteryPercentage < 50;
 
-                                return (
-                                  <div
-                                    key={item.id}
-                                    className={`p-3.5 rounded-2xl border transition-all ${
-                                      isPlanned
-                                        ? 'bg-indigo-50/80 border-indigo-300 shadow-2xs'
-                                        : 'bg-white border-slate-200/80 hover:border-slate-300'
-                                    }`}
-                                  >
-                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                      {/* Info Capaian */}
-                                      <div className="min-w-0 space-y-1 flex-1">
-                                        <div className="flex items-center gap-2 flex-wrap">
-                                          <h4 className="text-xs font-bold text-slate-900">
-                                            {item.itemTitle}
-                                          </h4>
-                                          <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                                            +{item.pointsWeight} Poin
-                                          </span>
-                                          
-                                          {isLowMastery && !isPlanned && (
-                                            <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
-                                              Ketuntasan Rendah
+                                  return (
+                                    <div
+                                      key={item.id}
+                                      className={`p-3.5 rounded-2xl border transition-all ${
+                                        isPlanned
+                                          ? 'bg-indigo-50/80 border-indigo-300 shadow-2xs'
+                                          : 'bg-white border-slate-200/80 hover:border-slate-300'
+                                      }`}
+                                    >
+                                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                        {/* Info Capaian */}
+                                        <div className="min-w-0 space-y-1 flex-1">
+                                          <div className="flex items-center gap-2 flex-wrap">
+                                            <h4 className="text-xs font-bold text-slate-900">
+                                              {item.itemTitle}
+                                            </h4>
+                                            <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                                              +{item.pointsWeight} Poin
                                             </span>
+                                            
+                                            {isLowMastery && !isPlanned && (
+                                              <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
+                                                Ketuntasan Rendah
+                                              </span>
+                                            )}
+                                          </div>
+
+                                          {item.description && (
+                                            <p className="text-xs text-slate-500 leading-relaxed">
+                                              {item.description}
+                                            </p>
                                           )}
+
+                                          <div className="flex items-center gap-2 pt-0.5 text-xs text-slate-500">
+                                            <span className="font-bold text-indigo-700">
+                                              {item.completedStudentsCount}/
+                                              {item.totalStudentsInGen} Santri Tuntas
+                                            </span>
+                                            <span>•</span>
+                                            <span>{item.masteryPercentage}% Progres</span>
+                                          </div>
                                         </div>
 
-                                        {item.description && (
-                                          <p className="text-xs text-slate-500 leading-relaxed">
-                                            {item.description}
-                                          </p>
-                                        )}
-
-                                        <div className="flex items-center gap-2 pt-0.5 text-xs text-slate-500">
-                                          <span className="font-bold text-indigo-700">
-                                            {item.completedStudentsCount}/
-                                            {item.totalStudentsInGen} Santri Tuntas
-                                          </span>
-                                          <span>•</span>
-                                          <span>{item.masteryPercentage}% Progres</span>
+                                        {/* Button: Pilih Capaian Sesi Ini */}
+                                        <div className="shrink-0 self-start sm:self-center">
+                                          <button
+                                            type="button"
+                                            disabled={isPending || schedule.isCompletedSession}
+                                            onClick={() => handleToggleChecklist(item.id)}
+                                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95 ${
+                                              isPlanned
+                                                ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                                : 'bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 hover:border-indigo-300'
+                                            }`}
+                                          >
+                                            {isPlanned ? (
+                                              <>
+                                                <BadgeCheck className="w-3.5 h-3.5 text-white" />
+                                                <span>Direncanakan Sesi Ini</span>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <span>+ Pilih Diajarkan</span>
+                                              </>
+                                            )}
+                                          </button>
                                         </div>
-                                      </div>
-
-                                      {/* Button: Pilih Capaian Sesi Ini */}
-                                      <div className="shrink-0 self-start sm:self-center">
-                                        <button
-                                          type="button"
-                                          disabled={isPending || schedule.isCompletedSession}
-                                          onClick={() => handleToggleChecklist(item.id)}
-                                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95 ${
-                                            isPlanned
-                                              ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
-                                              : 'bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 hover:border-indigo-300'
-                                          }`}
-                                        >
-                                          {isPlanned ? (
-                                            <>
-                                              <BadgeCheck className="w-3.5 h-3.5 text-white" />
-                                              <span>Direncanakan Sesi Ini</span>
-                                            </>
-                                          ) : (
-                                            <>
-                                              <span>+ Pilih Diajarkan</span>
-                                            </>
-                                          )}
-                                        </button>
                                       </div>
                                     </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            <div
+                              ref={accordion.footerSentinelRef}
+                              className="!mt-0 h-0 w-full pointer-events-none"
+                            />
+                          </div>
+                        </>
                       )}
                     </div>
                   );
@@ -976,6 +1000,25 @@ export default function TeacherLessonPlanClientView({
           </p>
         </footer>
       </main>
+
+      <StickyAccordionPortal
+        containerVariant="standard"
+        hasBottomNav={false}
+        accent="indigo"
+        isExpanded={Boolean(expandedMaterial)}
+        isStickyHeaderVisible={accordion.isStickyHeaderVisible}
+        isInputFocused={accordion.isInputFocused}
+        title={expandedMaterial?.title ?? ''}
+        subtitle={
+          expandedMaterial
+            ? `${expandedMaterial.completedStudentsCount}/${expandedMaterial.totalStudentsInGen} Santri Tuntas • ${expandedMaterial.checklistItems.length} Sub-Capaian`
+            : undefined
+        }
+        progressPercent={expandedMaterial?.circlePercentage}
+        pillLabel="Tutup Materi"
+        headerCloseLabel="Tutup"
+        onClose={accordion.closeAndScroll}
+      />
     </div>
   );
 }
