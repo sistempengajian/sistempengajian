@@ -235,8 +235,10 @@ body {
 /* Modal Stacking & Floating Overlay Isolation (TSK-03) */
 body.modal-open aside[aria-label="Pemasangan Aplikasi SiPanji"],
 body.modal-open nav.safe-area-bottom,
+body.modal-open [data-sticky-accordion-portal="true"],
 body[data-modal-open="true"] aside[aria-label="Pemasangan Aplikasi SiPanji"],
 body[data-modal-open="true"] nav.safe-area-bottom,
+body[data-modal-open="true"] [data-sticky-accordion-portal="true"],
 body.jurnal-mode aside[aria-label="Pemasangan Aplikasi SiPanji"],
 body.jurnal-mode nav.safe-area-bottom {
   display: none !important;
@@ -244,7 +246,9 @@ body.jurnal-mode nav.safe-area-bottom {
   visibility: hidden !important;
 }
 
-/* VS Code Sticky Material Header: sembunyikan AppHeader secara visual tanpa mengubah tinggi flow dokumen */
+/* Unified Sticky Accordion Header: sembunyikan AppHeader & FloatingRoleSwitcher tanpa mengubah tinggi flow dokumen */
+body.accordion-sticky-header header[data-app-header="true"],
+body.accordion-sticky-header [data-floating-role-switcher="true"],
 body.jurnal-sticky-material header[data-app-header="true"],
 body.jurnal-sticky-material [data-floating-role-switcher="true"] {
   opacity: 0 !important;
