@@ -30,13 +30,14 @@ export async function getCachedUserRoleSignals(
           children: { select: { id: true }, take: 1 },
           homeroomClasses: { select: { id: true }, take: 1 },
           scheduleAssignments: { select: { id: true }, take: 1 },
+          markedAttendances: { select: { id: true }, take: 1 },
         },
       });
       return {
         hasChildren: Boolean(user && user.children.length > 0),
         hasHomeroomClasses: Boolean(user && user.homeroomClasses.length > 0),
         hasScheduleAssignments: Boolean(
-          user && user.scheduleAssignments.length > 0
+          user && (user.scheduleAssignments.length > 0 || user.markedAttendances.length > 0)
         ),
       };
     }

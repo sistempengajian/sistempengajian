@@ -21,6 +21,8 @@ export interface ScopeFilterOption {
   type: AnalyticsScopeType;
   subtitle?: string;
   count?: number;
+  isHomeroom?: boolean;
+  isTeachingHistory?: boolean;
 }
 
 export interface HomeroomClassOption {
@@ -29,6 +31,7 @@ export interface HomeroomClassOption {
   generationName?: string;
   organizationName?: string;
   studentCount: number;
+  isHomeroom?: boolean;
 }
 
 export interface StudentSelectorItem {
@@ -54,6 +57,7 @@ export interface AnalyticsFilterOptions {
     type: AnalyticsScopeType;
     id: string;
     name: string;
+    classIds?: string[];
   };
 }
 
@@ -222,6 +226,7 @@ export interface AnalyticsDashboardData {
     periodLabel: string;
     dateRangeLabel: string;
     period?: AnalyticsPeriod;
+    selectedClassIds?: string[];
   };
   summary: AnalyticsSummaryKPI;
   attendanceTrends: AttendanceTrendItem[];

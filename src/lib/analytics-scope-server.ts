@@ -123,6 +123,36 @@ export async function resolveCallerAnalyticsContext(
             },
           },
         },
+        markedAttendances: {
+          where: {
+            session: {
+              schedule: {
+                status: { not: 'CANCELLED' },
+              },
+            },
+          },
+          select: {
+            student: {
+              select: {
+                organizationId: true,
+                generationId: true,
+              },
+            },
+            session: {
+              select: {
+                schedule: {
+                  select: {
+                    id: true,
+                    classId: true,
+                    organizationId: true,
+                    targetClasses: { select: { classId: true } },
+                    targetGenerations: { select: { generationId: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
     }),
     prisma.organization.findMany({
@@ -171,11 +201,12 @@ export async function resolveCallerAnalyticsContext(
   const isTeacher =
     hasExplicitTeacherRole ||
     user.homeroomClasses.length > 0 ||
-    user.scheduleAssignments.length > 0;
+    user.scheduleAssignments.length > 0 ||
+    user.markedAttendances.length > 0;
 
   const scopedOrgIds = await getScopedOrganizationIds(roleCodes, user.organizationId);
 
-  // Kumpulkan seluruh cakupan kelas guru (Wali Kelas + ScheduleTeacher)
+  // Kumpulkan seluruh cakupan kelas guru (Wali Kelas + ScheduleTeacher + Riwayat Pengisian Presensi/Badal)
   const homeroomClassIdSet = new Set(user.homeroomClasses.map((c) => c.id));
   const assignedClassIds = new Set<string>(homeroomClassIdSet);
   const teacherOrgGenConditions: Array<{ organizationId: string; generationId: string }> = [];
@@ -216,6 +247,27 @@ export async function resolveCallerAnalyticsContext(
     ) {
       const descOrgs = collectDescendants(schedule.organizationId, orgChildrenMap);
       descOrgs.forEach((orgId) => teacherWilayahOrgIds.add(orgId));
+    }
+  });
+
+  // Gabungkan kelas dari riwayat pengisian presensi/badal pengajar (AttendanceRecord.markedByUserId)
+  user.markedAttendances.forEach((att) => {
+    const sched = att.session?.schedule;
+    if (sched?.classId) {
+      assignedClassIds.add(sched.classId);
+    }
+    sched?.targetClasses.forEach((tc) => {
+      assignedClassIds.add(tc.classId);
+    });
+    if (att.student?.organizationId && att.student?.generationId) {
+      const pairKey = `${att.student.organizationId}:${att.student.generationId}`;
+      if (!teacherClassPairSet.has(pairKey)) {
+        teacherClassPairSet.add(pairKey);
+        teacherOrgGenConditions.push({
+          organizationId: att.student.organizationId,
+          generationId: att.student.generationId,
+        });
+      }
     }
   });
 

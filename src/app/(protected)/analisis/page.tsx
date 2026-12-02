@@ -157,11 +157,15 @@ export default async function AnalisisPage({
 
   let targetScopeType: AnalyticsScopeType = filterOptions.defaultScope.type;
   let targetScopeId: string | undefined = filterOptions.defaultScope.id;
+  let targetSelectedClassIds: string[] | undefined = filterOptions.defaultScope.classIds;
 
   if (resolvedParams.scopeType && filterOptions.allowedScopeTypes.includes(resolvedParams.scopeType as AnalyticsScopeType)) {
     targetScopeType = resolvedParams.scopeType as AnalyticsScopeType;
     if (resolvedParams.scopeId) {
       targetScopeId = resolvedParams.scopeId;
+      targetSelectedClassIds = targetScopeType === 'CLASS' ? [resolvedParams.scopeId] : undefined;
+    } else if (targetScopeType !== filterOptions.defaultScope.type) {
+      targetSelectedClassIds = undefined;
     }
   }
 
@@ -170,6 +174,7 @@ export default async function AnalisisPage({
   const initialData = await getAnalyticsDashboardData(currentUserId, {
     scopeType: targetScopeType,
     scopeId: targetScopeId,
+    selectedClassIds: targetSelectedClassIds,
     period: targetPeriod,
     roleMode: activeRoleMode,
   });

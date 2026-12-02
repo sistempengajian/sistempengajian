@@ -51,6 +51,7 @@ const analyticsFilterParamsSchema = z.object({
     errorMap: () => ({ message: 'Tipe cakupan analisis tidak valid.' }),
   }),
   scopeId: z.string().optional().nullable(),
+  selectedClassIds: z.array(z.string().uuid('ID kelas tidak valid.')).optional().nullable(),
   period: z.enum(['THIS_MONTH', 'LAST_MONTH', 'THIS_SEMESTER', 'ALL'], {
     errorMap: () => ({ message: 'Periode waktu analisis tidak valid.' }),
   }),
@@ -62,13 +63,17 @@ const wahaSingleActionSchema = z.object({
   studentId: z.string().uuid('ID santri tidak valid.'),
   targetMonth: z.number().int().min(1).max(12).optional(),
   targetYear: z.number().int().min(2020).max(2100).optional(),
+  allowResend: z.boolean().optional(),
+  recipientKey: z.string().optional(),
 });
 
 const wahaBatchActionSchema = z.object({
   studentIds: z
     .array(z.string().uuid('ID santri tidak valid.'))
     .min(1, 'Minimal 1 santri harus dipilih.')
-    .max(100, 'Maksimal 100 santri per batch pengiriman.'),
+    .max(200, 'Maksimal 200 santri per batch pengiriman.'),
+  selectedRecipientKeys: z.array(z.string()).optional(),
+  allowResend: z.boolean().optional(),
   targetMonth: z.number().int().min(1).max(12).optional(),
   targetYear: z.number().int().min(2020).max(2100).optional(),
 });
@@ -215,8 +220,9 @@ export async function getAnalyticsFilterOptions(
     }
   });
 
-  // Kelas binaan guru (Wali Kelas + ScheduleTeacher) yang memiliki studentCount > 0
+  // Kelas binaan resmi (Wali Kelas) yang memiliki studentCount > 0
   const homeroomClasses: HomeroomClassOption[] = ctx.teacherClasses
+    .filter((c) => c.isHomeroom)
     .map((c) => {
       const count = classStudentCountMap.get(`${c.organizationId}:${c.generationId}`) || 0;
       return {
@@ -225,20 +231,25 @@ export async function getAnalyticsFilterOptions(
         generationName: c.generationName,
         organizationName: c.organizationName,
         studentCount: count,
+        isHomeroom: true,
       };
     })
     .filter((c) => c.studentCount > 0);
 
-  // Saring classes: HANYA kelas yang memiliki count > 0
+  // Saring classes: HANYA kelas yang memiliki count > 0, tandai asal Wali Kelas vs Riwayat Mengajar
+  const teacherClassMetaMap = new Map(ctx.teacherClasses.map((tc) => [tc.id, tc]));
   const classes: ScopeFilterOption[] = classesRaw
     .map((c) => {
       const count = classStudentCountMap.get(`${c.organizationId}:${c.generationId}`) || 0;
+      const teacherMeta = teacherClassMetaMap.get(c.id);
       return {
         id: c.id,
         name: c.name,
         type: 'CLASS' as const,
         count,
-        subtitle: `${c.generation.name} • ${c.organization.name} (${count} Santri)`,
+        isHomeroom: Boolean(teacherMeta?.isHomeroom),
+        isTeachingHistory: Boolean(teacherMeta && !teacherMeta.isHomeroom),
+        subtitle: `${c.generation.name} • ${c.organization.name}`,
       };
     })
     .filter((c) => (c.count || 0) > 0);
@@ -257,7 +268,7 @@ export async function getAnalyticsFilterOptions(
     })
     .filter((g) => (g.count || 0) > 0);
 
-  // Jika user membina kelas (Wali Kelas atau Pengajar Jadwal), aktifkan opsi HOMEROOM_ALL
+  // Jika user menjadi Wali Kelas aktif, aktifkan opsi HOMEROOM_ALL (Kelas Binaan)
   if (homeroomClasses.length > 0 && !allowedScopeTypes.includes('HOMEROOM_ALL')) {
     allowedScopeTypes = ['HOMEROOM_ALL', ...allowedScopeTypes];
   }
@@ -272,24 +283,37 @@ export async function getAnalyticsFilterOptions(
     organizationName: s.organization?.name || '-',
   }));
 
-  // Tentukan default scope secara cerdas
-  let defaultScope: { type: AnalyticsScopeType; id: string; name: string } = {
+  // Tentukan default scope secara cerdas (Wali Kelas -> semua kelas binaan; Pengajar -> semua kelas riwayat ajar)
+  let defaultScope: AnalyticsFilterOptions['defaultScope'] = {
     type: 'CLASS',
     id: classes[0]?.id || '',
-    name: classes[0]?.name || 'Kelas Binaan',
+    name: classes[0]?.name || 'Kelas',
+    classIds: classes[0]?.id ? [classes[0].id] : [],
   };
 
-  if (isTeacherView && homeroomClasses.length > 1) {
+  if (isTeacherView && homeroomClasses.length > 0) {
     defaultScope = {
       type: 'HOMEROOM_ALL',
-      id: 'homeroom_all',
-      name: 'Semua Kelas Binaan',
+      id: homeroomClasses.length === 1 ? homeroomClasses[0].id : 'homeroom_all',
+      name:
+        homeroomClasses.length === 1
+          ? homeroomClasses[0].name
+          : `${homeroomClasses.length} Kelas Binaan`,
+      classIds: homeroomClasses.map((c) => c.id),
     };
-  } else if (isTeacherView && homeroomClasses.length === 1) {
+  } else if (isTeacherView && classes.length > 1) {
     defaultScope = {
       type: 'CLASS',
-      id: homeroomClasses[0].id,
-      name: homeroomClasses[0].name,
+      id: 'class_multi',
+      name: `${classes.length} Kelas Diajar`,
+      classIds: classes.map((c) => c.id),
+    };
+  } else if (isTeacherView && classes.length === 1) {
+    defaultScope = {
+      type: 'CLASS',
+      id: classes[0].id,
+      name: classes[0].name,
+      classIds: [classes[0].id],
     };
   } else if (!isTeacherView && ctx.isPjDaerah && daerahs.length > 0) {
     defaultScope = { type: 'DAERAH', id: daerahs[0].id, name: daerahs[0].name };
@@ -300,7 +324,12 @@ export async function getAnalyticsFilterOptions(
   } else if (!isTeacherView && ctx.isAdminMaster && daerahs.length > 0) {
     defaultScope = { type: 'DAERAH', id: daerahs[0].id, name: daerahs[0].name };
   } else if (classes.length > 0) {
-    defaultScope = { type: 'CLASS', id: classes[0].id, name: classes[0].name };
+    defaultScope = {
+      type: 'CLASS',
+      id: classes[0].id,
+      name: classes[0].name,
+      classIds: [classes[0].id],
+    };
   } else if (generations.length > 0) {
     defaultScope = { type: 'GENERATION', id: generations[0].id, name: generations[0].name };
   }
@@ -324,6 +353,7 @@ export async function getAnalyticsDashboardData(
   params: {
     scopeType: AnalyticsScopeType;
     scopeId?: string;
+    selectedClassIds?: string[];
     period: AnalyticsPeriod;
     customStudentIds?: string[];
     roleMode?: 'manage' | 'teacher';
@@ -344,7 +374,7 @@ export async function getAnalyticsDashboardData(
     throw new Error('Forbidden: Anda tidak memiliki wewenang mengakses modul analitika.');
   }
 
-  const { scopeType, scopeId, period, customStudentIds, roleMode } = parsedParams.data;
+  const { scopeType, scopeId, selectedClassIds, period, customStudentIds, roleMode } = parsedParams.data;
   const isTeacherView = roleMode === 'teacher' || !ctx.isManager;
   const staffStudentFilter = buildStaffStudentScopeFilter(
     ctx,
@@ -357,6 +387,7 @@ export async function getAnalyticsDashboardData(
 
   // 1. Validasi otorisasi skop & tentukan daftar student IDs dalam cakupan
   let targetStudentIds: string[] = [];
+  let effectiveSelectedClassIds: string[] = [];
   let scopeTitle = '';
   let scopeSubtitle = '';
 
@@ -382,71 +413,120 @@ export async function getAnalyticsDashboardData(
       }
     }
   } else if (scopeType === 'HOMEROOM_ALL') {
-    if (ctx.teacherClasses.length > 0) {
-      const classOrFilters = ctx.teacherClasses.map((c) => ({
-        organizationId: c.organizationId,
-        generationId: c.generationId,
-      }));
+    const officialHomeroom = ctx.teacherClasses.filter((c) => c.isHomeroom);
+    const homeroomPool = officialHomeroom.length > 0 ? officialHomeroom : ctx.teacherClasses;
+    const cleanRequestedIds =
+      selectedClassIds && selectedClassIds.length > 0
+        ? Array.from(new Set(selectedClassIds))
+        : homeroomPool.map((c) => c.id);
 
+    if (cleanRequestedIds.length > 0) {
+      const selectedClasses = await prisma.class.findMany({
+        where: { id: { in: cleanRequestedIds } },
+        include: { organization: true, generation: true },
+        orderBy: [{ generation: { minAge: 'asc' } }, { name: 'asc' }],
+      });
+      if (selectedClasses.length !== cleanRequestedIds.length) {
+        throw new Error('Sebagian kelas binaan tidak ditemukan.');
+      }
+
+      for (const cls of selectedClasses) {
+        const isAuthorizedHomeroom =
+          homeroomPool.some((hc) => hc.id === cls.id) ||
+          ctx.teacherClasses.some((tc) => tc.id === cls.id) ||
+          (!isTeacherView && (ctx.isAdminMaster || scopedOrgSet.has(cls.organizationId)));
+        if (!isAuthorizedHomeroom) {
+          throw new Error('Forbidden: Anda tidak memiliki akses ke kelas binaan tersebut.');
+        }
+      }
+
+      effectiveSelectedClassIds = selectedClasses.map((c) => c.id);
       const students = await prisma.user.findMany({
         where: {
           status: 'ACTIVE',
           roles: { some: { role: 'SANTRI' } },
-          OR: classOrFilters,
+          OR: selectedClasses.map((c) => ({
+            organizationId: c.organizationId,
+            generationId: c.generationId,
+          })),
         },
         select: { id: true, organizationId: true, generationId: true },
       });
 
       targetStudentIds = students.map((s) => s.id);
-
-      const populatedKeys = new Set<string>();
-      students.forEach((s) => {
-        if (s.organizationId && s.generationId) {
-          populatedKeys.add(`${s.organizationId}:${s.generationId}`);
-        }
-      });
-      const activeClasses = ctx.teacherClasses.filter((c) =>
-        populatedKeys.has(`${c.organizationId}:${c.generationId}`)
-      );
-
-      scopeTitle = 'Semua Kelas Binaan';
-      scopeSubtitle = `${activeClasses.length} Kelas Binaan Aktif • ${targetStudentIds.length} Santri Terdaftar`;
+      if (selectedClasses.length === 1) {
+        scopeTitle = selectedClasses[0].name;
+        scopeSubtitle = `${selectedClasses[0].generation.name} • ${selectedClasses[0].organization.name} (${targetStudentIds.length} Santri)`;
+      } else {
+        const isAllHomeroomSelected =
+          homeroomPool.length > 0 && selectedClasses.length >= homeroomPool.length;
+        scopeTitle = isAllHomeroomSelected
+          ? 'Semua Kelas Binaan'
+          : `${selectedClasses.length} Kelas Binaan`;
+        scopeSubtitle = `${selectedClasses.map((c) => c.name).join(', ')} • ${targetStudentIds.length} Santri Terdaftar`;
+      }
     } else {
-      scopeTitle = 'Semua Kelas Binaan';
-      scopeSubtitle = 'Belum ada kelas binaan yang ditugaskan';
+      scopeTitle = 'Kelas Binaan';
+      scopeSubtitle = 'Belum ada kelas binaan yang dipilih';
     }
-  } else if (scopeType === 'CLASS' && scopeId) {
-    const cls = await prisma.class.findUnique({
-      where: { id: scopeId },
-      include: { organization: true, generation: true },
-    });
-    if (!cls) {
-      throw new Error('Kelas tidak ditemukan.');
-    }
-    const isAuthorizedClass =
-      (!isTeacherView && ctx.isAdminMaster) ||
-      (!isTeacherView && scopedOrgSet.has(cls.organizationId)) ||
-      ctx.teacherClasses.some((tc) => tc.id === cls.id) ||
-      ctx.teacherWilayahOrgIds.has(cls.organizationId) ||
-      (ctx.isTeacher &&
-        ctx.teacherClasses.length === 0 &&
-        ctx.user.organizationId === cls.organizationId);
-    if (!isAuthorizedClass) {
-      throw new Error('Forbidden: Anda tidak memiliki akses ke kelas tersebut.');
-    }
+  } else if (scopeType === 'CLASS') {
+    const fallbackSingleId =
+      scopeId && scopeId !== 'class_multi' && scopeId !== 'homeroom_all' ? [scopeId] : [];
+    const cleanRequestedIds =
+      selectedClassIds && selectedClassIds.length > 0
+        ? Array.from(new Set(selectedClassIds))
+        : fallbackSingleId;
 
-    scopeTitle = cls.name;
-    scopeSubtitle = `${cls.generation.name} • ${cls.organization.name}`;
-    const students = await prisma.user.findMany({
-      where: {
-        status: 'ACTIVE',
-        roles: { some: { role: 'SANTRI' } },
-        organizationId: cls.organizationId,
-        generationId: cls.generationId,
-      },
-      select: { id: true },
-    });
-    targetStudentIds = students.map((s) => s.id);
+    if (cleanRequestedIds.length > 0) {
+      const selectedClasses = await prisma.class.findMany({
+        where: { id: { in: cleanRequestedIds } },
+        include: { organization: true, generation: true },
+        orderBy: [{ generation: { minAge: 'asc' } }, { name: 'asc' }],
+      });
+      if (selectedClasses.length !== cleanRequestedIds.length) {
+        throw new Error('Sebagian kelas tidak ditemukan.');
+      }
+
+      for (const cls of selectedClasses) {
+        const isAuthorizedClass =
+          (!isTeacherView && ctx.isAdminMaster) ||
+          (!isTeacherView && scopedOrgSet.has(cls.organizationId)) ||
+          ctx.teacherClasses.some((tc) => tc.id === cls.id) ||
+          ctx.teacherWilayahOrgIds.has(cls.organizationId) ||
+          (ctx.isTeacher &&
+            ctx.teacherClasses.length === 0 &&
+            ctx.user.organizationId === cls.organizationId);
+        if (!isAuthorizedClass) {
+          throw new Error('Forbidden: Anda tidak memiliki akses ke kelas tersebut.');
+        }
+      }
+
+      effectiveSelectedClassIds = selectedClasses.map((c) => c.id);
+      const students = await prisma.user.findMany({
+        where: {
+          status: 'ACTIVE',
+          roles: { some: { role: 'SANTRI' } },
+          OR: selectedClasses.map((c) => ({
+            organizationId: c.organizationId,
+            generationId: c.generationId,
+          })),
+        },
+        select: { id: true },
+      });
+      targetStudentIds = students.map((s) => s.id);
+
+      if (selectedClasses.length === 1) {
+        const cls = selectedClasses[0];
+        scopeTitle = cls.name;
+        scopeSubtitle = `${cls.generation.name} • ${cls.organization.name}`;
+      } else {
+        scopeTitle = `${selectedClasses.length} Kelas Terpilih`;
+        scopeSubtitle = `${selectedClasses.map((c) => c.name).join(', ')} • ${targetStudentIds.length} Santri Terdaftar`;
+      }
+    } else {
+      scopeTitle = 'Pilih Kelas';
+      scopeSubtitle = 'Belum ada kelas yang dipilih';
+    }
   } else if (scopeType === 'GENERATION' && scopeId) {
     const gen = await prisma.generation.findUnique({ where: { id: scopeId } });
     if (!gen) {
@@ -566,6 +646,7 @@ export async function getAnalyticsDashboardData(
         periodLabel,
         dateRangeLabel,
         period,
+        selectedClassIds: effectiveSelectedClassIds,
       },
       summary: {
         totalStudents: 0,
@@ -687,8 +768,12 @@ export async function getAnalyticsDashboardData(
     const clsIds = relevantClasses
       .filter((c) => c.organizationId === s.organizationId && c.generationId === s.generationId)
       .map((c) => c.id);
-    if (scopeType === 'CLASS' && scopeId && !clsIds.includes(scopeId)) {
-      clsIds.push(scopeId);
+    if (
+      (scopeType === 'CLASS' || scopeType === 'HOMEROOM_ALL') &&
+      effectiveSelectedClassIds.length === 1 &&
+      !clsIds.includes(effectiveSelectedClassIds[0])
+    ) {
+      clsIds.push(effectiveSelectedClassIds[0]);
     }
     studentToMatchingClassIds.set(s.id, clsIds);
     studentToOrgAncestors.set(
@@ -738,8 +823,8 @@ export async function getAnalyticsDashboardData(
         organization: { select: { id: true, name: true, type: true, parentId: true } },
         generation: { select: { id: true, code: true, name: true } },
         parents: {
-          take: 1,
           select: {
+            relationshipType: true,
             parent: {
               select: {
                 fullName: true,
@@ -842,7 +927,9 @@ export async function getAnalyticsDashboardData(
               some: { studentId: { in: targetStudentIds } },
             },
           },
-          ...(scopeType === 'CLASS' && scopeId ? [{ classId: scopeId }] : []),
+          ...(effectiveSelectedClassIds.length > 0
+            ? [{ classId: { in: effectiveSelectedClassIds } }]
+            : []),
           ...(targetGenIds.length > 0
             ? [
                 { class: { generationId: { in: targetGenIds } } },
@@ -1526,7 +1613,9 @@ export async function getAnalyticsDashboardData(
       unitConductedSessionsCount: completedSessionsCount,
     });
 
-    const parent = student.parents[0]?.parent;
+    const parent =
+      student.parents.find((p) => p.parent?.phoneNumber && p.parent.phoneNumber.trim().length >= 6)
+        ?.parent || student.parents[0]?.parent;
 
     return {
       studentId: student.id,
@@ -1996,6 +2085,7 @@ export async function getAnalyticsDashboardData(
       periodLabel,
       dateRangeLabel,
       period,
+      selectedClassIds: effectiveSelectedClassIds,
     },
     summary,
     attendanceTrends,
@@ -2041,14 +2131,51 @@ export async function getStudentEvaluationLinkAction(
 }
 
 /**
+ * Aksi Server: Mendapatkan Daftar Penerima Terkelompok Per Orang Tua beserta Status Terkirim (Bulk WA Modal)
+ */
+export async function getBulkEvaluationSharePreviewAction(
+  studentIds: string[],
+  targetMonth?: number,
+  targetYear?: number
+) {
+  const parsed = wahaBatchActionSchema.safeParse({ studentIds, targetMonth, targetYear });
+  if (!parsed.success) {
+    return { success: false as const, error: formatZodError(parsed.error) };
+  }
+
+  const ctx = await resolveCallerAnalyticsContext();
+  if (!ctx.isManager && !ctx.isTeacher) {
+    throw new Error('Forbidden: Hanya pengurus atau pengajar yang berhak menyiapkan pengiriman rapor.');
+  }
+  await assertAuthorizedStudents(ctx, parsed.data.studentIds, { allowSelfAndChildren: false });
+
+  const { getBulkEvaluationSharePreview } = await import(
+    '@/lib/whatsapp/monthlyEvaluationNotificationService'
+  );
+  const jakartaNow = getJakartaDateParts(new Date());
+  return getBulkEvaluationSharePreview({
+    studentIds: parsed.data.studentIds,
+    month: parsed.data.targetMonth || jakartaNow.month,
+    year: parsed.data.targetYear || jakartaNow.year,
+  });
+}
+
+/**
  * Aksi Server: Mengirim Lembar Evaluasi ke Nomor WhatsApp Orang Tua via WAHA (Terproteksi RBAC + IDOR)
  */
 export async function sendEvaluationViaWahaAction(
   studentId: string,
   targetMonth?: number,
-  targetYear?: number
+  targetYear?: number,
+  options?: { allowResend?: boolean; recipientKey?: string }
 ) {
-  const parsed = wahaSingleActionSchema.safeParse({ studentId, targetMonth, targetYear });
+  const parsed = wahaSingleActionSchema.safeParse({
+    studentId,
+    targetMonth,
+    targetYear,
+    allowResend: options?.allowResend,
+    recipientKey: options?.recipientKey,
+  });
   if (!parsed.success) {
     return { success: false as const, error: formatZodError(parsed.error) };
   }
@@ -2063,24 +2190,53 @@ export async function sendEvaluationViaWahaAction(
     '@/lib/whatsapp/monthlyEvaluationNotificationService'
   );
   const jakartaNow = getJakartaDateParts(new Date());
-  return dispatchMonthlyEvaluationsForStudents({
+  const dispatchRes = await dispatchMonthlyEvaluationsForStudents({
     studentIds: [parsed.data.studentId],
+    selectedRecipientKeys: parsed.data.recipientKey ? [parsed.data.recipientKey] : undefined,
+    allowResend: Boolean(parsed.data.allowResend),
     month: parsed.data.targetMonth || jakartaNow.month,
     year: parsed.data.targetYear || jakartaNow.year,
   });
+
+  if (!dispatchRes.success) {
+    return dispatchRes;
+  }
+  const firstResult = dispatchRes.results?.[0];
+  if (!firstResult) {
+    return {
+      success: false as const,
+      error: 'Nomor WhatsApp orang tua/wali belum tersedia untuk santri ini.',
+    };
+  }
+  if (!firstResult.success) {
+    return {
+      success: false as const,
+      skippedAlreadySent: Boolean(firstResult.skippedAlreadySent),
+      error: firstResult.error || 'Gagal mengirim pesan WhatsApp.',
+    };
+  }
+
+  return dispatchRes;
 }
 
 /**
- * Aksi Server: Mengirim Lembar Evaluasi Bulanan Massal ke Seluruh Santri Terpilih via WAHA (Terproteksi RBAC + IDOR)
+ * Aksi Server: Mengirim Lembar Evaluasi Bulanan Massal ke Seluruh Orang Tua Terpilih via WAHA (Terproteksi RBAC + IDOR)
  */
 export async function batchDispatchEvaluationsViaWahaAction(
   studentIds: string[],
   targetMonth?: number,
-  targetYear?: number
+  targetYear?: number,
+  options?: { selectedRecipientKeys?: string[]; allowResend?: boolean }
 ) {
-  const parsed = wahaBatchActionSchema.safeParse({ studentIds, targetMonth, targetYear });
+  const parsed = wahaBatchActionSchema.safeParse({
+    studentIds,
+    targetMonth,
+    targetYear,
+    selectedRecipientKeys: options?.selectedRecipientKeys,
+    allowResend: options?.allowResend,
+  });
   if (!parsed.success) {
-    return { success: false, error: formatZodError(parsed.error) };
+    return { success: false as const, error: formatZodError(parsed.error) };
   }
 
   const ctx = await resolveCallerAnalyticsContext();
@@ -2095,6 +2251,8 @@ export async function batchDispatchEvaluationsViaWahaAction(
   const jakartaNow = getJakartaDateParts(new Date());
   return dispatchMonthlyEvaluationsForStudents({
     studentIds: parsed.data.studentIds,
+    selectedRecipientKeys: parsed.data.selectedRecipientKeys,
+    allowResend: Boolean(parsed.data.allowResend),
     month: parsed.data.targetMonth || jakartaNow.month,
     year: parsed.data.targetYear || jakartaNow.year,
   });
