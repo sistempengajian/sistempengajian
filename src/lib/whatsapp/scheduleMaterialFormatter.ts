@@ -1,4 +1,7 @@
 import prisma from '@/lib/prisma';
+import { UNSELECTED_MATERIAL_LABEL } from './utils';
+
+export { UNSELECTED_MATERIAL_LABEL };
 
 export interface PlannedChecklistItemMeta {
   id: string;
@@ -89,9 +92,26 @@ function sortPlannedChecklistItems(
     .map((entry) => entry.meta);
 }
 
+function collectUniquePlannedTitles(
+  matched: Array<{ meta: PlannedChecklistItemMeta; selectionIndex: number }>,
+  materialOrderById?: Map<string, number>
+): string[] {
+  const ordered = sortPlannedChecklistItems(matched, materialOrderById);
+  const uniqueTitles: string[] = [];
+  const seenTitles = new Set<string>();
+  for (const item of ordered) {
+    const cleanTitle = item.itemTitle.trim();
+    if (cleanTitle && !seenTitles.has(cleanTitle)) {
+      seenTitles.add(cleanTitle);
+      uniqueTitles.push(cleanTitle);
+    }
+  }
+  return uniqueTitles;
+}
+
 /**
  * Mengembalikan daftar judul butir capaian terpilih (`itemTitle`) untuk PENGAJAR pada sebuah jadwal.
- * Jika guru belum memilih capaian apa pun, fallback otomatis ke daftar judul materi jadwal (perilaku existing).
+ * Jika guru belum memilih capaian apa pun di portal persiapan ajar, mengembalikan ['Pengajar belum memilih materi'].
  */
 export function getTeacherMaterialDisplayList(
   schedule: ScheduleMaterialResolutionSource,
@@ -122,37 +142,32 @@ export function getTeacherMaterialDisplayList(
     });
 
     if (resolved.length > 0) {
-      const ordered = sortPlannedChecklistItems(resolved, effectiveMaterialOrder);
-      const uniqueTitles: string[] = [];
-      const seenTitles = new Set<string>();
-      for (const item of ordered) {
-        const cleanTitle = item.itemTitle.trim();
-        if (cleanTitle && !seenTitles.has(cleanTitle)) {
-          seenTitles.add(cleanTitle);
-          uniqueTitles.push(cleanTitle);
-        }
-      }
+      const uniqueTitles = collectUniquePlannedTitles(resolved, effectiveMaterialOrder);
       if (uniqueTitles.length > 0) {
         return uniqueTitles;
       }
     }
   }
 
-  const fallbackTitles = (schedule.scheduleMaterials || [])
-    .map((sm) => sm.material?.title?.trim())
-    .filter((t): t is string => Boolean(t));
+  return [UNSELECTED_MATERIAL_LABEL];
+}
 
-  if (fallbackTitles.length > 0) {
-    return Array.from(new Set(fallbackTitles));
-  }
-
-  return [schedule.title?.trim() || 'Materi Pengajian Rutin'];
+/**
+ * Menentukan apakah pengajar sudah memilih minimal 1 capaian yang valid pada sesi jadwal.
+ */
+export function hasScheduleSelectedMaterials(
+  schedule: { plannedChecklistItemIds?: string[] | null },
+  plannedItemsById?: Map<string, PlannedChecklistItemMeta>
+): boolean {
+  const plannedIds = (schedule.plannedChecklistItemIds || []).filter(Boolean);
+  if (plannedIds.length === 0) return false;
+  if (!plannedItemsById) return true;
+  return plannedIds.some((id) => plannedItemsById.has(id));
 }
 
 /**
  * Memfilter judul butir capaian terpilih yang relevan dengan jenjang SANTRI tertentu.
- * Mengembalikan `[]` jika pengajar belum memilih capaian atau tidak ada yang cocok dengan jenjang santri tsb,
- * sehingga pemanggil bisa fallback bersih ke judul materi jenjang santri.
+ * Mengembalikan `[]` jika pengajar belum memilih capaian atau tidak ada yang cocok dengan jenjang santri tsb.
  */
 export function getStudentPlannedChecklistTitles(params: {
   schedule: ScheduleMaterialResolutionSource;
@@ -210,6 +225,7 @@ export function getStudentPlannedChecklistTitles(params: {
     const matchesStudentGen =
       !studentGenerationId ||
       monthlyMatIdsForGen.has(meta.materialId) ||
+      meta.materialTargetGenerationId === null ||
       meta.materialTargetGenerationId === studentGenerationId ||
       scheduleGeneralMaterialIds.has(meta.materialId);
 
@@ -222,16 +238,82 @@ export function getStudentPlannedChecklistTitles(params: {
     return [];
   }
 
-  const ordered = sortPlannedChecklistItems(matched, materialOrderById);
-  const uniqueTitles: string[] = [];
-  const seenTitles = new Set<string>();
-  for (const item of ordered) {
-    const cleanTitle = item.itemTitle.trim();
-    if (cleanTitle && !seenTitles.has(cleanTitle)) {
-      seenTitles.add(cleanTitle);
-      uniqueTitles.push(cleanTitle);
-    }
+  return collectUniquePlannedTitles(matched, materialOrderById);
+}
+
+/**
+ * Mengembalikan daftar judul capaian terpilih untuk GRUP WhatsApp (bisa mencakup 1 atau beberapa jenjang).
+ * Jika pengajar belum memilih capaian untuk jenjang grup terkait, mengembalikan ['Pengajar belum memilih materi'].
+ */
+export function resolveGroupSessionMaterialDisplayList(params: {
+  schedule: ScheduleMaterialResolutionSource;
+  plannedItemsById?: Map<string, PlannedChecklistItemMeta>;
+  generationIds?: string[];
+  monthlyTargets?: Array<{
+    generationId: string;
+    orderIndex?: number;
+    material: { id: string; title: string };
+  }>;
+}): string[] {
+  const { schedule, plannedItemsById, generationIds = [], monthlyTargets = [] } = params;
+  const plannedIds = schedule.plannedChecklistItemIds || [];
+  if (plannedIds.length === 0 || !plannedItemsById || plannedItemsById.size === 0) {
+    return [UNSELECTED_MATERIAL_LABEL];
   }
 
-  return uniqueTitles;
+  const genSet = new Set(generationIds.filter(Boolean));
+  if (genSet.size === 0) {
+    return getTeacherMaterialDisplayList(schedule, plannedItemsById);
+  }
+
+  const materialOrderById = new Map<string, number>();
+  const scheduleGeneralMaterialIds = new Set<string>();
+  const monthlyMatIdsForGroup = new Set<string>();
+
+  monthlyTargets.forEach((mt, idx) => {
+    if (genSet.has(mt.generationId)) {
+      monthlyMatIdsForGroup.add(mt.material.id);
+      if (!materialOrderById.has(mt.material.id)) {
+        materialOrderById.set(mt.material.id, mt.orderIndex ?? idx);
+      }
+    }
+  });
+
+  (schedule.scheduleMaterials || []).forEach((sm, idx) => {
+    const mat = sm.material;
+    if (!mat) return;
+    if (!materialOrderById.has(mat.id)) {
+      materialOrderById.set(mat.id, 1000 + (sm.slotIndex ?? idx));
+    }
+    if (!mat.targetGenerationId || genSet.has(mat.targetGenerationId)) {
+      scheduleGeneralMaterialIds.add(mat.id);
+    }
+  });
+
+  const matched: Array<{ meta: PlannedChecklistItemMeta; selectionIndex: number }> = [];
+  const seenIds = new Set<string>();
+
+  plannedIds.forEach((id, idx) => {
+    if (seenIds.has(id)) return;
+    const meta = plannedItemsById.get(id);
+    if (!meta) return;
+    seenIds.add(id);
+
+    const matchesGroupGen =
+      monthlyMatIdsForGroup.has(meta.materialId) ||
+      meta.materialTargetGenerationId === null ||
+      genSet.has(meta.materialTargetGenerationId) ||
+      scheduleGeneralMaterialIds.has(meta.materialId);
+
+    if (matchesGroupGen) {
+      matched.push({ meta, selectionIndex: idx });
+    }
+  });
+
+  if (matched.length === 0) {
+    return [UNSELECTED_MATERIAL_LABEL];
+  }
+
+  const uniqueTitles = collectUniquePlannedTitles(matched, materialOrderById);
+  return uniqueTitles.length > 0 ? uniqueTitles : [UNSELECTED_MATERIAL_LABEL];
 }

@@ -328,6 +328,8 @@ export function formatScheduleClassBlock(classes: string | string[] | null | und
   return `\n   ${formattedItems}`;
 }
 
+export const UNSELECTED_MATERIAL_LABEL = 'Pengajar belum memilih materi';
+
 /**
  * Helper untuk memformat blok materi ajar jadwal:
  * - Jika 1 materi: ` _Tafsir Surat Al-Hujurat_`
@@ -337,7 +339,7 @@ export function formatScheduleClassBlock(classes: string | string[] | null | und
  *   \n`- Kemandirian Okt`
  */
 export function formatScheduleMaterialsBlock(materials: string | string[] | null | undefined): string {
-  if (!materials) return ' _Materi Pengajian Rutin_';
+  if (!materials) return ` _${UNSELECTED_MATERIAL_LABEL}_`;
 
   let list: string[] = [];
   if (Array.isArray(materials)) {
@@ -356,7 +358,7 @@ export function formatScheduleMaterialsBlock(materials: string | string[] | null
   }
 
   if (list.length === 0) {
-    return ' _Materi Pengajian Rutin_';
+    return ` _${UNSELECTED_MATERIAL_LABEL}_`;
   }
 
   if (list.length === 1) {
@@ -378,7 +380,7 @@ export function formatFamilyStudentMaterialsBlock(
   materials: string | string[] | null | undefined,
   indent = '   '
 ): string {
-  if (!materials) return ' _Materi Pengajian Rutin_';
+  if (!materials) return ` _${UNSELECTED_MATERIAL_LABEL}_`;
 
   let list: string[] = [];
   if (Array.isArray(materials)) {
@@ -397,7 +399,7 @@ export function formatFamilyStudentMaterialsBlock(
   }
 
   if (list.length === 0) {
-    return ' _Materi Pengajian Rutin_';
+    return ` _${UNSELECTED_MATERIAL_LABEL}_`;
   }
 
   if (list.length === 1) {

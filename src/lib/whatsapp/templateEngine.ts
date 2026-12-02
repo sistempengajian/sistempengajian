@@ -993,6 +993,77 @@ Mohon kesediaan {{title_ustadz}} untuk melengkapi jurnal penilaian santri melalu
 Alhamdulillah Jazakumullahu Khairan.
 — *Sistem Informasi Pengajian {{nama_kelompok}}*`,
   },
+
+  TEACHER_MATERIAL_REQUEST_PING: {
+    code: 'TEACHER_MATERIAL_REQUEST_PING',
+    name: 'Pengingat Interaktif Pemilihan Materi Pengajar (Saat Ada Penanya)',
+    category: 'SCHEDULE_REMINDER',
+    variables: [
+      'sapaan_ustadz',
+      'title_ustadz',
+      'info_penanya_teks',
+      'judul_sesi',
+      'hari_tanggal',
+      'waktu_lengkap',
+      'nama_tempat',
+      'nama_kelompok',
+      'kelas_block',
+      'url_rencana_materi',
+    ],
+    templateBody: `Assalamu'alaikum Warahmatullahi Wabarakatuh,
+{{sapaan_ustadz}}
+
+Menginformasikan bahwa {{info_penanya_teks}} untuk sesi pengajian terdekat berikut:
+*{{judul_sesi}}*
+*{{hari_tanggal}}*
+
+*• Waktu* \`\`\`{{waktu_lengkap}}\`\`\`
+*• Tempat* _{{nama_tempat}} ({{nama_kelompok}})_
+*• Kelas*{{kelas_block}}
+*• Status Materi* _Pengajar belum memilih materi_
+
+Mohon kesediaan {{title_ustadz}} untuk segera memilih capaian yang akan diajarkan melalui Portal Persiapan Ajar berikut (tanpa perlu login):
+
+{{url_rencana_materi}}
+
+_(Setelah selesai memilih capaian di portal, Anda dapat langsung menekan tombol konfirmasi untuk meneruskan materinya ke penanya)._
+
+Alhamdulillah Jazakumullahu Khairan.
+— *Sistem Notifikasi Pengajian {{nama_kelompok}}*`,
+  },
+
+  MATERIAL_INQUIRY_FOLLOWUP: {
+    code: 'MATERIAL_INQUIRY_FOLLOWUP',
+    name: 'Tindak Lanjut Info Materi Sesi Terpilih (Ke Penanya)',
+    category: 'SCHEDULE_REMINDER',
+    variables: [
+      'sapaan_penanya',
+      'judul_sesi',
+      'hari_tanggal',
+      'waktu_lengkap',
+      'nama_tempat',
+      'nama_kelompok',
+      'materi_block',
+      'catatan_tambahan',
+      'url_jadwal',
+    ],
+    templateBody: `Assalamu'alaikum Warahmatullahi Wabarakatuh,
+{{sapaan_penanya}}
+
+Menindaklanjuti pertanyaan sebelumnya, pengajar telah memilih capaian materi yang akan diajarkan pada sesi pengajian:
+*{{judul_sesi}}*
+*{{hari_tanggal}}*
+
+*• Waktu* \`\`\`{{waktu_lengkap}}\`\`\`
+*• Tempat* _{{nama_tempat}} ({{nama_kelompok}})_
+*• Materi*{{materi_block}}{{catatan_tambahan}}
+
+*Buka Detail Jadwal:*
+{{url_jadwal}}
+
+Alhamdulillah Jazakumullahu Khairan.
+— *Pengurus Pengajian {{nama_kelompok}}*`,
+  },
 };
 
 /**

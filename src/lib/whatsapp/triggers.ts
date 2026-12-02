@@ -1680,3 +1680,98 @@ export async function sendGroupWeeklyScheduleDigest(params: {
   });
 }
 
+/**
+ * 16. Pemicu Pengingat Interaktif ke Pengajar Saat Ada User Bertanya Materi & Capaian Belum Dipilih
+ */
+export async function sendTeacherMaterialSelectionReminder(params: {
+  teacherPhone: string;
+  teacherName: string;
+  teacherGender?: string | null;
+  teacherUserId: string;
+  infoPenanyaTeks: string;
+  scheduleId: string;
+  scheduleTitle: string;
+  dayDate: string;
+  startTime: string;
+  endTime: string;
+  venueName: string;
+  organizationName: string;
+  classOrGenList: string | string[];
+}): Promise<SendMessageResult> {
+  const baseUrl = getBaseAppUrl();
+  const lessonPlanToken = generateTeacherLessonPlanToken(params.scheduleId, params.teacherUserId);
+  const lessonPlanUrl = `${baseUrl}/pengajar/sesi/${lessonPlanToken}`;
+
+  const sapaanUstadz = formatTeacherSalutation(params.teacherName, params.teacherGender);
+  const titleUstadz = params.teacherGender === 'FEMALE' ? 'Ustadzah' : 'Ustadz';
+  const sapaanUstadzHeader = `*${sapaanUstadz}* *- Pengajar.*`;
+
+  return whatsAppClient.sendMessage({
+    to: params.teacherPhone,
+    recipientName: params.teacherName,
+    recipientUserId: params.teacherUserId,
+    messageType: 'SCHEDULE_REMINDER',
+    templateCode: 'TEACHER_MATERIAL_REQUEST_PING',
+    message: '',
+    magicToken: `MATERIAL_PING_${params.scheduleId}_${params.teacherUserId}`,
+    referenceId: params.scheduleId,
+    templateVariables: {
+      sapaan_ustadz: sapaanUstadzHeader,
+      title_ustadz: titleUstadz,
+      info_penanya_teks: params.infoPenanyaTeks,
+      judul_sesi: params.scheduleTitle?.trim() || 'Pengajian Rutin',
+      hari_tanggal: params.dayDate,
+      waktu_lengkap: `${params.startTime} - ${params.endTime} WIB`,
+      nama_tempat: params.venueName,
+      nama_kelompok: params.organizationName,
+      kelas_block: formatScheduleClassBlock(params.classOrGenList),
+      url_rencana_materi: lessonPlanUrl,
+    },
+  });
+}
+
+/**
+ * 17. Pemicu Tindak Lanjut Info Materi Terpilih ke Penanya Setelah Pengajar Mengisi Portal
+ */
+export async function sendMaterialInquiryFollowup(params: {
+  recipientPhone: string;
+  recipientName?: string | null;
+  recipientUserId?: string | null;
+  sapaanPenanya: string;
+  scheduleId: string;
+  scheduleTitle: string;
+  dayDate: string;
+  startTime: string;
+  endTime: string;
+  venueName: string;
+  organizationName: string;
+  materialTitle: string | string[];
+  teacherBroadcastNote?: string | null;
+  magicToken?: string;
+}): Promise<SendMessageResult> {
+  const baseUrl = getBaseAppUrl();
+  const scheduleUrl = `${baseUrl}/jadwal/${params.scheduleId}`;
+
+  return whatsAppClient.sendMessage({
+    to: params.recipientPhone,
+    recipientName: params.recipientName || params.sapaanPenanya,
+    recipientUserId: params.recipientUserId || undefined,
+    messageType: 'CUSTOM_DIRECT',
+    templateCode: 'MATERIAL_INQUIRY_FOLLOWUP',
+    message: '',
+    magicToken: params.magicToken,
+    referenceId: params.scheduleId,
+    templateVariables: {
+      sapaan_penanya: params.sapaanPenanya,
+      judul_sesi: params.scheduleTitle?.trim() || 'Pengajian Rutin',
+      hari_tanggal: params.dayDate,
+      waktu_lengkap: `${params.startTime} - ${params.endTime} WIB`,
+      nama_tempat: params.venueName,
+      nama_kelompok: params.organizationName,
+      materi_block: formatScheduleMaterialsBlock(params.materialTitle),
+      catatan_tambahan: formatScheduleNotesBlock(null, params.teacherBroadcastNote),
+      url_jadwal: scheduleUrl,
+    },
+  });
+}
+
