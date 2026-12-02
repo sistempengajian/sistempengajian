@@ -1,5 +1,6 @@
 import prisma from '@/lib/prisma';
 import { getScopedOrganizationIds } from '@/lib/scoped-access';
+import { buildStudentScheduleWhereFilters } from '@/lib/schedule-scope';
 import { CACHE_TAGS } from '@/lib/cache';
 import { formatWibDate, formatWibTime } from '@/lib/utils';
 import { parseAssignmentConfig } from '@/lib/assignmentConfig';
@@ -136,42 +137,6 @@ export function getWibCurrentMonthInfo(baseDate: Date = new Date()) {
   return { year, month, monthLabel, startOfMonth, endOfMonth };
 }
 
-/**
- * Helper terpadu untuk membangun klausa scope jadwal milik seorang santri pada hierarki organisasinya.
- */
-function buildStudentOrgScheduleFilters(
-  orgIds: string[],
-  generationId?: string | null
-): any[] {
-  const validOrgIds = Array.from(new Set(orgIds.filter(Boolean)));
-  if (validOrgIds.length === 0) return [];
-
-  const filters: any[] = [];
-  if (generationId) {
-    filters.push(
-      {
-        organizationId: { in: validOrgIds },
-        targetGenerations: { some: { generationId } },
-      },
-      {
-        organizationId: { in: validOrgIds },
-        class: { generationId },
-      },
-      {
-        organizationId: { in: validOrgIds },
-        targetClasses: { some: { class: { generationId } } },
-      }
-    );
-  }
-  filters.push({
-    organizationId: { in: validOrgIds },
-    classId: null,
-    targetClasses: { none: {} },
-    targetGenerations: { none: {} },
-  });
-  return filters;
-}
-
 export interface ChildScheduleScope {
   organizationId?: string | null;
   parentOrgId?: string | null;
@@ -242,7 +207,7 @@ export async function getUpcomingSchedulesForUser({
 
   if (isSantri && santriOrgIds.length > 0) {
     if (generationId) {
-      roleFilters.push(...buildStudentOrgScheduleFilters(santriOrgIds, generationId));
+      roleFilters.push(...buildStudentScheduleWhereFilters(santriOrgIds, generationId));
     } else {
       roleFilters.push({ organizationId: { in: santriOrgIds } });
     }
@@ -270,7 +235,7 @@ export async function getUpcomingSchedulesForUser({
       if (childOrgIds.length === 0) continue;
 
       if (child.generationId) {
-        roleFilters.push(...buildStudentOrgScheduleFilters(childOrgIds, child.generationId));
+        roleFilters.push(...buildStudentScheduleWhereFilters(childOrgIds, child.generationId));
       } else {
         roleFilters.push({ organizationId: { in: childOrgIds } });
       }
@@ -396,7 +361,7 @@ async function computeStudentDashboardMetrics({
 
   const studentScheduleScope: any[] = [
     { attendanceSessions: { some: { records: { some: { studentId } } } } },
-    ...buildStudentOrgScheduleFilters(validOrgIds, generationId),
+    ...buildStudentScheduleWhereFilters(validOrgIds, generationId),
   ];
 
   const [progressRecords, genMaterials, monthlyTargets, monthlySchedules] = await Promise.all([
