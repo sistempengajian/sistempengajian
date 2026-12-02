@@ -4,6 +4,10 @@ import prisma from '@/lib/prisma';
 import { verifyTeacherLessonPlanToken } from '@/lib/studentAbsenceToken';
 import { revalidatePath } from 'next/cache';
 import { getBaseDisplayName } from '@/lib/student-name';
+import {
+  countPendingMaterialInquiryWaiters,
+  dispatchPendingMaterialWaitersForSchedule,
+} from '@/lib/whatsapp/materialInquiryService';
 
 function formatIndonesianDate(date: Date): string {
   return new Intl.DateTimeFormat('id-ID', {
@@ -85,6 +89,7 @@ export interface TeacherLessonPlanData {
     isPrimary: boolean;
   };
   tabs?: GenerationTabPlan[];
+  pendingInquirersCount?: number;
 }
 
 /**
@@ -559,6 +564,8 @@ export async function getTeacherLessonPlanData(token: string): Promise<TeacherLe
       }
     }
 
+    const pendingInquirersCount = await countPendingMaterialInquiryWaiters(schedule.id);
+
     return {
       success: true,
       schedule: {
@@ -581,6 +588,7 @@ export async function getTeacherLessonPlanData(token: string): Promise<TeacherLe
         isPrimary: currentTeacherSt?.isPrimary || false,
       },
       tabs,
+      pendingInquirersCount,
     };
   } catch (err: any) {
     console.error('[getTeacherLessonPlanData Error]:', err);
@@ -696,5 +704,40 @@ export async function saveTeacherBroadcastNote(token: string, note: string) {
   } catch (err: any) {
     console.error('[saveTeacherBroadcastNote Error]:', err);
     return { success: false, error: err?.message || 'Gagal menyimpan catatan pesan pengajar.' };
+  }
+}
+
+/**
+ * 4. Kirim info materi terpilih ke santri/wali/grup yang sebelumnya menanyakan materi sesi ini via WhatsApp
+ */
+export async function notifyWaitingInquirersAction(token: string) {
+  const verified = verifyTeacherLessonPlanToken(token);
+  if (!verified.valid || !verified.scheduleId) {
+    return {
+      success: false,
+      sentCount: 0,
+      stillWaitingCount: 0,
+      failedCount: 0,
+      error: 'Sesi token tidak valid atau kedaluwarsa.',
+    };
+  }
+
+  try {
+    const res = await dispatchPendingMaterialWaitersForSchedule(verified.scheduleId);
+    try {
+      revalidatePath('/pengajar/sesi/[token]', 'page');
+    } catch {
+      // Abaikan warning revalidatePath
+    }
+    return res;
+  } catch (err: any) {
+    console.error('[notifyWaitingInquirersAction Error]:', err);
+    return {
+      success: false,
+      sentCount: 0,
+      stillWaitingCount: 0,
+      failedCount: 0,
+      error: err?.message || 'Gagal mengirim info materi ke penanya.',
+    };
   }
 }

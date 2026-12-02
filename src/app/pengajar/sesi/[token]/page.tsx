@@ -60,6 +60,7 @@ export default async function TeacherLessonPlanPage({
       schedule={data.schedule}
       teacher={data.teacher}
       initialTabs={data.tabs}
+      initialPendingInquirersCount={data.pendingInquirersCount ?? 0}
     />
   );
 }

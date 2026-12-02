@@ -29,6 +29,7 @@ import {
 import {
   togglePlannedChecklistItem,
   saveTeacherBroadcastNote,
+  notifyWaitingInquirersAction,
   GenerationTabPlan,
   MaterialMetric,
   ChecklistItemMetric,
@@ -56,6 +57,7 @@ interface TeacherLessonPlanClientViewProps {
     isPrimary: boolean;
   };
   initialTabs: GenerationTabPlan[];
+  initialPendingInquirersCount?: number;
 }
 
 export default function TeacherLessonPlanClientView({
@@ -63,6 +65,7 @@ export default function TeacherLessonPlanClientView({
   schedule,
   teacher,
   initialTabs,
+  initialPendingInquirersCount = 0,
 }: TeacherLessonPlanClientViewProps) {
   const [tabs, setTabs] = useState<GenerationTabPlan[]>(initialTabs);
   const [activeTabId, setActiveTabId] = useState<string>(
@@ -158,6 +161,43 @@ export default function TeacherLessonPlanClientView({
 
   const [isPending, startTransition] = useTransition();
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingWaitersCount, setPendingWaitersCount] = useState<number>(
+    initialPendingInquirersCount
+  );
+  const [isNotifyingWaiters, setIsNotifyingWaiters] = useState<boolean>(false);
+  const [waiterSuccessMessage, setWaiterSuccessMessage] = useState<string | null>(null);
+
+  const handleNotifyWaitingInquirers = async () => {
+    if (isNotifyingWaiters || schedule.isCompletedSession) return;
+    setActionError(null);
+    setWaiterSuccessMessage(null);
+    setIsNotifyingWaiters(true);
+    try {
+      const res = await notifyWaitingInquirersAction(token);
+      if (!res.success && res.sentCount === 0) {
+        setActionError(res.error || 'Gagal mengirim info materi ke penanya.');
+        return;
+      }
+      setPendingWaitersCount(res.stillWaitingCount ?? 0);
+      if (res.sentCount > 0) {
+        setWaiterSuccessMessage(
+          `Berhasil mengirim info materi sesi ke ${res.sentCount} penanya melalui WhatsApp.${
+            res.stillWaitingCount > 0
+              ? ` (${res.stillWaitingCount} penanya jenjang lain masih menunggu capaiannya dipilih).`
+              : ''
+          }`
+        );
+      } else if (res.stillWaitingCount > 0) {
+        setActionError(
+          `${res.stillWaitingCount} penanya masih menunggu karena capaian untuk jenjang terkait belum dipilih.`
+        );
+      }
+    } catch (err: any) {
+      setActionError(err?.message || 'Gagal mengirim info materi ke penanya.');
+    } finally {
+      setIsNotifyingWaiters(false);
+    }
+  };
 
   // Tab yang aktif
   const currentTab = tabs.find((t) => t.generationId === activeTabId) || tabs[0];
@@ -313,6 +353,62 @@ export default function TeacherLessonPlanClientView({
               Tutup
             </button>
           </div>
+        )}
+
+        {/* Follow-Up Success Banner */}
+        {waiterSuccessMessage && (
+          <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center justify-between gap-2 shadow-2xs animate-in fade-in">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span className="font-medium">{waiterSuccessMessage}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWaiterSuccessMessage(null)}
+              className="text-emerald-700 font-bold hover:underline shrink-0 cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
+
+        {/* Waiting Inquirers Notification Banner (Opsi A) */}
+        {pendingWaitersCount > 0 && !schedule.isCompletedSession && (
+          <section className="rounded-3xl p-4 sm:p-5 bg-amber-50/90 border border-amber-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 animate-in fade-in">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 border border-amber-200">
+                <Info className="w-4 h-4" />
+              </div>
+              <div className="space-y-0.5">
+                <h2 className="text-xs font-bold text-amber-950">
+                  {pendingWaitersCount} Penanya Menunggu Informasi Materi Sesi
+                </h2>
+                <p className="text-xs text-amber-800 leading-relaxed">
+                  {totalPlannedCount === 0
+                    ? 'Silakan centang minimal 1 capaian ajar di bawah terlebih dahulu, lalu tekan tombol kirim agar pembaruan materi otomatis diteruskan via WhatsApp.'
+                    : 'Setelah selesai memilih semua capaian ajar di bawah, tekan tombol di samping untuk langsung meneruskan informasi materinya ke penanya via WhatsApp.'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isNotifyingWaiters || totalPlannedCount === 0}
+              onClick={handleNotifyWaitingInquirers}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-all cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+            >
+              {isNotifyingWaiters ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isNotifyingWaiters
+                  ? 'Mengirim ke Penanya...'
+                  : `Kirim Info Materi (${pendingWaitersCount})`}
+              </span>
+            </button>
+          </section>
         )}
 
         {/* Schedule & Teacher Info Card */}
