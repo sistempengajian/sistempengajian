@@ -1910,6 +1910,10 @@ async function handleScheduleReminders(request: NextRequest) {
       },
     });
 
+    const inSessionPlannedItemsMap = await loadPlannedChecklistItemsById(
+      inSessionSchedules.flatMap((s) => s.plannedChecklistItemIds || [])
+    );
+
     for (const schedule of inSessionSchedules) {
       if (!schedule.teachers || schedule.teachers.length === 0) continue;
 
@@ -1979,10 +1983,10 @@ async function handleScheduleReminders(request: NextRequest) {
       const endTimeStr = formatTime(schedule.endTime);
       const venueName = schedule.venuePlaceName || 'Masjid Kelompok';
       const orgName = schedule.organization.name;
-      const materialTitle =
-        schedule.scheduleMaterials.map((sm) => sm.material.title).join(', ') ||
-        schedule.title ||
-        'Materi Pengajian Rutin';
+      const materialTitle = getTeacherMaterialDisplayList(
+        schedule,
+        inSessionPlannedItemsMap
+      ).join(', ');
 
       for (const st of schedule.teachers) {
         const teacher = st.teacher;

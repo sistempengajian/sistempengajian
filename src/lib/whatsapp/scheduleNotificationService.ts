@@ -37,12 +37,14 @@ import {
   loadPlannedChecklistItemsById,
   getTeacherMaterialDisplayList,
   getStudentPlannedChecklistTitles,
+  UNSELECTED_MATERIAL_LABEL,
   PlannedChecklistItemMeta,
 } from './scheduleMaterialFormatter';
 import {
   buildDisambiguatedDisplayNameMap,
   getBaseDisplayName,
 } from '@/lib/student-name';
+import { resolveDescendantOrganizationIds } from '@/lib/schedule-scope';
 
 export function isScheduleToday(date: Date): boolean {
   const scheduleDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(date);
@@ -160,22 +162,14 @@ export async function getTargetStudentsForSchedule(schedule: NonNullable<Awaited
       organizationId: cls.organizationId,
       generationId: cls.generationId,
     }));
-  } else if (targetGenerationIds.length > 0) {
-    studentWhere.generationId = { in: targetGenerationIds };
-    studentWhere.organizationId = schedule.organizationId;
   } else {
-    // WILAYAH_UMUM / fallback
-    const orgId = schedule.organizationId;
-    if (orgId) {
-      if (schedule.organization?.type === 'DESA') {
-        const childOrgs = await prisma.organization.findMany({
-          where: { parentId: orgId },
-          select: { id: true },
-        });
-        studentWhere.organizationId = { in: [orgId, ...childOrgs.map((c) => c.id)] };
-      } else {
-        studentWhere.organizationId = orgId;
-      }
+    const descendantOrgIds = await resolveDescendantOrganizationIds(schedule.organizationId);
+    if (descendantOrgIds.length > 0) {
+      studentWhere.organizationId =
+        descendantOrgIds.length === 1 ? descendantOrgIds[0] : { in: descendantOrgIds };
+    }
+    if (targetGenerationIds.length > 0) {
+      studentWhere.generationId = { in: targetGenerationIds };
     }
   }
 
@@ -699,36 +693,9 @@ export function getPersonalizedSessionInfoForStudent(params: {
   const generationName = student.generation?.name || 'Santri';
 
   // 3. Resolusi materi terpersonalisasi:
-  // - Target bulanan kalender sesuai jenjang santri
-  // - Ditambah materi umum dari jadwal yang tidak dibatasi jenjang lain
+  // Prioritaskan butir capaian terpilih jenjang santri tsb dari Portal Persiapan Ajar.
+  // Jika pengajar belum memilih materi di portal persiapan ajar, tampilkan label resmi belum dipilih.
   const studentGenId = student.generationId;
-  const studentMonthlyTitles = studentGenId
-    ? monthlyTargets
-        .filter((mt) => mt.generationId === studentGenId)
-        .map((mt) => mt.material.title)
-    : [];
-
-  const studentGeneralTitles = (schedule.scheduleMaterials || [])
-    .filter(
-      (sm) =>
-        !sm.material.targetGenerationId ||
-        sm.material.targetGenerationId === studentGenId
-    )
-    .map((sm) => sm.material.title);
-
-  const combinedTitles = Array.from(
-    new Set([...studentMonthlyTitles, ...studentGeneralTitles])
-  );
-
-  const fallbackList =
-    schedule.scheduleMaterials && schedule.scheduleMaterials.length > 0
-      ? schedule.scheduleMaterials.map((sm) => sm.material.title)
-      : [schedule.title || 'Materi Pengajian Rutin'];
-
-  const materialTitleList = combinedTitles.length > 0 ? combinedTitles : fallbackList;
-  const materialTitles = materialTitleList.join(', ');
-
-  // Prioritaskan judul butir capaian terpilih jenjang santri tsb untuk Santri & Orang Tua bila pengajar sudah memilihnya
   const studentPlannedTitles = getStudentPlannedChecklistTitles({
     schedule,
     plannedItemsById,
@@ -737,13 +704,13 @@ export function getPersonalizedSessionInfoForStudent(params: {
   });
 
   const studentMaterialList =
-    studentPlannedTitles.length > 0 ? studentPlannedTitles : materialTitleList;
+    studentPlannedTitles.length > 0 ? studentPlannedTitles : [UNSELECTED_MATERIAL_LABEL];
 
   return {
     studentClass,
     className,
     generationName,
-    materialTitles,
+    materialTitles: studentMaterialList.join(', '),
     studentMaterialList,
   };
 }

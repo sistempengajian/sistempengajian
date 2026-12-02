@@ -7,6 +7,12 @@ import {
 import { formatIndonesianDate, formatTime } from './scheduleNotificationService';
 import { ScheduleStatus } from '@prisma/client';
 import { sleepWithJitter } from './pacingUtils';
+import { UNSELECTED_MATERIAL_LABEL } from './utils';
+import {
+  loadPlannedChecklistItemsById,
+  resolveGroupSessionMaterialDisplayList,
+  type PlannedChecklistItemMeta,
+} from './scheduleMaterialFormatter';
 import { getBaseDisplayName } from '@/lib/student-name';
 
 /**
@@ -124,18 +130,19 @@ export function formatTeacherBlock(teacherNames: string[]): string {
 
 /**
  * Format Baris Materi:
- * - 0 Materi: *• Materi :* _Materi Rutin_
+ * - 0 Materi: *• Materi :* _Pengajar belum memilih materi_
  * - 1 Materi: *• Materi :* _Bab Thaharah & Wudhu Sempurna_
  * - >1 Materi: *• Materi :*\n    1. _Materi 1_\n    2. _Materi 2_
  */
 export function formatMaterialBlock(materials: string[]): string {
-  if (materials.length === 0) {
-    return ' *• Materi :* _Materi Rutin_';
+  const clean = materials.map((m) => m.trim()).filter(Boolean);
+  if (clean.length === 0) {
+    return ` *• Materi :* _${UNSELECTED_MATERIAL_LABEL}_`;
   }
-  if (materials.length === 1) {
-    return ` *• Materi :* _${materials[0]}_`;
+  if (clean.length === 1) {
+    return ` *• Materi :* _${clean[0]}_`;
   }
-  const numbered = materials.map((m, idx) => `    ${idx + 1}. _${m}_`).join('\n');
+  const numbered = clean.map((m, idx) => `    ${idx + 1}. _${m}_`).join('\n');
   return ` *• Materi :*\n${numbered}`;
 }
 
@@ -152,7 +159,11 @@ export function formatMaterialBlock(materials: string[]): string {
 export function formatWeeklySessionItem(
   schedule: any,
   index: number,
-  targetJenjangNames: string[]
+  targetJenjangNames: string[],
+  options?: {
+    plannedItemsById?: Map<string, PlannedChecklistItemMeta>;
+    groupGenerationIds?: string[];
+  }
 ): string {
   const dayDate = formatIndonesianDate(schedule.startTime);
   const startTime = formatTime(schedule.startTime);
@@ -162,7 +173,11 @@ export function formatWeeklySessionItem(
   const titleFormatted = isCombined ? `[GABUNGAN] ${cleanTitle}` : cleanTitle;
 
   const teacherNames = schedule.teachers?.map((st: any) => getBaseDisplayName(st.teacher)) || [];
-  const materials = schedule.scheduleMaterials?.map((sm: any) => sm.material.title) || [];
+  const materials = resolveGroupSessionMaterialDisplayList({
+    schedule,
+    plannedItemsById: options?.plannedItemsById,
+    generationIds: options?.groupGenerationIds,
+  });
 
   return (
     `*${index}. ${dayDate}*\n` +
@@ -180,7 +195,11 @@ export function formatWeeklySessionItem(
  */
 export function formatH1SessionDetails(
   schedule: any,
-  targetJenjangNames: string[]
+  targetJenjangNames: string[],
+  options?: {
+    plannedItemsById?: Map<string, PlannedChecklistItemMeta>;
+    groupGenerationIds?: string[];
+  }
 ): {
   titleFormatted: string;
   detailBlock: string;
@@ -190,7 +209,11 @@ export function formatH1SessionDetails(
   const titleFormatted = isCombined ? `[GABUNGAN] ${cleanTitle}` : cleanTitle;
 
   const teacherNames = schedule.teachers?.map((st: any) => getBaseDisplayName(st.teacher)) || [];
-  const materials = schedule.scheduleMaterials?.map((sm: any) => sm.material.title) || [];
+  const materials = resolveGroupSessionMaterialDisplayList({
+    schedule,
+    plannedItemsById: options?.plannedItemsById,
+    generationIds: options?.groupGenerationIds,
+  });
 
   const detailBlock =
     `${formatJenjangBlock(targetJenjangNames)}\n` +
@@ -434,6 +457,9 @@ export async function dispatchGroupScheduleReminderH1(scheduleId: string): Promi
   const scheduleDateText = formatIndonesianDate(schedule.startTime);
   const startTimeText = formatTime(schedule.startTime);
   const endTimeText = formatTime(schedule.endTime);
+  const plannedItemsById = await loadPlannedChecklistItemsById(
+    schedule.plannedChecklistItemIds || []
+  );
 
   let groupIndex = 0;
   const totalGroups = groupByMap.size;
@@ -512,7 +538,14 @@ export async function dispatchGroupScheduleReminderH1(scheduleId: string): Promi
 
     // 7. Format Rincian Sesi sesuai Versi 1 atau Versi 2
     const targetJenjangNames = gensInGroupForSchedule.map((g) => g.name);
-    const { titleFormatted, detailBlock } = formatH1SessionDetails(schedule, targetJenjangNames);
+    const { titleFormatted, detailBlock } = formatH1SessionDetails(
+      schedule,
+      targetJenjangNames,
+      {
+        plannedItemsById,
+        groupGenerationIds: gensInGroupForSchedule.map((g) => g.id),
+      }
+    );
 
     // Sapaan penerima
     let recipientGreeting = '';
@@ -760,6 +793,11 @@ export async function dispatchWeeklyScheduleDigestForGeneration(
   if (uniqueSchedules.length === 0) {
     weeklySessionsListText = '_Tidak ada jadwal pengajian terjadwal untuk pekan ini._';
   } else {
+    const weeklyPlannedItemsById = await loadPlannedChecklistItemsById(
+      uniqueSchedules.flatMap((s) => s.plannedChecklistItemIds || [])
+    );
+    const groupGenIds = activeGenerationsInGroup.map((g) => g.id);
+
     weeklySessionsListText = uniqueSchedules
       .map((s, idx) => {
         // Kumpulkan jenjang aktif yang menjadi target sesi ini
@@ -784,7 +822,10 @@ export async function dispatchWeeklyScheduleDigestForGeneration(
         }
 
         const jenjangList = Array.from(sessionGenNames);
-        return formatWeeklySessionItem(s, idx + 1, jenjangList);
+        return formatWeeklySessionItem(s, idx + 1, jenjangList, {
+          plannedItemsById: weeklyPlannedItemsById,
+          groupGenerationIds: groupGenIds,
+        });
       })
       .join('\n\n');
   }

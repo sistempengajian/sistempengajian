@@ -2,7 +2,12 @@ import prisma from '@/lib/prisma';
 import { redis } from '@/lib/redis';
 import { whatsAppClient } from './WhatsAppClient';
 import { SendMessageOptions } from './types';
-import { isDuplicateInboundMessage } from './inboundDeduplication';
+import {
+  isDuplicateInboundMessage,
+  acquireDailyDefaultReplySlot,
+  releaseDailyDefaultReplySlot,
+} from './inboundDeduplication';
+import { handleDirectMaterialInquiry } from './materialInquiryService';
 import {
   normalizePhoneNumber,
   extractCleanPhoneFromJid,
@@ -19,6 +24,11 @@ import {
   buildDisambiguatedDisplayNameMap,
   getBaseDisplayName,
 } from '@/lib/student-name';
+import {
+  getOrganizationAncestorIds,
+  pickNearestMatchingScheduleForStudent,
+  type OrganizationHierarchyLike,
+} from '@/lib/schedule-scope';
 
 /**
  * Mengirim balasan WhatsApp dengan simulasi status "sedang mengetik..." (typing indicator)
@@ -56,29 +66,58 @@ export const INTENT_REGEX = {
   AFFIRMATION: /\b(siap|oke|ok|baik|noted|insyaallah|insya allah|bismillah|inggih|siap hadir|bisa hadir|hadir ustadz|siap ustadz|siap ustadzah|siap kak|siap laksanakan)\b/i,
   GREETING: /\b(assalamu\w*|waalaikumsalam|wa'alaikumsalam|samlikum|halo+|hai+|helo+|hello+|hi+|selamat\s+(pagi|siang|sore|malam))\b|^p\b|^ping\b/i,
   THANKS: /\b(alhamdulillah|syukron|syukran|terima kasih|terimakasih|makasih|jazakallah|jazakillah|jazakumullah|jaza|jazza)\b/i,
+  MATERIAL_INQUIRY: /\b(materi|kurikulum|target|capaian|pelajaran|hafalan|pembahasan|bahas\s+apa|ngaji\s+apa|mengaji\s+apa|belajar\s+apa|bab\s+apa|pasal\s+apa)\b/i,
   MENU: /\b(menu|bantuan|help|panduan|fitur|perintah|layanan|info|informasi|tes|test|ping)\b|^[/!](menu|bantuan|help|panduan|fitur|info)\b/i,
 };
 
 /**
- * Mencari jadwal pengajian yang secara presisi ditargetkan untuk santri tertentu
- * berdasarkan organisasi, jenjang (generationId), atau kelas terdaftar.
+ * Menentukan apakah pesan salam hanya berupa sapaan murni (mis. "Assalamu'alaikum", "Halo min", "Selamat pagi"),
+ * bukan kalimat pertanyaan bebas di luar kata kunci yang kebetulan diawali salam.
+ */
+export function isPureGreetingMessage(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.includes('?')) return false;
+
+  const normalized = trimmed.toLowerCase().replace(/['’`]/g, '');
+  const stripped = normalized
+    .replace(
+      /\b(assalamu\w*|waalaikum\w*|samlikum|warahmatullah\w*|wabarakatuh\w*|wr|wb|halo+|hai+|helo+|hello+|hi+|selamat\s+(?:pagi|siang|sore|malam)|pagi|siang|sore|malam|p|ping|pak|bapak|bp|bu|ibu|ustadz\w*|ustad\w*|ust|kak\w*|mas|mbak|admin|min|bot|semuanya|pengurus|wali)\b/gi,
+      ' '
+    )
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return stripped.length === 0;
+}
+
+/**
+ * Mencari jadwal pengajian terdekat yang secara presisi ditargetkan untuk santri tertentu
+ * berdasarkan hierarki organisasi (Kelompok, Desa, Daerah), jenjang (generationId), atau jadwal wilayah umum.
  */
 export async function findMatchingScheduleForStudent(
-  student: {
+  student: OrganizationHierarchyLike & {
     id: string;
     organizationId?: string | null;
     generationId?: string | null;
+    organizationHierarchyIds?: string[];
   },
   windowStart: Date,
   windowEnd: Date
 ) {
-  if (!student.organizationId) return null;
+  const orgHierarchyIds =
+    student.organizationHierarchyIds && student.organizationHierarchyIds.length > 0
+      ? student.organizationHierarchyIds
+      : getOrganizationAncestorIds(student);
+
+  if (orgHierarchyIds.length === 0) return null;
 
   const schedules = await prisma.schedule.findMany({
     where: {
       status: { in: ['SCHEDULED', 'ACTIVE'] },
       startTime: { gte: windowStart, lte: windowEnd },
-      organizationId: student.organizationId,
+      organizationId: { in: orgHierarchyIds },
+      AND: [{ OR: [{ approvalStatus: 'APPROVED' }, { approvalStatus: null }] }],
     },
     include: {
       class: true,
@@ -93,47 +132,11 @@ export async function findMatchingScheduleForStudent(
     orderBy: { startTime: 'asc' },
   });
 
-  const matched = schedules.find((sch) => {
-    // 1. Cek kecocokan target jenjang langsung
-    if (
-      student.generationId &&
-      sch.targetGenerations.length > 0 &&
-      sch.targetGenerations.some((tg) => tg.generationId === student.generationId)
-    ) {
-      return true;
-    }
-
-    // 2. Cek kecocokan target kelas majemuk (targetClasses)
-    if (
-      student.generationId &&
-      sch.targetClasses.length > 0 &&
-      sch.targetClasses.some((tc) => tc.class?.generationId === student.generationId)
-    ) {
-      return true;
-    }
-
-    // 3. Cek kelas tunggal jadwal (class)
-    if (
-      student.generationId &&
-      sch.class &&
-      sch.class.generationId === student.generationId
-    ) {
-      return true;
-    }
-
-    // 4. Jadwal umum terbuka tanpa batasan kelas/jenjang (Wilayah Umum)
-    if (
-      sch.targetClasses.length === 0 &&
-      sch.targetGenerations.length === 0 &&
-      !sch.classId
-    ) {
-      return true;
-    }
-
-    return false;
-  });
-
-  return matched || null;
+  return pickNearestMatchingScheduleForStudent(
+    schedules,
+    orgHierarchyIds,
+    student.generationId
+  );
 }
 
 // In-memory + Redis distributed rate limiter: mencegah bot membalas lebih dari 1x per 15 detik ke nomor yang sama
@@ -207,13 +210,31 @@ const INBOUND_USER_INCLUDE = {
       student: {
         include: {
           generation: true,
-          organization: true,
+          organization: {
+            include: {
+              parent: {
+                select: {
+                  id: true,
+                  parentId: true,
+                },
+              },
+            },
+          },
         },
       },
     },
   },
   generation: true,
-  organization: true,
+  organization: {
+    include: {
+      parent: {
+        select: {
+          id: true,
+          parentId: true,
+        },
+      },
+    },
+  },
 };
 
 /**
@@ -380,7 +401,18 @@ export interface InboundMessagePayload {
 
 export interface InboundProcessResult {
   handled: boolean;
-  intent: 'ABSENCE' | 'CLOSING_PRAYER' | 'AFFIRMATION' | 'GREETING' | 'THANKS' | 'MENU' | 'OTHER' | 'IGNORED_SELF' | 'RATE_LIMITED' | 'DUPLICATE_MESSAGE';
+  intent:
+    | 'ABSENCE'
+    | 'MATERIAL_INQUIRY'
+    | 'CLOSING_PRAYER'
+    | 'AFFIRMATION'
+    | 'GREETING'
+    | 'THANKS'
+    | 'MENU'
+    | 'OTHER'
+    | 'IGNORED_SELF'
+    | 'RATE_LIMITED'
+    | 'DUPLICATE_MESSAGE';
   replySent?: boolean;
   replyMessage?: string;
   recipientPhone?: string;
@@ -455,6 +487,7 @@ export async function processInboundWhatsAppMessage(
 
   // 3. Deteksi Niat Percakapan (Intent Classification)
   const isAbsence = INTENT_REGEX.ABSENCE.test(rawText);
+  const isMaterialInquiry = INTENT_REGEX.MATERIAL_INQUIRY.test(rawText);
   const isClosingPrayer = INTENT_REGEX.CLOSING_PRAYER.test(rawText);
   const isAffirmation = INTENT_REGEX.AFFIRMATION.test(rawText);
   const isGreeting = INTENT_REGEX.GREETING.test(rawText);
@@ -645,13 +678,14 @@ export async function processInboundWhatsAppMessage(
           })
         : null;
 
-      // Cari apakah ada jadwal belajar santri yang sesuai jenjang
+      // Cari apakah ada jadwal belajar santri yang sesuai jenjang & hierarki wilayah
       const studentSchedule = isStudentRole
         ? await findMatchingScheduleForStudent(
             {
               id: user.id,
               organizationId: user.organizationId,
               generationId: user.generationId,
+              organizationHierarchyIds: getOrganizationAncestorIds(user),
             },
             windowStart,
             windowEnd
@@ -859,6 +893,35 @@ export async function processInboundWhatsAppMessage(
   }
 
   // =========================================================================
+  // KASUS A2: INTENT TANYA MATERI / TARGET SESI TERDEKAT (INTERAKTIF)
+  // Dicek sebelum MENU & GREETING agar pertanyaan materi selalu mengecek portal persiapan ajar
+  // dan menghubungi pengajar bila capaian belum dipilih.
+  // =========================================================================
+  if (isMaterialInquiry) {
+    const materialRes = await handleDirectMaterialInquiry({
+      resolvedUser,
+      replyDestination,
+    });
+
+    const senderDisplayName = resolvedUser ? getBaseDisplayName(resolvedUser) : undefined;
+    await sendReplyWithTyping(replyDestination, {
+      recipientName: senderDisplayName,
+      recipientUserId: resolvedUser?.id,
+      messageType: 'CUSTOM_DIRECT',
+      templateCode: materialRes.hasSchedule ? 'INBOUND_MATERIAL_INQUIRY' : undefined,
+      message: materialRes.replyMessage,
+    });
+
+    return {
+      handled: true,
+      intent: 'MATERIAL_INQUIRY',
+      replySent: true,
+      replyMessage: materialRes.replyMessage,
+      recipientPhone: replyDestination,
+    };
+  }
+
+  // =========================================================================
   // KASUS B: INTENT DOA PENUTUP / AAMIIN / GESTUR (SILENT CLOSING)
   // Menghindari looping chat ping-pong saat pengguna membalas doa bot dengan Aamiin
   // =========================================================================
@@ -960,6 +1023,7 @@ export async function processInboundWhatsAppMessage(
       `Halo! Saya adalah asisten bot WhatsApp resmi notifikasi dan administrasi *${orgName}*.\n` +
       specificGuide +
       `\n📌 *Daftar Kata Kunci Perintah Japri:*\n` +
+      `• *materi* / *target* — Cek materi pengajian terdekat\n` +
       `• *izin* / *sakit* — Ajukan izin ketidakhadiran santri instan tanpa login\n` +
       `• *siap* / *insyaallah* — Konfirmasi kesiapan mengikuti pengajian\n` +
       `• *menu* / *bantuan* — Menampilkan menu panduan layanan ini\n` +
@@ -986,9 +1050,9 @@ export async function processInboundWhatsAppMessage(
   }
 
   // =========================================================================
-  // KASUS D: INTENT SALAM / SAPAAN
+  // KASUS D: INTENT SALAM / SAPAAN (HANYA SAPAAN MURNI TANPA PERTANYAAN BEBAS)
   // =========================================================================
-  if (isGreeting) {
+  if (isGreeting && isPureGreetingMessage(rawText)) {
     const resolvedDisplayName = resolvedUser ? getBaseDisplayName(resolvedUser) : undefined;
     const sapaanNama = resolvedDisplayName ? `*Kak ${resolvedDisplayName}*` : 'Bapak/Ibu/Saudara';
     const orgName = resolvedUser?.organization?.name || 'Sistem Pengajian';
@@ -1046,8 +1110,34 @@ export async function processInboundWhatsAppMessage(
   // =========================================================================
   // KASUS F: PESAN TANPA KATA KUNCI TERTENTU
   // =========================================================================
-  // Jika pengirim adalah user yang telah terdaftar di database, berikan respon sopan dan sapa namanya
+  // Jika pengirim adalah user terdaftar, beri jawaban default panduan MAKSIMAL 1X PER HARI WIB
   if (resolvedUser) {
+    const identityKey = `u:${resolvedUser.id}`;
+    const phoneVariants = normalizedPhone
+      ? getCanonicalPhoneVariants(normalizedPhone)
+      : resolvedUser.phoneNumber
+      ? getCanonicalPhoneVariants(resolvedUser.phoneNumber)
+      : [replyDestination];
+
+    const dailySlot = await acquireDailyDefaultReplySlot({
+      scope: 'direct',
+      identityKey,
+      recipientUserId: resolvedUser.id,
+      recipientPhoneVariants: phoneVariants,
+    });
+
+    if (!dailySlot.allowed) {
+      console.log(
+        `[Inbound WhatsApp] Pesan di luar kata kunci dari ${replyDestination} ("${rawText}") diabaikan (silent): jawaban default sudah dikirim hari ini (${dailySlot.dateKey}).`
+      );
+      return {
+        handled: true,
+        intent: 'OTHER',
+        replySent: false,
+        recipientPhone: replyDestination,
+      };
+    }
+
     const resolvedDisplayName = getBaseDisplayName(resolvedUser);
     const sapaan = `*Kak ${resolvedDisplayName}*`;
     const orgName = resolvedUser.organization?.name || 'Sistem Pengajian';
@@ -1055,18 +1145,35 @@ export async function processInboundWhatsAppMessage(
       `Assalamu'alaikum Warahmatullahi Wabarakatuh, ${sapaan}! 👋\n\n` +
       `Pesan Anda telah kami terima di Layanan Otomatis ${orgName}.\n\n` +
       `Silakan gunakan kata kunci perintah berikut agar sistem dapat memproses otomatis:\n` +
+      `• Ketik *'materi'* / *'target'* → Cek materi & capaian sesi terdekat\n` +
       `• Ketik *'izin'* atau *'sakit'* → Formulir konfirmasi izin santri & pengajar instan\n` +
       `• Ketik *'siap'* → Konfirmasi kesiapan hadir pada pengajian\n` +
       `• Ketik *'menu'* → Panduan layanan & tautan portal web pengajian\n\n` +
       `Alhamdulillah Jazakumullahu Khairan.\n` +
       `— *Pengurus Pengajian*`;
 
-    await sendReplyWithTyping(replyDestination, {
+    const sendResult = await sendReplyWithTyping(replyDestination, {
       recipientName: resolvedDisplayName,
       recipientUserId: resolvedUser.id,
       messageType: 'CUSTOM_DIRECT',
+      templateCode: dailySlot.templateCode,
+      magicToken: dailySlot.magicToken,
       message: fallbackReply,
     });
+
+    if (!sendResult.success) {
+      await releaseDailyDefaultReplySlot({
+        scope: 'direct',
+        identityKey,
+      });
+      return {
+        handled: true,
+        intent: 'OTHER',
+        replySent: false,
+        error: sendResult.error,
+        recipientPhone: replyDestination,
+      };
+    }
 
     return {
       handled: true,

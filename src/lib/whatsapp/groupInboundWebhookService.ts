@@ -3,12 +3,18 @@ import path from 'path';
 import prisma from '@/lib/prisma';
 import { redis } from '@/lib/redis';
 import { whatsAppClient } from './WhatsAppClient';
-import { isDuplicateInboundMessage } from './inboundDeduplication';
+import {
+  isDuplicateInboundMessage,
+  acquireDailyDefaultReplySlot,
+  releaseDailyDefaultReplySlot,
+} from './inboundDeduplication';
 import {
   getUpcomingWeekRangeWIB,
   getGroupOrganizationScope,
   formatWeeklySessionItem,
 } from './groupScheduleNotificationService';
+import { loadPlannedChecklistItemsById } from './scheduleMaterialFormatter';
+import { handleGroupMaterialInquiry } from './materialInquiryService';
 import { isWhatsAppGroupJid, getBaseAppUrl } from './utils';
 import { getBaseDisplayName } from '@/lib/student-name';
 
@@ -422,8 +428,19 @@ export async function processGroupInboundWhatsAppMessage(
     cleanQuery.includes('materi') ||
     cleanQuery.includes('kurikulum') ||
     cleanQuery.includes('target') ||
+    cleanQuery.includes('capaian') ||
     cleanQuery.includes('pelajaran') ||
-    cleanQuery.includes('hafalan');
+    cleanQuery.includes('hafalan') ||
+    cleanQuery.includes('bahas apa') ||
+    cleanQuery.includes('ngaji apa') ||
+    cleanQuery.includes('mengaji apa') ||
+    cleanQuery.includes('belajar apa') ||
+    cleanQuery.includes('bab apa');
+
+  const isMonthlyTargetExplicit =
+    cleanQuery.includes('kurikulum') ||
+    cleanQuery.includes('bulan ini') ||
+    cleanQuery.includes('bulanan');
 
   const isTeacher =
     cleanQuery.includes('pengajar') ||
@@ -477,10 +494,10 @@ export async function processGroupInboundWhatsAppMessage(
     | 'MENU_BANTUAN' = 'MENU_BANTUAN';
 
   if (isKas) targetAction = 'BAYAR_KAS';
+  else if (isMaterial) targetAction = 'MATERI_BULANAN';
   else if (isToday) targetAction = 'JADWAL_HARI_INI';
   else if (isWeekly) targetAction = 'JADWAL_MINGGUAN';
   else if (isTomorrow) targetAction = 'JADWAL_BESOK';
-  else if (isMaterial && generationId) targetAction = 'MATERI_BULANAN';
   else if (isTeacher) targetAction = 'PENGAJAR_HARI_INI';
   else if (isLocation) targetAction = 'LOKASI_PENGAJIAN';
   else if (isContact) targetAction = 'KONTAK_PENGURUS';
@@ -488,7 +505,11 @@ export async function processGroupInboundWhatsAppMessage(
   else targetAction = 'MENU_BANTUAN';
 
   // Helper pengiriman balasan dengan typing presence (delay 2.0 - 3.2 detik)
-  const sendGroupReply = async (message: string, mediaUrl?: string | null) => {
+  const sendGroupReply = async (
+    message: string,
+    mediaUrl?: string | null,
+    extraOptions?: { templateCode?: string; magicToken?: string }
+  ) => {
     await whatsAppClient.startTyping(groupId).catch(() => {});
     const delay = Math.floor(Math.random() * 1200) + 2000;
     await new Promise((resolve) => setTimeout(resolve, delay));
@@ -498,11 +519,46 @@ export async function processGroupInboundWhatsAppMessage(
       messageType: 'CUSTOM_DIRECT',
       message,
       mediaUrl: mediaUrl || null,
+      templateCode: extraOptions?.templateCode,
+      magicToken: extraOptions?.magicToken,
     });
 
     await whatsAppClient.stopTyping(groupId).catch(() => {});
     return result;
   };
+
+  // =========================================================================
+  // 5b. BATASAN 1X/HARI UNTUK PERTANYAAN DI LUAR KATA KUNCI DI GRUP
+  // Jika bot di-tag dengan pertanyaan bebas (bukan kata kunci menu/bantuan),
+  // jawaban default hanya dikirim maksimal 1x per hari kalender WIB per grup.
+  // =========================================================================
+  const isFallbackUnknownQuery = targetAction === 'MENU_BANTUAN' && !isHelp;
+  let dailyGroupFallbackSlot: {
+    allowed: boolean;
+    dateKey: string;
+    magicToken: string;
+    templateCode: string;
+  } | null = null;
+
+  if (isFallbackUnknownQuery) {
+    dailyGroupFallbackSlot = await acquireDailyDefaultReplySlot({
+      scope: 'group',
+      identityKey: groupId,
+      recipientPhoneVariants: groupVariants,
+    });
+
+    if (!dailyGroupFallbackSlot.allowed) {
+      console.log(
+        `[WhatsApp Group Inbound] Pertanyaan di luar kata kunci di grup "${groupTargetName}" diabaikan: jawaban default harian sudah dikirim hari ini (${dailyGroupFallbackSlot.dateKey}).`
+      );
+      return {
+        handled: true,
+        action: 'MENU_BANTUAN',
+        replySent: false,
+        groupId,
+      };
+    }
+  }
 
   // =========================================================================
   // 6. PROTEKSI DELAY 1 JAM PER PERINTAH DI GRUP
@@ -533,7 +589,7 @@ export async function processGroupInboundWhatsAppMessage(
     }
   }
 
-  if (lastExecuted && now - lastExecuted < GROUP_COMMAND_COOLDOWN_MS) {
+  if (!isFallbackUnknownQuery && lastExecuted && now - lastExecuted < GROUP_COMMAND_COOLDOWN_MS) {
     const remainingMs = GROUP_COMMAND_COOLDOWN_MS - (now - lastExecuted);
     const remainingMinutes = Math.max(1, Math.ceil(remainingMs / 60000));
     const actionLabel = ACTION_LABELS[targetAction] || targetAction;
@@ -614,8 +670,11 @@ export async function processGroupInboundWhatsAppMessage(
     });
   };
 
-  const formatScheduleListForInbound = (scheduleList: any[]) => {
+  const formatScheduleListForInbound = async (scheduleList: any[]) => {
     const dedup = Array.from(new Map(scheduleList.map((s) => [s.id, s])).values());
+    const plannedItemsById = await loadPlannedChecklistItemsById(
+      dedup.flatMap((s) => s.plannedChecklistItemIds || [])
+    );
     return dedup
       .map((s, idx) => {
         const sessionGenNames = new Set<string>();
@@ -635,7 +694,10 @@ export async function processGroupInboundWhatsAppMessage(
         if (sessionGenNames.size === 0 && s.targetScope === 'WILAYAH_UMUM') {
           relevantGenerations.forEach((g) => sessionGenNames.add(g.name));
         }
-        return formatWeeklySessionItem(s, idx + 1, Array.from(sessionGenNames));
+        return formatWeeklySessionItem(s, idx + 1, Array.from(sessionGenNames), {
+          plannedItemsById,
+          groupGenerationIds: generationIds,
+        });
       })
       .join('\n\n');
   };
@@ -674,7 +736,7 @@ export async function processGroupInboundWhatsAppMessage(
 
     let replyMessage = '';
     if (schedules.length > 0) {
-      const itemsText = formatScheduleListForInbound(schedules);
+      const itemsText = await formatScheduleListForInbound(schedules);
 
       replyMessage =
         `*JADWAL PENGAJIAN HARI INI*\n` +
@@ -712,7 +774,7 @@ export async function processGroupInboundWhatsAppMessage(
 
     let replyMessage = '';
     if (schedules.length > 0) {
-      const itemsText = formatScheduleListForInbound(schedules);
+      const itemsText = await formatScheduleListForInbound(schedules);
       const uniqueCount = new Set(schedules.map((s) => s.id)).size;
 
       replyMessage =
@@ -754,7 +816,7 @@ export async function processGroupInboundWhatsAppMessage(
 
     let replyMessage = '';
     if (schedules.length > 0) {
-      const itemsText = formatScheduleListForInbound(schedules);
+      const itemsText = await formatScheduleListForInbound(schedules);
 
       replyMessage =
         `*JADWAL PENGAJIAN BESOK*\n` +
@@ -784,9 +846,51 @@ export async function processGroupInboundWhatsAppMessage(
   }
 
   // =========================================================================
-  // AKSI 5: TARGET MATERI / KURIKULUM BULAN INI
+  // AKSI 5: MATERI SESI TERDEKAT (INTERAKTIF) ATAU TARGET KURIKULUM BULAN INI
   // =========================================================================
-  if (targetAction === 'MATERI_BULANAN' && generationId) {
+  if (targetAction === 'MATERI_BULANAN') {
+    if (!isMonthlyTargetExplicit) {
+      const interactiveRes = await handleGroupMaterialInquiry({
+        groupId,
+        groupTargetName,
+        generationIds,
+        classId,
+        validOrgIds,
+        orgSignature,
+      });
+
+      if (interactiveRes) {
+        await sendGroupReply(interactiveRes.replyMessage);
+        recordCommandCooldown(cooldownKey);
+
+        return {
+          handled: true,
+          action: 'MATERI_BULANAN',
+          replySent: true,
+          replyMessage: interactiveRes.replyMessage,
+          groupId,
+        };
+      }
+    }
+
+    if (!generationId) {
+      const replyMessage =
+        `*MATERI SESI PENGAJIAN*\n` +
+        `*Jenjang / Kelas:* _${groupTargetName}_\n\n` +
+        `Saat ini belum ada sesi pengajian terdekat yang terjadwal dalam 7 hari ke depan.\n\n` +
+        `${orgSignature}`;
+      await sendGroupReply(replyMessage);
+      recordCommandCooldown(cooldownKey);
+
+      return {
+        handled: true,
+        action: 'MATERI_BULANAN',
+        replySent: true,
+        replyMessage,
+        groupId,
+      };
+    }
+
     const now = new Date();
     const currentMonth = Number(
       new Intl.DateTimeFormat('id-ID', { month: 'numeric', timeZone: 'Asia/Jakarta' }).format(now)
@@ -1015,8 +1119,33 @@ export async function processGroupInboundWhatsAppMessage(
     `Semoga senantiasa lancar dan barokah! 🌟\n` +
     `— *Pengurus Pengajian ${orgName}*`;
 
-  await sendGroupReply(helpMessage);
-  recordCommandCooldown(cooldownKey);
+  const sendResult = await sendGroupReply(
+    helpMessage,
+    null,
+    dailyGroupFallbackSlot
+      ? {
+          templateCode: dailyGroupFallbackSlot.templateCode,
+          magicToken: dailyGroupFallbackSlot.magicToken,
+        }
+      : undefined
+  );
+
+  if (isFallbackUnknownQuery) {
+    if (!sendResult.success) {
+      await releaseDailyDefaultReplySlot({
+        scope: 'group',
+        identityKey: groupId,
+      });
+      return {
+        handled: true,
+        action: 'MENU_BANTUAN',
+        replySent: false,
+        groupId,
+      };
+    }
+  } else {
+    recordCommandCooldown(cooldownKey);
+  }
 
   return {
     handled: true,
