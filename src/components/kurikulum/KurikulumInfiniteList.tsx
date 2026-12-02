@@ -15,6 +15,9 @@ import {
 } from '@/app/(protected)/kurikulum/actions';
 import { useToast } from '@/components/ui/Toast';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
+import { useStickyAccordion } from '@/hooks/useStickyAccordion';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import {
   Search,
   X,
@@ -211,21 +214,16 @@ export default function KurikulumInfiniteList({
   } | null>(null);
   const isPrefetchingRef = useRef<boolean>(false);
 
-  // Lock scroll background saat bottom sheet terbuka & handle escape
+  // Handle escape saat bottom sheet terbuka
   useEffect(() => {
-    if (isChildModalOpen) {
-      document.body.style.overflow = 'hidden';
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') setIsChildModalOpen(false);
-      };
-      window.addEventListener('keydown', handleKeyDown);
-      return () => {
-        document.body.style.overflow = '';
-        window.removeEventListener('keydown', handleKeyDown);
-      };
-    } else {
-      document.body.style.overflow = '';
-    }
+    if (!isChildModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsChildModalOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isChildModalOpen]);
 
   // Search & Debounce state
@@ -259,6 +257,48 @@ export default function KurikulumInfiniteList({
     materialId?: string;
     title: string;
   } | null>(null);
+
+  const accordion = useStickyAccordion({
+    defaultExpandedId: null,
+    recheckKey: materials.length,
+  });
+  const { setExpandedId: setExpandedMaterialId } = accordion;
+
+  useBodyModalLock(
+    isCreateModalOpen ||
+      itemModalState.isOpen ||
+      Boolean(deleteConfirm?.isOpen) ||
+      isMonthlyTargetModalOpen ||
+      isChildModalOpen
+  );
+
+  // Auto-open materi dari query ?materialId= atau #hash sekali saja (penutupan manual tidak membuka ulang)
+  const handledTargetRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || materials.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const paramId = params.get('materialId');
+    const rawHash = window.location.hash;
+    const hashId = rawHash.startsWith('#material-')
+      ? rawHash.slice('#material-'.length)
+      : rawHash.startsWith('#')
+        ? rawHash.slice(1)
+        : null;
+    const targetId = paramId || hashId;
+    if (!targetId || handledTargetRef.current === targetId) return;
+
+    const matched = materials.find((m) => m.id === targetId);
+    if (!matched) return;
+
+    handledTargetRef.current = targetId;
+    setExpandedMaterialId(targetId);
+    requestAnimationFrame(() => {
+      document.getElementById(`material-${targetId}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    });
+  }, [materials, setExpandedMaterialId]);
 
   const [isDeleting, startDeleteTransition] = useTransition();
 
@@ -361,6 +401,7 @@ export default function KurikulumInfiniteList({
   const handleSwitchGeneration = async (newGenCode: string) => {
     if (newGenCode === activeGenCode) return;
 
+    setExpandedMaterialId(null);
     setActiveGenCode(newGenCode);
     setSearchQuery('');
     setDebouncedSearch('');
@@ -422,6 +463,7 @@ export default function KurikulumInfiniteList({
   const handleSwitchClass = async (newClassId: string) => {
     if (newClassId === selectedClassId) return;
 
+    setExpandedMaterialId(null);
     const targetClass = homeroomClasses?.find((c) => c.id === newClassId);
     setSelectedClassId(newClassId);
     setSelectedStudentId(null); // Reset ke progres kolektif kelas binaan
@@ -490,6 +532,7 @@ export default function KurikulumInfiniteList({
 
   // Berpindah santri yang ditinjau (untuk Orang Tua atau Pengajar / Wali Kelas)
   const handleSwitchStudent = async (newStudentId: string | null, newGenCode?: string | null) => {
+    setExpandedMaterialId(null);
     setSelectedStudentId(newStudentId);
     setSearchQuery('');
     setDebouncedSearch('');
@@ -561,6 +604,7 @@ export default function KurikulumInfiniteList({
 
   // Berpindah filter kelompok untuk PJ Desa
   const handleSwitchSubOrg = async (newOrgId: string | null) => {
+    setExpandedMaterialId(null);
     setSelectedFilterOrgId(newOrgId);
     setSearchQuery('');
     setDebouncedSearch('');
@@ -639,6 +683,9 @@ export default function KurikulumInfiniteList({
       if (debouncedSearch === '' && scopeFilter === 'ALL') {
         const cached = cacheRef.current[key] || globalKurikulumCache[key];
         if (cached && materials !== cached.items) {
+          if (accordion.expandedId && !cached.items.some((m) => m.id === accordion.expandedId)) {
+            setExpandedMaterialId(null);
+          }
           setMaterials(cached.items);
           setTotalCount(cached.total);
           setHasMore(cached.hasMore);
@@ -664,7 +711,11 @@ export default function KurikulumInfiniteList({
         });
 
         if (!isCancelled) {
-          setMaterials(res.items as MaterialData[]);
+          const nextItems = res.items as MaterialData[];
+          if (accordion.expandedId && !nextItems.some((m) => m.id === accordion.expandedId)) {
+            setExpandedMaterialId(null);
+          }
+          setMaterials(nextItems);
           setTotalCount(res.total);
           setHasMore(res.hasMore);
           setPage(1);
@@ -847,6 +898,9 @@ export default function KurikulumInfiniteList({
       });
 
       const updated = res.items as MaterialData[];
+      if (accordion.expandedId && !updated.some((m) => m.id === accordion.expandedId)) {
+        setExpandedMaterialId(null);
+      }
       setMaterials(updated);
       setTotalCount(res.total);
       setHasMore(res.hasMore);
@@ -914,6 +968,7 @@ export default function KurikulumInfiniteList({
 
   const selectedGen = generations.find((g) => g.code === activeGenCode) || generations[0];
   const activeChild = availableStudents.find((c) => c.id === selectedStudentId) || availableStudents[0];
+  const expandedMaterial = materials.find((m) => m.id === accordion.expandedId) || null;
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -1342,65 +1397,73 @@ export default function KurikulumInfiniteList({
             <p className="text-xs text-slate-500 font-medium">Memuat materi kurikulum...</p>
           </div>
         ) : (
-          materials.map((mat) => (
-            <MaterialCard
-              key={mat.id}
-              material={mat}
-              canManage={canManage}
-              userTierLevel={userTierLevel}
-              userOrganizationId={userOrganizationId}
-              userOrganizationName={userOrganizationName}
-              parentOrganizationName={parentOrganizationName}
-              onEditMaterial={(m) => {
-                setMaterialToEdit(m);
-                setIsCreateModalOpen(true);
-              }}
-              onDeleteMaterial={(id, title) => {
-                setDeleteConfirm({
-                  isOpen: true,
-                  type: 'MATERIAL',
-                  id,
-                  title: `Hapus Materi "${title}"?`,
-                });
-              }}
-              onDeleteVersion={(id, title) => {
-                setDeleteConfirm({
-                  isOpen: true,
-                  type: 'VERSION',
-                  id,
-                  title: `Hapus Seluruh Versi Wilayah "${title}"?`,
-                });
-              }}
-              onAddChecklistItem={(materialId, isLocal, isOwner) => {
-                setItemModalState({
-                  isOpen: true,
-                  materialId,
-                  itemToEdit: null,
-                  isLocalTarget: isLocal,
-                  isOwnerOfMaterial: isOwner,
-                });
-              }}
-              onEditChecklistItem={(materialId, item, isOwner) => {
-                setItemModalState({
-                  isOpen: true,
-                  materialId,
-                  itemToEdit: item,
-                  isLocalTarget: false,
-                  isOwnerOfMaterial: isOwner,
-                });
-              }}
-              onDeleteChecklistItem={(itemId, title) => {
-                setDeleteConfirm({
-                  isOpen: true,
-                  type: 'ITEM',
-                  id: itemId,
-                  materialId: mat.id,
-                  title: `Hapus Target Capaian "${title}"?`,
-                });
-              }}
-              onRefresh={refreshList}
-            />
-          ))
+          materials.map((mat) => {
+            const isMatExpanded = accordion.isExpanded(mat.id);
+            return (
+              <MaterialCard
+                key={mat.id}
+                material={mat}
+                canManage={canManage}
+                userTierLevel={userTierLevel}
+                userOrganizationId={userOrganizationId}
+                userOrganizationName={userOrganizationName}
+                parentOrganizationName={parentOrganizationName}
+                isExpanded={isMatExpanded}
+                onToggleExpand={() => accordion.toggle(mat.id)}
+                cardRef={accordion.getCardRef(mat.id)}
+                headerSentinelRef={isMatExpanded ? accordion.headerSentinelRef : undefined}
+                footerSentinelRef={isMatExpanded ? accordion.footerSentinelRef : undefined}
+                onEditMaterial={(m) => {
+                  setMaterialToEdit(m);
+                  setIsCreateModalOpen(true);
+                }}
+                onDeleteMaterial={(id, title) => {
+                  setDeleteConfirm({
+                    isOpen: true,
+                    type: 'MATERIAL',
+                    id,
+                    title: `Hapus Materi "${title}"?`,
+                  });
+                }}
+                onDeleteVersion={(id, title) => {
+                  setDeleteConfirm({
+                    isOpen: true,
+                    type: 'VERSION',
+                    id,
+                    title: `Hapus Seluruh Versi Wilayah "${title}"?`,
+                  });
+                }}
+                onAddChecklistItem={(materialId, isLocal, isOwner) => {
+                  setItemModalState({
+                    isOpen: true,
+                    materialId,
+                    itemToEdit: null,
+                    isLocalTarget: isLocal,
+                    isOwnerOfMaterial: isOwner,
+                  });
+                }}
+                onEditChecklistItem={(materialId, item, isOwner) => {
+                  setItemModalState({
+                    isOpen: true,
+                    materialId,
+                    itemToEdit: item,
+                    isLocalTarget: false,
+                    isOwnerOfMaterial: isOwner,
+                  });
+                }}
+                onDeleteChecklistItem={(itemId, title) => {
+                  setDeleteConfirm({
+                    isOpen: true,
+                    type: 'ITEM',
+                    id: itemId,
+                    materialId: mat.id,
+                    title: `Hapus Target Capaian "${title}"?`,
+                  });
+                }}
+                onRefresh={refreshList}
+              />
+            );
+          })
         )}
 
         {/* Empty State jika tidak ada data */}
@@ -1617,6 +1680,34 @@ export default function KurikulumInfiniteList({
         </div>,
         document.body
       )}
+
+      <StickyAccordionPortal
+        containerVariant="standard"
+        isExpanded={Boolean(expandedMaterial)}
+        isStickyHeaderVisible={accordion.isStickyHeaderVisible}
+        isInputFocused={accordion.isInputFocused}
+        title={expandedMaterial?.title ?? ''}
+        subtitle={
+          expandedMaterial
+            ? expandedMaterial.progressSummary && expandedMaterial.progressSummary.totalItems > 0
+              ? expandedMaterial.progressSummary.isGroupView
+                ? `${expandedMaterial.progressSummary.completedStudents || 0}/${expandedMaterial.progressSummary.totalStudents || 0} Santri Tuntas`
+                : `${expandedMaterial.progressSummary.completedItems}/${expandedMaterial.progressSummary.totalItems} Capaian`
+              : `${expandedMaterial.checklistItems.length} Target Capaian`
+            : undefined
+        }
+        progressPercent={
+          expandedMaterial?.progressSummary?.totalItems
+            ? expandedMaterial.progressSummary.percentage
+            : undefined
+        }
+        pillLabel="Tutup Materi"
+        headerCloseLabel="Tutup"
+        closeAriaLabel={
+          expandedMaterial ? `Tutup materi ${expandedMaterial.title}` : 'Tutup materi'
+        }
+        onClose={accordion.closeAndScroll}
+      />
     </div>
   );
 }

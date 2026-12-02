@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import MaterialCustomizeModal from './MaterialCustomizeModal';
 import CircularProgressBar from './CircularProgressBar';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 
 export interface ChecklistItemGroupProgress {
   totalStudents: number;
@@ -128,6 +129,11 @@ interface MaterialCardProps {
   userOrganizationId?: string | null;
   userOrganizationName?: string;
   parentOrganizationName?: string;
+  isExpanded?: boolean;
+  onToggleExpand?: () => void;
+  cardRef?: (el: HTMLElement | null) => void;
+  headerSentinelRef?: React.RefObject<HTMLDivElement | null>;
+  footerSentinelRef?: React.RefObject<HTMLDivElement | null>;
   onEditMaterial?: (material: MaterialData) => void;
   onDeleteMaterial?: (materialId: string, title: string) => void;
   onDeleteVersion?: (materialId: string, title: string) => void;
@@ -144,6 +150,11 @@ export default function MaterialCard({
   userOrganizationId,
   userOrganizationName = '',
   parentOrganizationName = '',
+  isExpanded: isExpandedProp,
+  onToggleExpand,
+  cardRef,
+  headerSentinelRef,
+  footerSentinelRef,
   onEditMaterial,
   onDeleteMaterial,
   onDeleteVersion,
@@ -152,10 +163,14 @@ export default function MaterialCard({
   onDeleteChecklistItem,
   onRefresh,
 }: MaterialCardProps) {
-  const [isExpanded, setIsExpanded] = useState(false);
+  const isControlled = isExpandedProp !== undefined;
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const isExpanded = isControlled ? isExpandedProp : internalExpanded;
   const [isCustomizeModalOpen, setIsCustomizeModalOpen] = useState(false);
   const [isVersionDropdownOpen, setIsVersionDropdownOpen] = useState(false);
   const versionDropdownRef = useRef<HTMLDivElement>(null);
+
+  useBodyModalLock(isCustomizeModalOpen);
 
   // Bobot hierarki tingkatan: DAERAH (3) > DESA (2) > KELOMPOK (1)
   const TIER_RANK: Record<string, number> = {
@@ -253,21 +268,21 @@ export default function MaterialCard({
     };
   }, [isVersionDropdownOpen]);
 
-  // Otomatis terbuka jika URL memuat hash ID materi ini atau query parameter ?materialId=
+  // Otomatis terbuka jika URL memuat hash ID materi ini atau query parameter ?materialId= (mode uncontrolled)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (isControlled || typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const isTargetMatch =
       window.location.hash === `#material-${material.id}` ||
       params.get('materialId') === material.id;
     if (isTargetMatch) {
-      setIsExpanded(true);
+      setInternalExpanded(true);
       const el = document.getElementById(`material-${material.id}`);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
-  }, [material.id]);
+  }, [isControlled, material.id]);
 
   // --------------------------------------------------------------------------
   // Hitung Teks & Butir Capaian Berdasarkan Versi Aktif
@@ -455,8 +470,17 @@ export default function MaterialCard({
   const detectedMonthMatch = material.title.match(/\b(JANUARI|FEBRUARI|MARET|APRIL|MEI|JUNI|JULI|AGUSTUS|SEPTEMBER|OKTOBER|NOVEMBER|DESEMBER)\b/i);
   const detectedMonthCode = detectedMonthMatch ? detectedMonthMatch[1].toUpperCase() : null;
 
+  const handleToggleExpand = () => {
+    if (isControlled) {
+      onToggleExpand?.();
+    } else {
+      setInternalExpanded((prev) => !prev);
+    }
+  };
+
   return (
     <div
+      ref={cardRef}
       id={`material-${material.id}`}
       className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-4 sm:p-5 transition-all hover:border-slate-300 scroll-mt-24 space-y-3"
     >
@@ -490,7 +514,8 @@ export default function MaterialCard({
         {/* Sisi Kanan: Toggle Accordion Sub-Capaian */}
         <button
           type="button"
-          onClick={() => setIsExpanded(!isExpanded)}
+          onClick={handleToggleExpand}
+          aria-expanded={isExpanded}
           className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 transition-colors cursor-pointer"
           title={isExpanded ? 'Tutup rincian sub-capaian' : 'Buka rincian sub-capaian'}
         >
@@ -659,6 +684,13 @@ export default function MaterialCard({
           </div>
         )}
       </div>
+
+      {isExpanded && headerSentinelRef && (
+        <div
+          ref={headerSentinelRef}
+          className="!mt-0 h-0 w-full pointer-events-none"
+        />
+      )}
 
       {/* 3. Rincian Sub-Capaian & Target Checklist */}
       {isExpanded && (
@@ -905,6 +937,13 @@ export default function MaterialCard({
               </div>
             )}
           </div>
+
+          {footerSentinelRef && (
+            <div
+              ref={footerSentinelRef}
+              className="!mt-0 h-0 w-full pointer-events-none"
+            />
+          )}
         </div>
       )}
 
