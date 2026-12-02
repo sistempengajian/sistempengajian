@@ -27,6 +27,8 @@ import {
 import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
 import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import { useStickyAccordion } from '@/hooks/useStickyAccordion';
+import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 import {
   resolveRollingUiAccent,
   ROLLING_FIELD_INPUT_CLASS,
@@ -64,7 +66,6 @@ export default function TeacherRollingListView({
   const [selectedTierFilter, setSelectedTierFilter] = useState('ALL');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [rollingToEdit, setRollingToEdit] = useState<any | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
@@ -99,6 +100,13 @@ export default function TeacherRollingListView({
 
     return true;
   });
+
+  const accordion = useStickyAccordion({
+    defaultExpandedId: null,
+    recheckKey: filteredRollings.length,
+  });
+  const expandedRolling =
+    filteredRollings.find((r) => r.id === accordion.expandedId) || null;
 
   const handleOpenCreateModal = () => {
     setRollingToEdit(null);
@@ -257,12 +265,13 @@ export default function TeacherRollingListView({
       {/* Daftar Template Cards */}
       <div className="space-y-3.5">
         {filteredRollings.map((rolling) => {
-          const isExpanded = expandedId === rolling.id;
+          const isExpanded = accordion.isExpanded(rolling.id);
           const queuesCount = rolling.queues?.length || 0;
 
           return (
             <div
               key={rolling.id}
+              ref={accordion.getCardRef(rolling.id)}
               className="bg-white/80 backdrop-blur-md rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs hover:shadow-xs transition-all space-y-3.5"
             >
               <div className="flex items-start justify-between gap-3">
@@ -333,7 +342,7 @@ export default function TeacherRollingListView({
               <div className="pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setExpandedId(isExpanded ? null : rolling.id)}
+                  onClick={() => accordion.toggle(rolling.id)}
                   className="text-xs font-bold text-sky-700 hover:text-sky-800 inline-flex items-center gap-1 cursor-pointer py-1"
                 >
                   <span>
@@ -347,54 +356,64 @@ export default function TeacherRollingListView({
                 </button>
 
                 {isExpanded && (
-                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 animate-in fade-in">
-                    {rolling.queues?.map((q: any) => (
-                      <div
-                        key={q.id}
-                        className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/70 space-y-2.5 text-xs"
-                      >
-                        <div className="flex items-center justify-between font-bold text-slate-800 border-b border-slate-200/60 pb-1.5">
-                          <span className="flex items-center gap-1.5">
-                            <span className="px-1.5 py-0.5 rounded-md bg-sky-100 text-sky-800 text-xs font-bold">
-                              #{q.stepOrder}
+                  <>
+                    <div
+                      ref={accordion.headerSentinelRef}
+                      className="!mt-0 h-0 w-full pointer-events-none"
+                    />
+                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 animate-in fade-in">
+                      {rolling.queues?.map((q: any) => (
+                        <div
+                          key={q.id}
+                          className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/70 space-y-2.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between font-bold text-slate-800 border-b border-slate-200/60 pb-1.5">
+                            <span className="flex items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded-md bg-sky-100 text-sky-800 text-xs font-bold">
+                                #{q.stepOrder}
+                              </span>
+                              <span>{q.title || `Antrean #${q.stepOrder}`}</span>
                             </span>
-                            <span>{q.title || `Antrean #${q.stepOrder}`}</span>
-                          </span>
-                        </div>
+                          </div>
 
-                        <div className="space-y-2">
-                          {q.items?.map((it: any, sIdx: number) => (
-                            <div
-                              key={it.id}
-                              className="p-2.5 rounded-lg bg-white border border-slate-200 text-slate-800 text-xs space-y-1 shadow-2xs"
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="font-bold text-slate-900 truncate">
-                                  {it.teacher ? getBaseDisplayName(it.teacher) : 'Pengajar Belum Terpilih'}
-                                </span>
-                                <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
-                                  Slot {sIdx + 1}
-                                </span>
-                              </div>
-
-                              <p className="text-xs text-slate-500 truncate">
-                                {it.teacher?.organization?.name || 'Pusat'}
-                              </p>
-
-                              {it.substituteTeacher && (
-                                <div className="pt-1 mt-1 border-t border-slate-100 flex items-center gap-1 text-xs text-amber-800">
-                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 font-semibold text-xs">
-                                    Badal:
+                          <div className="space-y-2">
+                            {q.items?.map((it: any, sIdx: number) => (
+                              <div
+                                key={it.id}
+                                className="p-2.5 rounded-lg bg-white border border-slate-200 text-slate-800 text-xs space-y-1 shadow-2xs"
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-bold text-slate-900 truncate">
+                                    {it.teacher ? getBaseDisplayName(it.teacher) : 'Pengajar Belum Terpilih'}
                                   </span>
-                                  <span className="truncate">{getBaseDisplayName(it.substituteTeacher)}</span>
+                                  <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
+                                    Slot {sIdx + 1}
+                                  </span>
                                 </div>
-                              )}
-                            </div>
-                          ))}
+
+                                <p className="text-xs text-slate-500 truncate">
+                                  {it.teacher?.organization?.name || 'Pusat'}
+                                </p>
+
+                                {it.substituteTeacher && (
+                                  <div className="pt-1 mt-1 border-t border-slate-100 flex items-center gap-1 text-xs text-amber-800">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-100 font-semibold text-xs">
+                                      Badal:
+                                    </span>
+                                    <span className="truncate">{getBaseDisplayName(it.substituteTeacher)}</span>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                    <div
+                      ref={accordion.footerSentinelRef}
+                      className="!mt-0 h-0 w-full pointer-events-none"
+                    />
+                  </>
                 )}
               </div>
             </div>
@@ -438,6 +457,24 @@ export default function TeacherRollingListView({
       />
 
       {ConfirmModalComponent()}
+
+      <StickyAccordionPortal
+        containerVariant="wide"
+        hasBottomNav={true}
+        accent="sky"
+        isExpanded={Boolean(expandedRolling)}
+        isStickyHeaderVisible={accordion.isStickyHeaderVisible}
+        isInputFocused={accordion.isInputFocused}
+        title={expandedRolling?.name ?? ''}
+        subtitle={
+          expandedRolling
+            ? `${expandedRolling.teachersPerSession} Pengajar / Sesi • ${expandedRolling.queues?.length || 0} Langkah`
+            : undefined
+        }
+        pillLabel="Tutup Urutan"
+        headerCloseLabel="Tutup"
+        onClose={accordion.closeAndScroll}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Users,
@@ -17,6 +17,8 @@ import {
   Layers,
 } from 'lucide-react';
 import CircularProgressBar from '@/components/kurikulum/CircularProgressBar';
+import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
+import { useStickyAccordion } from '@/hooks/useStickyAccordion';
 import type {
   DetailAccentTokens,
   ScheduleProgressData,
@@ -60,9 +62,6 @@ export default function ScheduleMaterialsSection({
   accent,
   onOpenEditModal,
 }: ScheduleMaterialsSectionProps) {
-  // Semua materi tertutup secara default agar halaman terasa lega & ringkas
-  const [expandedMaterialIds, setExpandedMaterialIds] = useState<Record<string, boolean>>({});
-
   const studentGenerationId = activePersonalStudent?.generationId ?? fallbackStudentGenId;
   const studentGenerationName = activePersonalStudent?.generationName ?? fallbackStudentGenName;
 
@@ -103,12 +102,11 @@ export default function ScheduleMaterialsSection({
   const [selectedCombinedGenFilter, setSelectedCombinedGenFilter] = useState<'ALL' | string>('ALL');
 
   // Sinkronkan sub-tab & filter lokal setiap kali role/santri aktif berubah (mis. switch role tanpa remount)
-  React.useEffect(() => {
+  useEffect(() => {
     setStudentMaterialTab(
       studentGenerationId && myGenerationMaterials.length > 0 ? 'MY_GEN' : 'COMBINED'
     );
     setSelectedCombinedGenFilter('ALL');
-    setExpandedMaterialIds({});
   }, [isPersonal, isStudentMode, studentGenerationId, myGenerationMaterials.length]);
 
   const selectedClassMeta = useMemo(() => {
@@ -149,32 +147,69 @@ export default function ScheduleMaterialsSection({
     selectedClassMeta,
   ]);
 
-  const toggleMaterialAccordion = (id: string) => {
-    setExpandedMaterialIds((prev) => ({
-      ...prev,
-      [id]: !prev[id],
-    }));
-  };
+  const accordion = useStickyAccordion({
+    defaultExpandedId: null,
+    recheckKey: visibleMaterials.length,
+  });
+  const { setExpandedId: setExpandedMaterialId } = accordion;
 
-  const areAllMaterialsExpanded =
-    visibleMaterials.length > 0 &&
-    visibleMaterials.every(
-      (sm: any, idx: number) =>
-        expandedMaterialIds[sm.material?.id || sm.id || `mat-${idx}`]
-    );
+  useEffect(() => {
+    setExpandedMaterialId(null);
+  }, [
+    isPersonal,
+    isStudentMode,
+    studentGenerationId,
+    myGenerationMaterials.length,
+    studentMaterialTab,
+    selectedCombinedGenFilter,
+    selectedClassFilter,
+    selectedChildId,
+    setExpandedMaterialId,
+  ]);
 
-  const toggleAllMaterials = () => {
-    if (areAllMaterialsExpanded) {
-      setExpandedMaterialIds({});
-    } else {
-      const allOpen: Record<string, boolean> = {};
-      visibleMaterials.forEach((sm: any, idx: number) => {
-        const id = sm.material?.id || sm.id || `mat-${idx}`;
-        allOpen[id] = true;
-      });
-      setExpandedMaterialIds(allOpen);
+  const expandedEntry = useMemo(() => {
+    if (!accordion.expandedId) return null;
+    for (let idx = 0; idx < visibleMaterials.length; idx++) {
+      const sm = visibleMaterials[idx];
+      const materialId = sm.material?.id || sm.id || `mat-${idx}`;
+      if (materialId === accordion.expandedId) {
+        return { sm, materialId };
+      }
     }
-  };
+    return null;
+  }, [accordion.expandedId, visibleMaterials]);
+
+  const expandedPortalMeta = useMemo(() => {
+    if (!expandedEntry) return null;
+    const { sm, materialId } = expandedEntry;
+    const checklistItems = sm.material?.checklistItems || [];
+    const matProgress = activeMaterialsProgress[materialId];
+    const personalMat = activePersonalStudent?.materialsProgress?.[materialId];
+    const ringPercent = isPersonal
+      ? personalMat?.percentage
+      : matProgress?.totalStudents > 0
+        ? matProgress?.percentage
+        : undefined;
+
+    let statusText: string | null = null;
+    if (isPersonal && personalMat) {
+      statusText = personalMat.isCompleted
+        ? '✓ Tuntas'
+        : personalMat.completedItems > 0
+          ? `${personalMat.completedItems}/${personalMat.totalItems} Capaian`
+          : 'Belum Tuntas';
+    } else if (!isPersonal && matProgress && matProgress.totalStudents > 0) {
+      statusText = `${matProgress.completedStudents}/${matProgress.totalStudents} Santri Tuntas`;
+    }
+
+    return {
+      title: sm.material?.title || 'Materi Tanpa Judul',
+      subtitle: statusText
+        ? `${checklistItems.length} Target • ${statusText}`
+        : `${checklistItems.length} Target`,
+      progressPercent: ringPercent,
+    };
+  }, [expandedEntry, activeMaterialsProgress, activePersonalStudent, isPersonal]);
 
   const isFilteredByClassOrTab =
     (Boolean(selectedClassMeta) ||
@@ -200,16 +235,6 @@ export default function ScheduleMaterialsSection({
                 : visibleMaterials.length}
             </span>
           </div>
-
-          {visibleMaterials.length > 1 && (
-            <button
-              type="button"
-              onClick={toggleAllMaterials}
-              className={`min-h-[34px] px-2 py-1 rounded-xl text-xs font-semibold hover:underline cursor-pointer shrink-0 whitespace-nowrap ${accent.iconText}`}
-            >
-              {areAllMaterialsExpanded ? 'Tutup Semua' : 'Buka Semua'}
-            </button>
-          )}
         </div>
 
         {/* Sub-tab khusus Santri pada Sesi Gabungan: Materi Sesuai Jenjang vs Jenjang Tergabung */}
@@ -379,7 +404,7 @@ export default function ScheduleMaterialsSection({
         <div className="divide-y divide-slate-100">
           {visibleMaterials.map((sm: any, idx: number) => {
             const materialId = sm.material?.id || sm.id || `mat-${idx}`;
-            const isExpanded = Boolean(expandedMaterialIds[materialId]);
+            const isExpanded = accordion.isExpanded(materialId);
             const checklistItems = sm.material?.checklistItems || [];
             const matProgress = activeMaterialsProgress[materialId];
             const personalMat = activePersonalStudent?.materialsProgress?.[materialId];
@@ -392,6 +417,7 @@ export default function ScheduleMaterialsSection({
             return (
               <div
                 key={materialId}
+                ref={accordion.getCardRef(materialId)}
                 className={`transition-colors ${
                   isExpanded ? 'bg-slate-50/45' : 'hover:bg-slate-50/60'
                 }`}
@@ -399,7 +425,7 @@ export default function ScheduleMaterialsSection({
                 {/* Header Accordion */}
                 <button
                   type="button"
-                  onClick={() => toggleMaterialAccordion(materialId)}
+                  onClick={() => accordion.toggle(materialId)}
                   aria-expanded={isExpanded}
                   className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer select-none"
                 >
@@ -501,6 +527,12 @@ export default function ScheduleMaterialsSection({
                 </button>
 
                 {/* Body Accordion (Clean hairline divide-y) */}
+                {isExpanded && (
+                  <div
+                    ref={accordion.headerSentinelRef}
+                    className="!mt-0 h-0 w-full pointer-events-none"
+                  />
+                )}
                 {isExpanded && (
                   <div className="px-4 sm:px-5 pb-4 pt-1 space-y-3 animate-in fade-in-50 duration-150">
                     {(sm.material?.description || sm.material?.fileUrl || sm.notes) && (
@@ -691,6 +723,10 @@ export default function ScheduleMaterialsSection({
                         </span>
                       </div>
                     )}
+                    <div
+                      ref={accordion.footerSentinelRef}
+                      className="!mt-0 h-0 w-full pointer-events-none"
+                    />
                   </div>
                 )}
               </div>
@@ -744,6 +780,22 @@ export default function ScheduleMaterialsSection({
           )}
         </div>
       )}
+
+      <StickyAccordionPortal
+        containerVariant="medium"
+        isExpanded={Boolean(expandedEntry)}
+        isStickyHeaderVisible={accordion.isStickyHeaderVisible}
+        isInputFocused={accordion.isInputFocused}
+        title={expandedPortalMeta?.title ?? ''}
+        subtitle={expandedPortalMeta?.subtitle}
+        progressPercent={expandedPortalMeta?.progressPercent}
+        pillLabel="Tutup Materi"
+        headerCloseLabel="Tutup"
+        closeAriaLabel={
+          expandedPortalMeta ? `Tutup materi ${expandedPortalMeta.title}` : 'Tutup materi'
+        }
+        onClose={accordion.closeAndScroll}
+      />
     </section>
   );
 }

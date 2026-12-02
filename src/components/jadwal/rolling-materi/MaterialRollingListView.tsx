@@ -27,6 +27,8 @@ import {
 } from '@/app/(protected)/jadwal/rolling-materi/actions';
 import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import { useStickyAccordion } from '@/hooks/useStickyAccordion';
+import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 import {
   resolveRollingUiAccent,
   ROLLING_FIELD_INPUT_CLASS,
@@ -72,7 +74,6 @@ export default function MaterialRollingListView({
   const [selectedGenFilter, setSelectedGenFilter] = useState('ALL');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [rollingToEdit, setRollingToEdit] = useState<any | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
@@ -104,6 +105,13 @@ export default function MaterialRollingListView({
 
     return true;
   });
+
+  const accordion = useStickyAccordion({
+    defaultExpandedId: null,
+    recheckKey: filteredRollings.length,
+  });
+  const expandedRolling =
+    filteredRollings.find((r) => r.id === accordion.expandedId) || null;
 
   const handleOpenCreateModal = () => {
     setRollingToEdit(null);
@@ -266,12 +274,13 @@ export default function MaterialRollingListView({
       {/* Daftar Template Cards */}
       <div className="space-y-3.5">
         {filteredRollings.map((rolling) => {
-          const isExpanded = expandedId === rolling.id;
+          const isExpanded = accordion.isExpanded(rolling.id);
           const queuesCount = rolling.queues?.length || 0;
 
           return (
             <div
               key={rolling.id}
+              ref={accordion.getCardRef(rolling.id)}
               className="bg-white/80 backdrop-blur-md rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs hover:shadow-xs transition-all space-y-3.5"
             >
               <div className="flex items-start justify-between gap-3">
@@ -343,7 +352,7 @@ export default function MaterialRollingListView({
               <div className="pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setExpandedId(isExpanded ? null : rolling.id)}
+                  onClick={() => accordion.toggle(rolling.id)}
                   className="text-xs font-bold text-teal-700 hover:text-teal-800 inline-flex items-center gap-1 cursor-pointer py-1"
                 >
                   <span>
@@ -357,37 +366,47 @@ export default function MaterialRollingListView({
                 </button>
 
                 {isExpanded && (
-                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 animate-in fade-in">
-                    {rolling.queues?.map((q: any) => (
-                      <div
-                        key={q.id}
-                        className="p-3 rounded-xl border border-slate-200/80 bg-slate-50/70 space-y-2 text-xs"
-                      >
-                        <div className="flex items-center justify-between font-bold text-slate-800">
-                          <span className="flex items-center gap-1.5">
-                            <span className="px-1.5 py-0.5 rounded-md bg-teal-100 text-teal-800 text-xs font-bold">
-                              #{q.stepOrder}
-                            </span>
-                            <span>{q.title || `Antrean #${q.stepOrder}`}</span>
-                          </span>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          {q.items?.map((it: any) => (
-                            <div
-                              key={it.id}
-                              className="p-2 rounded-lg bg-white border border-slate-200 text-slate-800 text-xs flex items-start gap-1.5"
-                            >
-                              <BookOpen className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
-                              <span className="font-medium line-clamp-2 leading-tight flex-1">
-                                {it.material?.title || 'Materi Belum Terpilih'}
+                  <>
+                    <div
+                      ref={accordion.headerSentinelRef}
+                      className="!mt-0 h-0 w-full pointer-events-none"
+                    />
+                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 animate-in fade-in">
+                      {rolling.queues?.map((q: any) => (
+                        <div
+                          key={q.id}
+                          className="p-3 rounded-xl border border-slate-200/80 bg-slate-50/70 space-y-2 text-xs"
+                        >
+                          <div className="flex items-center justify-between font-bold text-slate-800">
+                            <span className="flex items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded-md bg-teal-100 text-teal-800 text-xs font-bold">
+                                #{q.stepOrder}
                               </span>
-                            </div>
-                          ))}
+                              <span>{q.title || `Antrean #${q.stepOrder}`}</span>
+                            </span>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {q.items?.map((it: any) => (
+                              <div
+                                key={it.id}
+                                className="p-2 rounded-lg bg-white border border-slate-200 text-slate-800 text-xs flex items-start gap-1.5"
+                              >
+                                <BookOpen className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
+                                <span className="font-medium line-clamp-2 leading-tight flex-1">
+                                  {it.material?.title || 'Materi Belum Terpilih'}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                    <div
+                      ref={accordion.footerSentinelRef}
+                      className="!mt-0 h-0 w-full pointer-events-none"
+                    />
+                  </>
                 )}
               </div>
             </div>
@@ -432,6 +451,24 @@ export default function MaterialRollingListView({
       />
 
       {ConfirmModalComponent()}
+
+      <StickyAccordionPortal
+        containerVariant="wide"
+        hasBottomNav={true}
+        accent="teal"
+        isExpanded={Boolean(expandedRolling)}
+        isStickyHeaderVisible={accordion.isStickyHeaderVisible}
+        isInputFocused={accordion.isInputFocused}
+        title={expandedRolling?.name ?? ''}
+        subtitle={
+          expandedRolling
+            ? `${expandedRolling.itemsPerSession} Materi / Sesi • ${expandedRolling.queues?.length || 0} Langkah`
+            : undefined
+        }
+        pillLabel="Tutup Urutan"
+        headerCloseLabel="Tutup"
+        onClose={accordion.closeAndScroll}
+      />
     </div>
   );
 }

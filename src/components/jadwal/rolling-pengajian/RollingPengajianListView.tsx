@@ -29,6 +29,9 @@ import RotationProjectionTable from './RotationProjectionTable';
 import { deleteRollingPengajian } from '@/app/(protected)/jadwal/rolling-pengajian/actions';
 import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { useStickyAccordion } from '@/hooks/useStickyAccordion';
+import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 
 interface RollingPengajianListViewProps {
   initialList: any[];
@@ -48,10 +51,11 @@ export default function RollingPengajianListView({
   const [selectedTierFilter, setSelectedTierFilter] = useState('ALL');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [itemToEdit, setItemToEdit] = useState<any | null>(null);
-  const [expandedProjectionId, setExpandedProjectionId] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
+
+  useBodyModalLock(isModalOpen);
 
   // Prefetch rute kembali ke kalender agar navigasi kembali instan
   useEffect(() => {
@@ -88,6 +92,13 @@ export default function RollingPengajianListView({
 
     return true;
   });
+
+  const accordion = useStickyAccordion({
+    defaultExpandedId: null,
+    recheckKey: filteredList.length,
+  });
+  const expandedItem =
+    filteredList.find((item) => item.id === accordion.expandedId) || null;
 
   const handleOpenCreateModal = () => {
     setItemToEdit(null);
@@ -253,11 +264,12 @@ export default function RollingPengajianListView({
       {/* Daftar Pengajian Rolling Cards */}
       <div className="space-y-4">
         {filteredList.map((item) => {
-          const isExpanded = expandedProjectionId === item.id;
+          const isExpanded = accordion.isExpanded(item.id);
 
           return (
             <div
               key={item.id}
+              ref={accordion.getCardRef(item.id)}
               className="bg-white/90 backdrop-blur-md rounded-2xl border border-slate-200/80 p-5 shadow-2xs hover:shadow-xs transition-all space-y-4"
             >
               {/* Header Card */}
@@ -360,7 +372,7 @@ export default function RollingPengajianListView({
               <div className="pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setExpandedProjectionId(isExpanded ? null : item.id)}
+                  onClick={() => accordion.toggle(item.id)}
                   className="text-xs font-bold text-indigo-700 hover:text-indigo-800 inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
@@ -377,13 +389,23 @@ export default function RollingPengajianListView({
                 </button>
 
                 {isExpanded && (
-                  <div className="mt-3 animate-in fade-in">
-                    <RotationProjectionTable
-                      materialRolling={item.materialRolling}
-                      teacherRolling={item.teacherRolling}
-                      projectionCount={6}
+                  <>
+                    <div
+                      ref={accordion.headerSentinelRef}
+                      className="!mt-0 h-0 w-full pointer-events-none"
                     />
-                  </div>
+                    <div className="mt-3 animate-in fade-in">
+                      <RotationProjectionTable
+                        materialRolling={item.materialRolling}
+                        teacherRolling={item.teacherRolling}
+                        projectionCount={6}
+                      />
+                    </div>
+                    <div
+                      ref={accordion.footerSentinelRef}
+                      className="!mt-0 h-0 w-full pointer-events-none"
+                    />
+                  </>
                 )}
               </div>
             </div>
@@ -427,6 +449,20 @@ export default function RollingPengajianListView({
       />
 
       {ConfirmModalComponent()}
+
+      <StickyAccordionPortal
+        containerVariant="wide"
+        hasBottomNav={true}
+        accent="indigo"
+        isExpanded={Boolean(expandedItem)}
+        isStickyHeaderVisible={accordion.isStickyHeaderVisible}
+        isInputFocused={accordion.isInputFocused}
+        title={expandedItem?.name ?? ''}
+        subtitle={expandedItem?.venuePlaceName}
+        pillLabel="Tutup Simulasi"
+        headerCloseLabel="Tutup"
+        onClose={accordion.closeAndScroll}
+      />
     </div>
   );
 }

@@ -46,6 +46,8 @@ import {
 import RotationProjectionTable from './RotationProjectionTable';
 import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import { useStickyAccordion } from '@/hooks/useStickyAccordion';
+import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 import {
   resolveRollingUiAccent,
   ROLLING_FIELD_INPUT_CLASS,
@@ -115,7 +117,6 @@ export default function UnifiedRollingHub({
   const [searchQuery, setSearchQuery] = useState('');
   const [orgFilterId, setOrgFilterId] = useState('ALL');
   const [scopeFilter, setScopeFilter] = useState<'ALL' | RollingTargetScope>('ALL');
-  const [expandedProgramId, setExpandedProgramId] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   // Modals State
@@ -182,6 +183,23 @@ export default function UnifiedRollingHub({
       );
     });
   }, [programs, allowedOrgFilterSet, scopeFilter, searchQuery]);
+
+  const accordion = useStickyAccordion({
+    defaultExpandedId: null,
+    recheckKey: `${activeTab}:${filteredPrograms.length}`,
+  });
+  const { setExpandedId: setAccordionExpandedId } = accordion;
+
+  useEffect(() => {
+    if (activeTab !== 'programs') {
+      setAccordionExpandedId(null);
+    }
+  }, [activeTab, setAccordionExpandedId]);
+
+  const expandedProgram =
+    activeTab === 'programs'
+      ? filteredPrograms.find((p) => p.id === accordion.expandedId) || null
+      : null;
 
   const filteredBatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -519,13 +537,14 @@ export default function UnifiedRollingHub({
             </div>
           ) : (
             filteredPrograms.map((item) => {
-              const isExpanded = expandedProgramId === item.id;
+              const isExpanded = accordion.isExpanded(item.id);
               const queues = item.teacherRolling?.queues || [];
               const nextIdx = item.lastGeneratedSummary?.nextTeacherStepIndex ?? 0;
 
               return (
                 <div
                   key={item.id}
+                  ref={accordion.getCardRef(item.id)}
                   className="bg-white rounded-2xl border border-slate-200/85 p-4 sm:p-5 shadow-2xs space-y-3.5"
                 >
                   {/* Card Top Header */}
@@ -655,9 +674,7 @@ export default function UnifiedRollingHub({
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() =>
-                          setExpandedProgramId(isExpanded ? null : item.id)
-                        }
+                        onClick={() => accordion.toggle(item.id)}
                         className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
                       >
                         <span>Simulasi</span>
@@ -683,13 +700,23 @@ export default function UnifiedRollingHub({
                   </div>
 
                   {isExpanded && (
-                    <div className="pt-2">
-                      <RotationProjectionTable
-                        materialRolling={item.materialRolling}
-                        teacherRolling={item.teacherRolling}
-                        projectionCount={6}
+                    <>
+                      <div
+                        ref={accordion.headerSentinelRef}
+                        className="!mt-0 h-0 w-full pointer-events-none"
                       />
-                    </div>
+                      <div className="pt-2">
+                        <RotationProjectionTable
+                          materialRolling={item.materialRolling}
+                          teacherRolling={item.teacherRolling}
+                          projectionCount={6}
+                        />
+                      </div>
+                      <div
+                        ref={accordion.footerSentinelRef}
+                        className="!mt-0 h-0 w-full pointer-events-none"
+                      />
+                    </>
                   )}
                 </div>
               );
@@ -1047,6 +1074,20 @@ export default function UnifiedRollingHub({
       )}
 
       {ConfirmModalComponent()}
+
+      <StickyAccordionPortal
+        containerVariant="wide"
+        hasBottomNav={true}
+        accent="indigo"
+        isExpanded={activeTab === 'programs' && Boolean(expandedProgram)}
+        isStickyHeaderVisible={accordion.isStickyHeaderVisible}
+        isInputFocused={accordion.isInputFocused}
+        title={expandedProgram?.name ?? ''}
+        subtitle={expandedProgram?.venuePlaceName}
+        pillLabel="Tutup Simulasi"
+        headerCloseLabel="Tutup"
+        onClose={accordion.closeAndScroll}
+      />
     </div>
   );
 }
