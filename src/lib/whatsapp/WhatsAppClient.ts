@@ -199,6 +199,120 @@ export class WhatsAppClient {
   }
 
   /**
+   * Mengirim pesan WhatsApp yang sudah tercatat berstatus QUEUED pada WhatsAppMessageLog
+   * menggunakan klaim atomik agar aman dari pemrosesan ganda antar worker/cron.
+   */
+  async dispatchQueuedMessageLog(
+    logId: string
+  ): Promise<SendMessageResult & { skipped?: boolean }> {
+    const claimed = await prisma.whatsAppMessageLog.updateMany({
+      where: { id: logId, status: 'QUEUED' },
+      data: { status: 'SENDING' },
+    });
+
+    if (claimed.count === 0) {
+      return {
+        success: false,
+        skipped: true,
+        status: 'FAILED',
+        error: 'Antrean sudah diambil atau dibatalkan.',
+      };
+    }
+
+    const log = await prisma.whatsAppMessageLog.findUnique({
+      where: { id: logId },
+    });
+
+    if (!log) {
+      return {
+        success: false,
+        status: 'FAILED',
+        error: 'Data log antrean tidak ditemukan.',
+      };
+    }
+
+    const isGroup = isWhatsAppGroupJid(log.recipientPhone);
+    const isLid = isWhatsAppLidJid(log.recipientPhone);
+    const isExplicitChat = log.recipientPhone.includes('@');
+    const targetDestination = isGroup
+      ? ensureWhatsAppGroupJid(log.recipientPhone)
+      : isLid || isExplicitChat
+        ? log.recipientPhone.trim()
+        : normalizePhoneNumber(log.recipientPhone);
+
+    if (!targetDestination) {
+      await prisma.whatsAppMessageLog.update({
+        where: { id: log.id },
+        data: {
+          status: 'FAILED',
+          errorMessage: `Nomor tujuan '${log.recipientPhone}' tidak valid untuk WhatsApp.`,
+        },
+      });
+      return {
+        success: false,
+        status: 'FAILED',
+        error: `Nomor tujuan '${log.recipientPhone}' tidak valid untuk WhatsApp.`,
+      };
+    }
+
+    const isMockMode = process.env.WA_MOCK_MODE === 'true';
+    const overridePhoneRaw = process.env.WA_TEST_OVERRIDE_PHONE;
+    const overridePhone = overridePhoneRaw ? normalizePhoneNumber(overridePhoneRaw) : null;
+
+    let targetPhoneToSend = targetDestination;
+    let actualMessageToSend = log.messageBody;
+
+    if (overridePhone && !isGroup && !isLid && !targetDestination.includes('@')) {
+      targetPhoneToSend = overridePhone;
+      actualMessageToSend = `*[MODE TESTING: Pengalihan Pesan]*\n*Penerima Asli:* ${log.recipientName || 'Santri/Wali'} (${targetDestination})\n----------------------------------------\n\n${log.messageBody}`;
+    }
+
+    if (isMockMode) {
+      const mockId = `mock-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+      console.log('\n================== 📱 [WA_MOCK_MODE: QUEUE DISPATCH] ==================');
+      console.log(`Penerima  : ${log.recipientName || '-'} (${targetPhoneToSend})`);
+      console.log(`Log ID    : ${log.id}`);
+      console.log('=======================================================================\n');
+
+      await prisma.whatsAppMessageLog.update({
+        where: { id: log.id },
+        data: {
+          status: 'SENT',
+          gatewayMessageId: mockId,
+          errorMessage: null,
+          sentAt: new Date(),
+        },
+      });
+      return {
+        success: true,
+        status: 'SENT',
+        gatewayMessageId: mockId,
+      };
+    }
+
+    const sendResult = await this.provider.sendMessage({
+      to: targetPhoneToSend,
+      message: actualMessageToSend,
+      recipientName: log.recipientName || undefined,
+      recipientUserId: log.recipientUserId || undefined,
+      messageType: log.messageType,
+      mediaUrl: log.mediaUrl || undefined,
+    });
+
+    await prisma.whatsAppMessageLog.update({
+      where: { id: log.id },
+      data: {
+        status: sendResult.status,
+        gatewayMessageId: sendResult.gatewayMessageId || null,
+        errorMessage: sendResult.error || null,
+        sentAt: sendResult.success ? new Date() : null,
+      },
+    });
+
+    return sendResult;
+  }
+
+  /**
    * Mengirim sekumpulan pesan dengan jeda waktu acak (Anti-Ban Jitter Rate Limiting)
    */
   async sendBatchMessages(

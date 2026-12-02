@@ -189,8 +189,8 @@ export function getCanonicalPhoneVariants(rawPhone: string | null | undefined): 
 }
 
 /**
- * Helper untuk memformat title sapaan orang tua secara dinamis (Bapak / Ibu / Pak/Ibu).
- * Relasi WALI diprioritaskan menggunakan `Pak/Ibu` agar tidak salah default menjadi `Bapak`
+ * Helper untuk memformat title sapaan orang tua secara dinamis (Bapak / Ibu / Bp./Ibu).
+ * Relasi WALI atau gabungan keduanya menggunakan `Bp./Ibu` agar tidak salah default menjadi `Bapak`
  * ketika gender akun WALI belum diisi spesifik.
  */
 export function formatParentSalutation(
@@ -201,6 +201,11 @@ export function formatParentSalutation(
   const cleanName = parentName.trim();
   const normalizedRel = relationshipType?.trim().toUpperCase();
 
+  // Hindari penulisan gelar ganda jika nama sudah diawali sapaan atau berbentuk "Wali ..."
+  if (/^(bp\.?\s*\/\s*ibu|bapak\s*\/\s*ibu|pak\s*\/\s*ibu|bapak|ibu)\b/i.test(cleanName)) {
+    return cleanName;
+  }
+
   if (normalizedRel === 'AYAH') {
     return `Bapak ${cleanName}`;
   }
@@ -208,7 +213,7 @@ export function formatParentSalutation(
     return `Ibu ${cleanName}`;
   }
   if (normalizedRel === 'WALI') {
-    return `Pak/Ibu ${cleanName}`;
+    return `Bp./Ibu ${cleanName}`;
   }
   if (gender === 'MALE') {
     return `Bapak ${cleanName}`;
@@ -216,12 +221,12 @@ export function formatParentSalutation(
   if (gender === 'FEMALE') {
     return `Ibu ${cleanName}`;
   }
-  return `Pak/Ibu ${cleanName}`;
+  return `Bp./Ibu ${cleanName}`;
 }
 
 /**
  * Menentukan relasi sapaan efektif untuk orang tua/wali yang memiliki satu atau lebih anak.
- * Jika seluruh relasi adalah WALI, tetap mengembalikan 'WALI' sehingga disapa `Pak/Ibu`.
+ * Jika relasi berisi WALI atau gabungan AYAH + IBU pada kontak yang sama, mengembalikan 'WALI' sehingga disapa `Bp./Ibu`.
  */
 export function resolveParentSalutationRelation(
   relations?: Array<{ relationshipType?: string | null }> | null
@@ -238,10 +243,11 @@ export function resolveParentSalutationRelation(
       return only;
     }
   }
+  if (types.has('AYAH') && types.has('IBU')) return 'WALI';
   if (types.has('AYAH') && !types.has('IBU')) return 'AYAH';
   if (types.has('IBU') && !types.has('AYAH')) return 'IBU';
   if (types.has('WALI') && !types.has('AYAH') && !types.has('IBU')) return 'WALI';
-  return null;
+  return 'WALI';
 }
 
 /**
