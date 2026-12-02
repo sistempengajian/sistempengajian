@@ -38,8 +38,14 @@ interface AnalyticsFilterBarProps {
   currentScopeId?: string;
   currentPeriod: AnalyticsPeriod;
   selectedStudentIds: string[];
+  selectedClassIds?: string[];
   isPrivacyMode: boolean;
-  onScopeChange: (type: AnalyticsScopeType, id?: string, studentIds?: string[]) => void;
+  onScopeChange: (
+    type: AnalyticsScopeType,
+    id?: string,
+    studentIds?: string[],
+    classIds?: string[]
+  ) => void;
   onPeriodChange: (period: AnalyticsPeriod) => void;
   onTogglePrivacyMode: () => void;
   onOpenPresentation?: () => void;
@@ -72,6 +78,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
   currentScopeId,
   currentPeriod,
   selectedStudentIds,
+  selectedClassIds = [],
   isPrivacyMode,
   onScopeChange,
   onPeriodChange,
@@ -83,11 +90,15 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
   const toast = useToast();
   const [isCustomStudentModalOpen, setIsCustomStudentModalOpen] = useState(false);
   const [isFilterSheetOpen, setIsFilterSheetOpen] = useState(false);
+  const [isClassDropdownOpen, setIsClassDropdownOpen] = useState(false);
+  const [classSearchQuery, setClassSearchQuery] = useState('');
+  const [draftClassIds, setDraftClassIds] = useState<string[]>([]);
   const [customSearchQuery, setCustomSearchQuery] = useState('');
   const [tempSelectedStudentIds, setTempSelectedStudentIds] = useState<string[]>(selectedStudentIds);
   const [mounted, setMounted] = useState(false);
   const customModalRef = useRef<HTMLDivElement>(null);
   const filterSheetRef = useRef<HTMLDivElement>(null);
+  const classDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMounted(true);
@@ -97,21 +108,76 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
   useFocusTrap(isFilterSheetOpen && !isCustomStudentModalOpen, filterSheetRef, () => setIsFilterSheetOpen(false));
   useFocusTrap(isCustomStudentModalOpen, customModalRef, () => setIsCustomStudentModalOpen(false));
 
-  // Get active items according to selected scope type
+  // Daftar opsi kelas untuk mode multi-select (HOMEROOM_ALL vs CLASS)
+  const classSelectionPool = React.useMemo(() => {
+    if (currentScopeType === 'HOMEROOM_ALL') {
+      return (filterOptions.homeroomClasses || []).map((c) => ({
+        id: c.id,
+        name: c.name,
+        subtitle: `${c.generationName || 'Jenjang'} • ${c.organizationName || 'Kelompok'}`,
+        count: c.studentCount,
+        isHomeroom: true,
+        isTeachingHistory: false,
+      }));
+    }
+    return filterOptions.classes.map((c) => ({
+      id: c.id,
+      name: c.name,
+      subtitle: c.subtitle || '',
+      count: c.count || 0,
+      isHomeroom: Boolean(c.isHomeroom),
+      isTeachingHistory: Boolean(c.isTeachingHistory),
+    }));
+  }, [currentScopeType, filterOptions.homeroomClasses, filterOptions.classes]);
+
+  const effectiveSelectedClassIds = React.useMemo(() => {
+    if (currentScopeType !== 'HOMEROOM_ALL' && currentScopeType !== 'CLASS') return [];
+    const validIds = new Set(classSelectionPool.map((c) => c.id));
+    const filtered = selectedClassIds.filter((id) => validIds.has(id));
+    if (filtered.length > 0) return filtered;
+    if (currentScopeType === 'HOMEROOM_ALL') {
+      return classSelectionPool.map((c) => c.id);
+    }
+    if (currentScopeId && validIds.has(currentScopeId)) {
+      return [currentScopeId];
+    }
+    return classSelectionPool[0] ? [classSelectionPool[0].id] : [];
+  }, [currentScopeType, currentScopeId, selectedClassIds, classSelectionPool]);
+
+  useEffect(() => {
+    if (!isClassDropdownOpen && !isFilterSheetOpen) {
+      setDraftClassIds(effectiveSelectedClassIds);
+    }
+  }, [effectiveSelectedClassIds, isClassDropdownOpen, isFilterSheetOpen]);
+
+  useEffect(() => {
+    if (isClassDropdownOpen || isFilterSheetOpen) {
+      setDraftClassIds(effectiveSelectedClassIds);
+      setClassSearchQuery('');
+    }
+  }, [isClassDropdownOpen, isFilterSheetOpen, effectiveSelectedClassIds]);
+
+  useEffect(() => {
+    if (!isClassDropdownOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (classDropdownRef.current && !classDropdownRef.current.contains(e.target as Node)) {
+        setIsClassDropdownOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsClassDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isClassDropdownOpen]);
+
+  // Get active items according to selected scope type (for non-multi-class scopes)
   const getScopeItems = (): ScopeFilterOption[] => {
     switch (currentScopeType) {
-      case 'HOMEROOM_ALL':
-        return [
-          {
-            id: 'homeroom_all',
-            name: 'Semua Kelas Binaan',
-            type: 'HOMEROOM_ALL',
-            subtitle: `${filterOptions.homeroomClasses?.length || 0} Kelas Binaan Aktif`,
-            count: filterOptions.homeroomClasses?.reduce((acc, c) => acc + c.studentCount, 0) || 0,
-          },
-        ];
-      case 'CLASS':
-        return filterOptions.classes;
       case 'GENERATION':
         return filterOptions.generations;
       case 'KELOMPOK':
@@ -136,10 +202,55 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
     activePeriodLabel || PERIOD_OPTIONS.find((p) => p.id === currentPeriod)?.label || 'Periode';
 
   const hasHomeroomShortcuts = Boolean(filterOptions.homeroomClasses && filterOptions.homeroomClasses.length > 0);
+  const isPureTeacherView =
+    filterOptions.daerahs.length === 0 &&
+    filterOptions.desas.length === 0 &&
+    filterOptions.kelompoks.length === 0;
+  const hasTeacherClassShortcuts = !hasHomeroomShortcuts && isPureTeacherView && filterOptions.classes.length > 1;
   const totalHomeroomStudents =
     filterOptions.homeroomClasses?.reduce((acc, c) => acc + c.studentCount, 0) || 0;
+  const totalTeacherClassesStudents =
+    filterOptions.classes.reduce((acc, c) => acc + (c.count || 0), 0);
+
+  const selectedPoolItems = classSelectionPool.filter((c) => effectiveSelectedClassIds.includes(c.id));
+  const selectedPoolStudentsCount = selectedPoolItems.reduce((acc, c) => acc + (c.count || 0), 0);
+  const multiClassSummaryLabel =
+    selectedPoolItems.length === 0
+      ? 'Pilih Kelas...'
+      : selectedPoolItems.length === 1
+        ? `${selectedPoolItems[0].name} (${selectedPoolItems[0].count} Santri)`
+        : selectedPoolItems.length === classSelectionPool.length && classSelectionPool.length > 1
+          ? `Semua (${selectedPoolItems.length} Kelas • ${selectedPoolStudentsCount} Santri)`
+          : `${selectedPoolItems.length} Kelas Terpilih • ${selectedPoolStudentsCount} Santri`;
+
+  const handleToggleDraftClass = (classId: string) => {
+    setDraftClassIds((prev) =>
+      prev.includes(classId) ? prev.filter((id) => id !== classId) : [...prev, classId]
+    );
+  };
+
+  const handleApplyMultiClasses = (idsToApply: string[], closeSheet = false) => {
+    const validIds = new Set(classSelectionPool.map((c) => c.id));
+    const cleanIds = Array.from(new Set(idsToApply.filter((id) => validIds.has(id))));
+    if (cleanIds.length === 0) {
+      toast.warning('Pilih minimal 1 kelas untuk dianalisis.');
+      return;
+    }
+    const targetType: AnalyticsScopeType =
+      currentScopeType === 'HOMEROOM_ALL' ? 'HOMEROOM_ALL' : 'CLASS';
+    const nextId =
+      cleanIds.length === 1
+        ? cleanIds[0]
+        : targetType === 'HOMEROOM_ALL'
+          ? 'homeroom_all'
+          : 'class_multi';
+    setIsClassDropdownOpen(false);
+    if (closeSheet) setIsFilterSheetOpen(false);
+    onScopeChange(targetType, nextId, undefined, cleanIds);
+  };
 
   const handleScopeTypeSelect = (type: AnalyticsScopeType) => {
+    setIsClassDropdownOpen(false);
     if (type === 'CUSTOM') {
       setTempSelectedStudentIds(selectedStudentIds);
       setIsFilterSheetOpen(false);
@@ -147,16 +258,43 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
       return;
     }
 
+    if (type === 'HOMEROOM_ALL') {
+      const allHomeroomIds = (filterOptions.homeroomClasses || []).map((c) => c.id);
+      const nextId = allHomeroomIds.length === 1 ? allHomeroomIds[0] : 'homeroom_all';
+      onScopeChange('HOMEROOM_ALL', nextId, undefined, allHomeroomIds);
+      return;
+    }
+
+    if (type === 'CLASS') {
+      // Untuk Pengajar (non-manager) maupun guru yang memiliki kelas binaan/riwayat mengajar, default pilih seluruh kelas ajarnya sekaligus jika >=2 (maks 12 kelas)
+      const teacherOwnedClasses = filterOptions.classes.filter((c) => c.isHomeroom || c.isTeachingHistory);
+      let defaultIds: string[] = [];
+      if (isPureTeacherView && filterOptions.classes.length > 0) {
+        defaultIds = filterOptions.classes.map((c) => c.id);
+      } else if (teacherOwnedClasses.length > 0) {
+        defaultIds = teacherOwnedClasses.map((c) => c.id);
+      } else if (filterOptions.classes[0]) {
+        defaultIds = [filterOptions.classes[0].id];
+      }
+      const nextId = defaultIds.length === 1 ? defaultIds[0] : 'class_multi';
+      onScopeChange('CLASS', nextId, undefined, defaultIds);
+      return;
+    }
+
     let defaultId: string | undefined;
-    if (type === 'HOMEROOM_ALL') defaultId = 'homeroom_all';
-    else if (type === 'CLASS' && filterOptions.classes[0]) defaultId = filterOptions.classes[0].id;
-    else if (type === 'GENERATION' && filterOptions.generations[0]) defaultId = filterOptions.generations[0].id;
+    if (type === 'GENERATION' && filterOptions.generations[0]) defaultId = filterOptions.generations[0].id;
     else if (type === 'KELOMPOK' && filterOptions.kelompoks[0]) defaultId = filterOptions.kelompoks[0].id;
     else if (type === 'DESA' && filterOptions.desas[0]) defaultId = filterOptions.desas[0].id;
     else if (type === 'DAERAH' && filterOptions.daerahs[0]) defaultId = filterOptions.daerahs[0].id;
 
     onScopeChange(type, defaultId);
   };
+
+  const filteredClassPool = classSelectionPool.filter(
+    (c) =>
+      c.name.toLowerCase().includes(classSearchQuery.toLowerCase()) ||
+      c.subtitle.toLowerCase().includes(classSearchQuery.toLowerCase())
+  );
 
   const handleEntitySelect = (id: string) => {
     onScopeChange(currentScopeType, id);
@@ -251,61 +389,140 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
         }`}
       >
         <div className="flex flex-col gap-3">
-          {/* Integrated Homeroom Quick-Switch Row (desktop) */}
-          {hasHomeroomShortcuts && (
+          {/* Integrated Quick-Switch Row (desktop): Wali Kelas atau Pengajar Multi-Kelas */}
+          {(hasHomeroomShortcuts || hasTeacherClassShortcuts) && (
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2.5 border-b border-slate-100">
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0 mr-1 inline-flex items-center gap-1">
                 <GraduationCap className="w-3.5 h-3.5 text-teal-600" />
                 Pintas Kelas:
               </span>
-              <button
-                type="button"
-                onClick={() => handleScopeTypeSelect('HOMEROOM_ALL')}
-                disabled={isPending}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer active:scale-95 ${
-                  currentScopeType === 'HOMEROOM_ALL'
-                    ? 'bg-gradient-to-r from-teal-600 to-emerald-600 text-white shadow-2xs ring-2 ring-teal-500/20'
-                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/80'
-                }`}
-              >
-                <Sparkles
-                  className={`w-3.5 h-3.5 ${currentScopeType === 'HOMEROOM_ALL' ? 'text-amber-300' : 'text-teal-600'}`}
-                />
-                <span>Semua Kelas Binaan</span>
-                <span
-                  className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[11px] font-mono font-bold ${
-                    currentScopeType === 'HOMEROOM_ALL' ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-600'
-                  }`}
-                >
-                  {totalHomeroomStudents}
-                </span>
-              </button>
-
-              {filterOptions.homeroomClasses!.map((cls) => {
-                const isSelected = currentScopeType === 'CLASS' && currentScopeId === cls.id;
-                return (
+              {hasHomeroomShortcuts ? (
+                <>
                   <button
-                    key={cls.id}
                     type="button"
-                    onClick={() => onScopeChange('CLASS', cls.id)}
+                    onClick={() => handleScopeTypeSelect('HOMEROOM_ALL')}
                     disabled={isPending}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer active:scale-95 ${
-                      isSelected
-                        ? 'bg-teal-600 text-white shadow-2xs ring-2 ring-teal-500/20'
+                      currentScopeType === 'HOMEROOM_ALL' &&
+                      effectiveSelectedClassIds.length === (filterOptions.homeroomClasses?.length || 0)
+                        ? 'bg-gradient-to-r from-teal-600 to-emerald-600 text-white shadow-2xs ring-2 ring-teal-500/20'
                         : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/80'
                     }`}
                   >
-                    <span>{cls.name}</span>
+                    <Sparkles
+                      className={`w-3.5 h-3.5 ${
+                        currentScopeType === 'HOMEROOM_ALL' &&
+                        effectiveSelectedClassIds.length === (filterOptions.homeroomClasses?.length || 0)
+                          ? 'text-amber-300'
+                          : 'text-teal-600'
+                      }`}
+                    />
+                    <span>Semua Kelas Binaan</span>
                     <span
                       className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[11px] font-mono font-bold ${
-                        isSelected ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-600'
+                        currentScopeType === 'HOMEROOM_ALL' &&
+                        effectiveSelectedClassIds.length === (filterOptions.homeroomClasses?.length || 0)
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200/80 text-slate-600'
                       }`}
                     >
-                      {cls.studentCount}
+                      {totalHomeroomStudents}
                     </span>
                   </button>
-                );
-              })}
+
+                  {filterOptions.homeroomClasses!.map((cls) => {
+                    const isSelected =
+                      (currentScopeType === 'CLASS' || currentScopeType === 'HOMEROOM_ALL') &&
+                      effectiveSelectedClassIds.length === 1 &&
+                      effectiveSelectedClassIds[0] === cls.id;
+                    return (
+                      <button
+                        key={cls.id}
+                        type="button"
+                        onClick={() => onScopeChange('HOMEROOM_ALL', cls.id, undefined, [cls.id])}
+                        disabled={isPending}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer active:scale-95 ${
+                          isSelected
+                            ? 'bg-teal-600 text-white shadow-2xs ring-2 ring-teal-500/20'
+                            : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/80'
+                        }`}
+                      >
+                        <span>{cls.name}</span>
+                        <span
+                          className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[11px] font-mono font-bold ${
+                            isSelected ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-600'
+                          }`}
+                        >
+                          {cls.studentCount}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleScopeTypeSelect('CLASS')}
+                    disabled={isPending}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer active:scale-95 ${
+                      currentScopeType === 'CLASS' &&
+                      effectiveSelectedClassIds.length === filterOptions.classes.length
+                        ? 'bg-gradient-to-r from-teal-600 to-emerald-600 text-white shadow-2xs ring-2 ring-teal-500/20'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/80'
+                    }`}
+                  >
+                    <Sparkles
+                      className={`w-3.5 h-3.5 ${
+                        currentScopeType === 'CLASS' &&
+                        effectiveSelectedClassIds.length === filterOptions.classes.length
+                          ? 'text-amber-300'
+                          : 'text-teal-600'
+                      }`}
+                    />
+                    <span>Semua Kelas Diajar</span>
+                    <span
+                      className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[11px] font-mono font-bold ${
+                        currentScopeType === 'CLASS' &&
+                        effectiveSelectedClassIds.length === filterOptions.classes.length
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-200/80 text-slate-600'
+                      }`}
+                    >
+                      {totalTeacherClassesStudents}
+                    </span>
+                  </button>
+
+                  {filterOptions.classes.map((cls) => {
+                    const isSelected =
+                      currentScopeType === 'CLASS' &&
+                      effectiveSelectedClassIds.length === 1 &&
+                      effectiveSelectedClassIds[0] === cls.id;
+                    return (
+                      <button
+                        key={cls.id}
+                        type="button"
+                        onClick={() => onScopeChange('CLASS', cls.id, undefined, [cls.id])}
+                        disabled={isPending}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer active:scale-95 ${
+                          isSelected
+                            ? 'bg-teal-600 text-white shadow-2xs ring-2 ring-teal-500/20'
+                            : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/80'
+                        }`}
+                      >
+                        <span>{cls.name}</span>
+                        <span
+                          className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[11px] font-mono font-bold ${
+                            isSelected ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-600'
+                          }`}
+                        >
+                          {cls.count || 0}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
             </div>
           )}
 
@@ -344,16 +561,161 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
               })}
             </div>
 
-            {currentScopeType === 'HOMEROOM_ALL' && (
-              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200/80 text-teal-800 text-xs font-semibold self-start lg:self-auto shadow-2xs">
-                <span className="w-2 h-2 rounded-full bg-teal-500 animate-pulse" />
-                <span>
-                  Semua Kelas Binaan ({filterOptions.homeroomClasses?.length || 0} Kelas • {totalHomeroomStudents} Santri)
-                </span>
+            {(currentScopeType === 'HOMEROOM_ALL' || currentScopeType === 'CLASS') && classSelectionPool.length > 0 && (
+              <div className="relative" ref={classDropdownRef}>
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => setIsClassDropdownOpen((prev) => !prev)}
+                  aria-expanded={isClassDropdownOpen}
+                  className="min-w-[240px] lg:min-w-[270px] flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-teal-50/70 hover:bg-teal-50 border border-teal-200 text-xs font-bold text-teal-900 shadow-2xs transition cursor-pointer"
+                >
+                  <span className="truncate">{multiClassSummaryLabel}</span>
+                  <ChevronDown
+                    className={`w-4 h-4 text-teal-600 shrink-0 transition-transform ${
+                      isClassDropdownOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isClassDropdownOpen && (
+                  <div className="absolute right-0 mt-1.5 w-80 sm:w-96 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl z-50 space-y-2.5">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        {currentScopeType === 'HOMEROOM_ALL'
+                          ? 'Pilih Kelas Binaan'
+                          : 'Pilih Kelas (Multi-Pilih)'}
+                      </span>
+                      <div className="flex items-center gap-2 text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setDraftClassIds(classSelectionPool.map((c) => c.id))}
+                          className="text-teal-700 hover:underline cursor-pointer"
+                        >
+                          Pilih Semua
+                        </button>
+                        {currentScopeType === 'CLASS' && hasHomeroomShortcuts && (
+                          <>
+                            <span className="text-slate-300">•</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraftClassIds(
+                                  classSelectionPool.filter((c) => c.isHomeroom).map((c) => c.id)
+                                )
+                              }
+                              className="text-emerald-700 hover:underline cursor-pointer"
+                            >
+                              Binaan
+                            </button>
+                          </>
+                        )}
+                        <span className="text-slate-300">•</span>
+                        <button
+                          type="button"
+                          onClick={() => setDraftClassIds([])}
+                          className="text-slate-500 hover:underline cursor-pointer"
+                        >
+                          Kosongkan
+                        </button>
+                      </div>
+                    </div>
+
+                    {classSelectionPool.length > 5 && (
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={classSearchQuery}
+                          onChange={(e) => setClassSearchQuery(e.target.value)}
+                          placeholder="Cari nama kelas / kelompok..."
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-teal-500"
+                        />
+                      </div>
+                    )}
+
+                    <div className="max-h-60 overflow-y-auto space-y-1 pr-0.5">
+                      {filteredClassPool.length === 0 ? (
+                        <p className="text-center text-xs text-slate-500 py-4">Kelas tidak ditemukan.</p>
+                      ) : (
+                        filteredClassPool.map((cls) => {
+                          const isChecked = draftClassIds.includes(cls.id);
+                          return (
+                            <button
+                              key={cls.id}
+                              type="button"
+                              onClick={() => handleToggleDraftClass(cls.id)}
+                              className={`w-full text-left flex items-center justify-between gap-2 p-2.5 rounded-xl border transition cursor-pointer ${
+                                isChecked
+                                  ? 'bg-teal-50/70 border-teal-300 text-teal-950'
+                                  : 'bg-white border-slate-200/80 hover:bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-xs font-bold text-slate-900 truncate">
+                                    {cls.name}
+                                  </span>
+                                  {cls.isHomeroom && currentScopeType === 'CLASS' && (
+                                    <span className="rounded-md bg-teal-100 px-1.5 py-0.5 text-[11px] font-bold text-teal-800">
+                                      Binaan
+                                    </span>
+                                  )}
+                                  {cls.isTeachingHistory && (
+                                    <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                                      Riwayat
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                  {cls.subtitle} • {cls.count} Santri
+                                </p>
+                              </div>
+                              <div
+                                className={`w-5 h-5 shrink-0 rounded-lg flex items-center justify-center border transition ${
+                                  isChecked
+                                    ? 'bg-teal-600 border-teal-600 text-white'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              >
+                                {isChecked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {draftClassIds.length} kelas dipilih
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setIsClassDropdownOpen(false)}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleApplyMultiClasses(draftClassIds, false)}
+                          className="px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-2xs cursor-pointer"
+                        >
+                          Terapkan ({draftClassIds.length})
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {currentScopeType !== 'CUSTOM' && currentScopeType !== 'HOMEROOM_ALL' && currentItems.length > 0 && (
+            {currentScopeType !== 'CUSTOM' &&
+              currentScopeType !== 'HOMEROOM_ALL' &&
+              currentScopeType !== 'CLASS' &&
+              currentItems.length > 0 && (
               <div className="min-w-[240px] lg:min-w-[260px]">
                 <CustomSelect
                   value={currentScopeId || activeItem?.id || ''}
@@ -485,50 +847,102 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
               </div>
 
               <div className="flex-1 overflow-y-auto py-4 space-y-4 pr-0.5">
-                {/* Homeroom Quick Shortcuts */}
-                {hasHomeroomShortcuts && (
+                {/* Quick Shortcuts (Mobile) */}
+                {(hasHomeroomShortcuts || hasTeacherClassShortcuts) && (
                   <div>
                     <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
-                      Pintas Kelas Binaan
+                      {hasHomeroomShortcuts ? 'Pintas Kelas Binaan' : 'Pintas Kelas Diajar'}
                     </p>
                     <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleScopeTypeSelect('HOMEROOM_ALL');
-                          setIsFilterSheetOpen(false);
-                        }}
-                        className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                          currentScopeType === 'HOMEROOM_ALL'
-                            ? 'bg-teal-600 text-white shadow-2xs'
-                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                        }`}
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>Semua Kelas ({totalHomeroomStudents})</span>
-                      </button>
-
-                      {filterOptions.homeroomClasses!.map((cls) => {
-                        const isSelected = currentScopeType === 'CLASS' && currentScopeId === cls.id;
-                        return (
+                      {hasHomeroomShortcuts ? (
+                        <>
                           <button
-                            key={cls.id}
                             type="button"
                             onClick={() => {
-                              onScopeChange('CLASS', cls.id);
+                              handleScopeTypeSelect('HOMEROOM_ALL');
                               setIsFilterSheetOpen(false);
                             }}
                             className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                              isSelected
+                              currentScopeType === 'HOMEROOM_ALL' &&
+                              effectiveSelectedClassIds.length === (filterOptions.homeroomClasses?.length || 0)
                                 ? 'bg-teal-600 text-white shadow-2xs'
                                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                             }`}
                           >
-                            <span>{cls.name}</span>
-                            <span className="font-mono text-[11px] opacity-80">({cls.studentCount})</span>
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Semua Kelas ({totalHomeroomStudents})</span>
                           </button>
-                        );
-                      })}
+
+                          {filterOptions.homeroomClasses!.map((cls) => {
+                            const isSelected =
+                              (currentScopeType === 'CLASS' || currentScopeType === 'HOMEROOM_ALL') &&
+                              effectiveSelectedClassIds.length === 1 &&
+                              effectiveSelectedClassIds[0] === cls.id;
+                            return (
+                              <button
+                                key={cls.id}
+                                type="button"
+                                onClick={() => {
+                                  onScopeChange('HOMEROOM_ALL', cls.id, undefined, [cls.id]);
+                                  setIsFilterSheetOpen(false);
+                                }}
+                                className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-teal-600 text-white shadow-2xs'
+                                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                }`}
+                              >
+                                <span>{cls.name}</span>
+                                <span className="font-mono text-[11px] opacity-80">({cls.studentCount})</span>
+                              </button>
+                            );
+                          })}
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleScopeTypeSelect('CLASS');
+                              setIsFilterSheetOpen(false);
+                            }}
+                            className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                              currentScopeType === 'CLASS' &&
+                              effectiveSelectedClassIds.length === filterOptions.classes.length
+                                ? 'bg-teal-600 text-white shadow-2xs'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            }`}
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Semua Kelas Diajar ({totalTeacherClassesStudents})</span>
+                          </button>
+
+                          {filterOptions.classes.map((cls) => {
+                            const isSelected =
+                              currentScopeType === 'CLASS' &&
+                              effectiveSelectedClassIds.length === 1 &&
+                              effectiveSelectedClassIds[0] === cls.id;
+                            return (
+                              <button
+                                key={cls.id}
+                                type="button"
+                                onClick={() => {
+                                  onScopeChange('CLASS', cls.id, undefined, [cls.id]);
+                                  setIsFilterSheetOpen(false);
+                                }}
+                                className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-teal-600 text-white shadow-2xs'
+                                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                }`}
+                              >
+                                <span>{cls.name}</span>
+                                <span className="font-mono text-[11px] opacity-80">({cls.count || 0})</span>
+                              </button>
+                            );
+                          })}
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
@@ -562,8 +976,104 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
                   </div>
                 </div>
 
-                {/* Unit Picker */}
-                {currentScopeType !== 'CUSTOM' && currentScopeType !== 'HOMEROOM_ALL' && currentItems.length > 0 && (
+                {/* Multi-Class Picker (Mobile) */}
+                {(currentScopeType === 'HOMEROOM_ALL' || currentScopeType === 'CLASS') && classSelectionPool.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        {currentScopeType === 'HOMEROOM_ALL'
+                          ? 'Pilih Kelas Binaan'
+                          : 'Pilih Kelas (Bisa > 1)'}
+                      </p>
+                      <div className="flex items-center gap-2 text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setDraftClassIds(classSelectionPool.map((c) => c.id))}
+                          className="text-teal-700 hover:underline cursor-pointer"
+                        >
+                          Semua
+                        </button>
+                        <span className="text-slate-300">•</span>
+                        <button
+                          type="button"
+                          onClick={() => setDraftClassIds([])}
+                          className="text-slate-500 hover:underline cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+
+                    {classSelectionPool.length > 5 && (
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={classSearchQuery}
+                          onChange={(e) => setClassSearchQuery(e.target.value)}
+                          placeholder="Cari kelas..."
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-teal-500"
+                        />
+                      </div>
+                    )}
+
+                    <div className="max-h-48 overflow-y-auto space-y-1.5 pr-0.5">
+                      {filteredClassPool.map((cls) => {
+                        const isChecked = draftClassIds.includes(cls.id);
+                        return (
+                          <button
+                            key={cls.id}
+                            type="button"
+                            onClick={() => handleToggleDraftClass(cls.id)}
+                            className={`w-full text-left flex items-center justify-between gap-2 p-2.5 rounded-xl border transition cursor-pointer ${
+                              isChecked
+                                ? 'bg-teal-50/70 border-teal-300 text-teal-950'
+                                : 'bg-white border-slate-200/80 text-slate-700'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-bold text-slate-900 truncate">{cls.name}</span>
+                                {cls.isTeachingHistory && (
+                                  <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                                    Riwayat
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {cls.subtitle} • {cls.count} Santri
+                              </p>
+                            </div>
+                            <div
+                              className={`w-5 h-5 shrink-0 rounded-lg flex items-center justify-center border transition ${
+                                isChecked
+                                  ? 'bg-teal-600 border-teal-600 text-white'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            >
+                              {isChecked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleApplyMultiClasses(draftClassIds, true)}
+                      disabled={isPending}
+                      className="w-full min-h-[40px] rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold transition cursor-pointer"
+                    >
+                      Terapkan Pilihan Kelas ({draftClassIds.length} Terpilih)
+                    </button>
+                  </div>
+                )}
+
+                {/* Unit Picker (Non-Class Scopes) */}
+                {currentScopeType !== 'CUSTOM' &&
+                  currentScopeType !== 'HOMEROOM_ALL' &&
+                  currentScopeType !== 'CLASS' &&
+                  currentItems.length > 0 && (
                   <div>
                     <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
                       Pilih Unit
@@ -629,7 +1139,24 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
               <div className="pt-3 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setIsFilterSheetOpen(false)}
+                  onClick={() => {
+                    if (
+                      (currentScopeType === 'HOMEROOM_ALL' || currentScopeType === 'CLASS') &&
+                      classSelectionPool.length > 0
+                    ) {
+                      const prevSorted = [...effectiveSelectedClassIds].sort().join(',');
+                      const nextSorted = [...draftClassIds].sort().join(',');
+                      if (prevSorted !== nextSorted) {
+                        if (draftClassIds.length === 0) {
+                          toast.warning('Pilih minimal 1 kelas untuk dianalisis.');
+                          return;
+                        }
+                        handleApplyMultiClasses(draftClassIds, true);
+                        return;
+                      }
+                    }
+                    setIsFilterSheetOpen(false);
+                  }}
                   className="w-full min-h-[44px] rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs transition cursor-pointer"
                 >
                   Lihat Hasil ({resolvedUnitLabel} • {resolvedPeriodLabel})

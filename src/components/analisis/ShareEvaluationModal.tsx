@@ -19,9 +19,12 @@ import {
   getStudentEvaluationLinkAction,
   sendEvaluationViaWahaAction,
 } from '@/app/(protected)/analisis/actions';
+import type { BulkEvaluationRecipientPreview } from '@/lib/whatsapp/monthlyEvaluationNotificationService';
+import { displayPhoneNumber } from '@/lib/whatsapp/utils';
 import { maskStudentName } from './privacyUtils';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import DuplicateSendConfirmModal from './DuplicateSendConfirmModal';
 
 interface ShareEvaluationModalProps {
   isOpen: boolean;
@@ -44,6 +47,12 @@ export default function ShareEvaluationModal({
   const [evaluationUrl, setEvaluationUrl] = useState('');
   const [messageText, setMessageText] = useState('');
   const [parentPhone, setParentPhone] = useState<string | null>(null);
+  const [monthLabel, setMonthLabel] = useState<string>('');
+  const [alreadySent, setAlreadySent] = useState<boolean>(false);
+  const [lastSentAt, setLastSentAt] = useState<string | undefined>(undefined);
+  const [recipients, setRecipients] = useState<BulkEvaluationRecipientPreview[]>([]);
+  const [activeRecipientKey, setActiveRecipientKey] = useState<string | undefined>(undefined);
+  const [confirmResendOpen, setConfirmResendOpen] = useState<boolean>(false);
   const [isCopied, setIsCopied] = useState(false);
   const [wahaSending, setWahaSending] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -60,20 +69,32 @@ export default function ShareEvaluationModal({
 
   const isDialogActive = Boolean(isOpen && student);
   useBodyModalLock(isDialogActive);
-  useFocusTrap(isDialogActive, modalRef, onClose);
+  useFocusTrap(isDialogActive && !confirmResendOpen, modalRef, onClose);
 
   useEffect(() => {
     if (isOpen && student) {
       setLoading(true);
       setWahaStatus(null);
       setIsCopied(false);
+      setConfirmResendOpen(false);
+      setAlreadySent(false);
+      setLastSentAt(undefined);
+      setRecipients([]);
+      setActiveRecipientKey(undefined);
 
       getStudentEvaluationLinkAction(student.studentId, targetMonth, targetYear)
         .then((res) => {
           if (res.success && 'url' in res && res.url) {
-            setEvaluationUrl(res.url);
-            setMessageText(res.messageText || '');
-            setParentPhone(res.parentPhone || student.parentPhone || null);
+            const list = 'recipients' in res && Array.isArray(res.recipients) ? res.recipients : [];
+            const primary = list.find((r) => r.hasPhone) || list[0];
+            setRecipients(list);
+            setActiveRecipientKey(primary?.recipientKey);
+            setEvaluationUrl(primary?.evaluationUrl || res.url);
+            setMessageText(primary?.messageText || res.messageText || '');
+            setParentPhone(primary?.parentPhone ?? res.parentPhone ?? student.parentPhone ?? null);
+            setMonthLabel('monthLabel' in res && res.monthLabel ? res.monthLabel : '');
+            setAlreadySent(Boolean(primary ? primary.alreadySent : 'alreadySent' in res && res.alreadySent));
+            setLastSentAt(primary ? primary.lastSentAt : 'lastSentAt' in res ? res.lastSentAt : undefined);
           } else if (!res.success && 'error' in res && res.error) {
             setWahaStatus({ sent: true, success: false, error: res.error });
           }
@@ -89,12 +110,26 @@ export default function ShareEvaluationModal({
       setEvaluationUrl('');
       setMessageText('');
       setWahaStatus(null);
+      setConfirmResendOpen(false);
+      setRecipients([]);
+      setActiveRecipientKey(undefined);
     }
   }, [isOpen, student, targetMonth, targetYear]);
 
   if (!isOpen || !student || !mounted) return null;
 
   const displayName = maskStudentName(student.fullName, isPrivacyMode);
+
+  const handleSelectRecipient = (rec: BulkEvaluationRecipientPreview) => {
+    setActiveRecipientKey(rec.recipientKey);
+    setEvaluationUrl(rec.evaluationUrl);
+    setMessageText(rec.messageText);
+    setParentPhone(rec.parentPhone);
+    setAlreadySent(rec.alreadySent);
+    setLastSentAt(rec.lastSentAt);
+    setConfirmResendOpen(false);
+    setWahaStatus(null);
+  };
 
   const handleCopy = async () => {
     if (!messageText) return;
@@ -114,16 +149,34 @@ export default function ShareEvaluationModal({
     window.open(waUrl, '_blank');
   };
 
-  const handleSendViaWaha = async () => {
+  const executeWahaSend = async (allowResend: boolean) => {
+    setConfirmResendOpen(false);
     setWahaSending(true);
     setWahaStatus(null);
 
     try {
-      const res = await sendEvaluationViaWahaAction(student.studentId, targetMonth, targetYear);
+      const res = await sendEvaluationViaWahaAction(student.studentId, targetMonth, targetYear, {
+        allowResend,
+        recipientKey: activeRecipientKey,
+      });
       if (res.success) {
+        const nowIso = new Date().toISOString();
+        setAlreadySent(true);
+        setLastSentAt(nowIso);
+        setRecipients((prev) =>
+          prev.map((r) =>
+            r.recipientKey === activeRecipientKey
+              ? { ...r, alreadySent: true, lastSentAt: nowIso }
+              : r
+          )
+        );
         setWahaStatus({ sent: true, success: true });
       } else {
-        setWahaStatus({ sent: true, success: false, error: res.error || 'Gagal mengirim pesan WAHA.' });
+        setWahaStatus({
+          sent: true,
+          success: false,
+          error: ('error' in res && res.error) || 'Gagal mengirim pesan WAHA.',
+        });
       }
     } catch (err: any) {
       setWahaStatus({
@@ -136,13 +189,36 @@ export default function ShareEvaluationModal({
     }
   };
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-fade-in font-sans"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+  const handleSendViaWaha = () => {
+    if (alreadySent) {
+      setConfirmResendOpen(true);
+      return;
+    }
+    executeWahaSend(false);
+  };
+
+  const formattedLastSentAt = lastSentAt
+    ? new Intl.DateTimeFormat('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Jakarta',
+      }).format(new Date(lastSentAt))
+    : '';
+
+  const activeRecipient =
+    recipients.find((r) => r.recipientKey === activeRecipientKey) || recipients[0];
+
+  return (
+    <>
+      {createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-fade-in font-sans"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !confirmResendOpen) onClose();
+          }}
+        >
       <div
         ref={modalRef}
         role="dialog"
@@ -160,9 +236,11 @@ export default function ShareEvaluationModal({
               <h3 id="share-eval-modal-title" className="text-sm sm:text-base font-bold text-slate-900">
                 Kirim Lembar Evaluasi via WhatsApp
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 break-words">
                 Santri: <strong className="text-slate-700">{displayName}</strong>
-                {student.className ? ` (${student.className})` : ''}
+                {student.generationName || student.className
+                  ? ` (${student.generationName || student.className})`
+                  : ''}
               </p>
             </div>
           </div>
@@ -185,12 +263,59 @@ export default function ShareEvaluationModal({
             </div>
           ) : (
             <>
+              {/* Switcher jika Santri memiliki >= 2 Kontak Orang Tua terpisah */}
+              {recipients.length > 1 && (
+                <div className="space-y-1">
+                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                    Pilih Kontak Orang Tua Tujuan:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {recipients.map((rec) => {
+                      const isActive = rec.recipientKey === activeRecipientKey;
+                      return (
+                        <button
+                          key={rec.recipientKey}
+                          type="button"
+                          onClick={() => handleSelectRecipient(rec)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                            isActive
+                              ? 'bg-teal-50 border-teal-300 text-teal-900'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span>{rec.parentSalutation}</span>
+                          {rec.parentPhone && (
+                            <span className="text-[11px] font-mono text-slate-500">
+                              ({displayPhoneNumber(rec.parentPhone)})
+                            </span>
+                          )}
+                          {rec.alreadySent && (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Indikator Ringkas Status Terkirim (Konfirmasi pindah ke Modal Terpisah) */}
+              {alreadySent && (
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-bold text-emerald-800">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    Sudah Terkirim{monthLabel ? ` (${monthLabel})` : ''}
+                    {formattedLastSentAt ? ` • ${formattedLastSentAt}` : ''}
+                  </span>
+                </div>
+              )}
+
               {/* Preview Box Pesan */}
               <div className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">
                   Format Pesan Siap Kirim (Dilengkapi Tautan Zero-Login):
                 </span>
-                <div className="p-3.5 rounded-2xl bg-emerald-50/40 border border-emerald-200/70 font-mono text-xs text-slate-800 whitespace-pre-wrap leading-relaxed select-all">
+                <div className="p-3.5 rounded-2xl bg-emerald-50/40 border border-emerald-200/70 font-mono text-xs text-slate-800 whitespace-pre-wrap break-words [overflow-wrap:anywhere] overflow-hidden leading-relaxed select-all">
                   {messageText || 'Memuat pesan...'}
                 </div>
               </div>
@@ -291,6 +416,30 @@ export default function ShareEvaluationModal({
         </div>
       </div>
     </div>,
-    document.body
+        document.body
+      )}
+
+      <DuplicateSendConfirmModal
+        isOpen={Boolean(confirmResendOpen && activeRecipient)}
+        periodLabel={monthLabel || 'periode ini'}
+        duplicates={
+          activeRecipient
+            ? [
+                {
+                  recipientKey: activeRecipient.recipientKey,
+                  parentSalutation: activeRecipient.parentSalutation,
+                  parentPhone: activeRecipient.parentPhone,
+                  lastSentAt: activeRecipient.lastSentAt,
+                  childrenCount: activeRecipient.children.length,
+                },
+              ]
+            : []
+        }
+        unsentCount={0}
+        totalSelectedCount={1}
+        onCancel={() => setConfirmResendOpen(false)}
+        onConfirmResendAll={() => executeWahaSend(true)}
+      />
+    </>
   );
 }

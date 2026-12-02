@@ -13,11 +13,13 @@ import {
   Sparkles,
   CheckCircle2,
   Shield,
+  Send,
 } from 'lucide-react';
 import { PerformerStudentItem, AnalyticsPeriod } from '@/app/(protected)/analisis/types';
 import { maskStudentName } from './privacyUtils';
 import { getJakartaDateParts } from '@/lib/analytics-ssot';
 import ShareEvaluationModal from './ShareEvaluationModal';
+import BulkShareEvaluationModal from './BulkShareEvaluationModal';
 import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 import { matchesNameQuery } from '@/lib/student-name';
 
@@ -28,6 +30,7 @@ interface StudentCohortTableProps {
   students: PerformerStudentItem[];
   isPrivacyMode: boolean;
   period?: AnalyticsPeriod;
+  scopeName?: string;
   statusFilter?: CohortFilterStatus;
   onStatusFilterChange?: (status: CohortFilterStatus) => void;
 }
@@ -36,6 +39,7 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
   students,
   isPrivacyMode,
   period = 'THIS_MONTH',
+  scopeName,
   statusFilter: controlledStatusFilter,
   onStatusFilterChange,
 }) => {
@@ -45,6 +49,7 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
   const [sortAsc, setSortAsc] = useState<boolean>(false);
   const [page, setPage] = useState<number>(1);
   const [selectedShareStudent, setSelectedShareStudent] = useState<PerformerStudentItem | null>(null);
+  const [isBulkShareOpen, setIsBulkShareOpen] = useState<boolean>(false);
   const pageSize = 10;
 
   const statusFilter = controlledStatusFilter ?? internalStatusFilter;
@@ -145,19 +150,33 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
           </p>
         </div>
 
-        {/* Search Bar */}
-        <div className="relative w-full lg:w-72">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => {
-              setSearchTerm(e.target.value);
-              setPage(1);
-            }}
-            placeholder="Cari santri / kelas..."
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-xs sm:text-sm text-slate-800 placeholder-slate-400 transition-colors focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500 shadow-2xs"
-          />
+        {/* Search Bar + Tombol Kirim Banyak WA Rapor */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
+          <div className="relative flex-1 sm:w-64 lg:w-72">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Cari santri / kelas..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-xs sm:text-sm text-slate-800 placeholder-slate-400 transition-colors focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500 shadow-2xs"
+            />
+          </div>
+
+          {!isPrivacyMode && students.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setIsBulkShareOpen(true)}
+              title="Kirim pesan WhatsApp link rapor sekaligus ke orang tua santri terpilih"
+              className="min-h-[40px] shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-2xs transition-all active:scale-95 cursor-pointer"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>Kirim WA Rapor</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -666,6 +685,20 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
         isPrivacyMode={isPrivacyMode}
         targetMonth={targetMonth}
         targetYear={targetYear}
+      />
+
+      {/* Modal Kirim Banyak Link Rapor via WhatsApp (Per Orang Tua + Anti Kirim Double) */}
+      <BulkShareEvaluationModal
+        isOpen={isBulkShareOpen}
+        onClose={() => setIsBulkShareOpen(false)}
+        studentIds={
+          filteredAndSortedStudents.length > 0
+            ? filteredAndSortedStudents.map((s) => s.studentId)
+            : students.map((s) => s.studentId)
+        }
+        initialMonth={targetMonth}
+        initialYear={targetYear}
+        scopeName={scopeName}
       />
     </div>
   );

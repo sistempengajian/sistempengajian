@@ -1,5 +1,7 @@
 'use client';
 
+import ReportQueueHeaderWidget from './ReportQueueHeaderWidget';
+
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import {
@@ -25,6 +27,8 @@ interface AppHeaderProps {
   roleCodes?: string[];
   userName?: string;
   notifications?: HeaderNotificationItem[];
+  userId?: string;
+  canMonitorReportQueue?: boolean;
 }
 
 export default function AppHeader({
@@ -32,6 +36,8 @@ export default function AppHeader({
   roleCodes = [],
   userName,
   notifications = [],
+  userId,
+  canMonitorReportQueue = false,
 }: AppHeaderProps) {
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [readIds, setReadIds] = useState<string[]>([]);
@@ -143,8 +149,13 @@ export default function AppHeader({
           </div>
         </Link>
 
-        {/* Right: Notification Popover & Minimalist Profile Link */}
+        {/* Right: Report Queue Progress Widget, Notification Popover & Minimalist Profile Link */}
         <div className="flex items-center gap-2 flex-shrink-0">
+          <ReportQueueHeaderWidget
+            userId={userId}
+            isScrolled={isScrolled}
+            canShow={canMonitorReportQueue}
+          />
           {/* Notification Menu Container */}
           <div className="relative" ref={notifRef}>
             <button

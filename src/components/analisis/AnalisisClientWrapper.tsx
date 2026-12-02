@@ -68,6 +68,15 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>(
     initialData.scopeInfo.type === 'CUSTOM' ? initialData.allStudents.map((s) => s.studentId) : []
   );
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>(
+    initialData.scopeInfo.selectedClassIds ||
+      filterOptions.defaultScope.classIds ||
+      (initialData.scopeInfo.type === 'CLASS' &&
+      initialData.scopeInfo.id &&
+      initialData.scopeInfo.id !== 'class_multi'
+        ? [initialData.scopeInfo.id]
+        : [])
+  );
 
   const [isPrivacyMode, setIsPrivacyMode] = useState<boolean>(false);
   const [isPresentationOpen, setIsPresentationOpen] = useState<boolean>(false);
@@ -101,22 +110,30 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
     sScopeType: AnalyticsScopeType,
     sScopeId?: string,
     sPeriod?: AnalyticsPeriod,
-    sStudents?: string[]
+    sStudents?: string[],
+    sClassIds?: string[]
   ) => {
-    return `${sScopeType}-${sScopeId || 'none'}-${sPeriod || 'THIS_MONTH'}-${[...(sStudents || [])].sort().join(',')}`;
+    return `${sScopeType}-${sScopeId || 'none'}-${sPeriod || 'THIS_MONTH'}-${[...(sStudents || [])].sort().join(',')}-${[...(sClassIds || [])].sort().join(',')}`;
   };
 
   const [cacheMap, setCacheMap] = useState<Record<string, AnalyticsDashboardData>>({
-    [getCacheKey(initialData.scopeInfo.type, initialData.scopeInfo.id, initialPeriod)]: initialData,
+    [getCacheKey(
+      initialData.scopeInfo.type,
+      initialData.scopeInfo.id,
+      initialPeriod,
+      initialData.scopeInfo.type === 'CUSTOM' ? initialData.allStudents.map((s) => s.studentId) : [],
+      initialData.scopeInfo.selectedClassIds || filterOptions.defaultScope.classIds || []
+    )]: initialData,
   });
 
   const loadData = (
     newScopeType: AnalyticsScopeType,
     newScopeId?: string,
     newPeriod: AnalyticsPeriod = period,
-    newStudentIds: string[] = selectedStudentIds
+    newStudentIds: string[] = selectedStudentIds,
+    newClassIds: string[] = selectedClassIds
   ) => {
-    const key = getCacheKey(newScopeType, newScopeId, newPeriod, newStudentIds);
+    const key = getCacheKey(newScopeType, newScopeId, newPeriod, newStudentIds, newClassIds);
     if (cacheMap[key]) {
       setData(cacheMap[key]);
       return;
@@ -127,6 +144,8 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
         const result = await getAnalyticsDashboardData(userId, {
           scopeType: newScopeType,
           scopeId: newScopeId,
+          selectedClassIds:
+            newScopeType === 'CLASS' || newScopeType === 'HOMEROOM_ALL' ? newClassIds : undefined,
           period: newPeriod,
           customStudentIds: newStudentIds,
           roleMode,
@@ -144,19 +163,29 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
   const handleScopeChange = (
     newType: AnalyticsScopeType,
     newId?: string,
-    newStudentIds?: string[]
+    newStudentIds?: string[],
+    newClassIds?: string[]
   ) => {
     setScopeType(newType);
     setScopeId(newId);
     if (newStudentIds) {
       setSelectedStudentIds(newStudentIds);
     }
-    loadData(newType, newId, period, newStudentIds || selectedStudentIds);
+    const nextClassIds =
+      newClassIds !== undefined
+        ? newClassIds
+        : newType === 'CLASS' || newType === 'HOMEROOM_ALL'
+          ? selectedClassIds
+          : [];
+    if (newClassIds !== undefined || (newType !== 'CLASS' && newType !== 'HOMEROOM_ALL')) {
+      setSelectedClassIds(nextClassIds);
+    }
+    loadData(newType, newId, period, newStudentIds || selectedStudentIds, nextClassIds);
   };
 
   const handlePeriodChange = (newPeriod: AnalyticsPeriod) => {
     setPeriod(newPeriod);
-    loadData(scopeType, scopeId, newPeriod, selectedStudentIds);
+    loadData(scopeType, scopeId, newPeriod, selectedStudentIds, selectedClassIds);
   };
 
   const hasBenchmark = Boolean(data.benchmarkComparison && data.benchmarkComparison.length > 0);
@@ -312,6 +341,7 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
         currentScopeId={scopeId}
         currentPeriod={period}
         selectedStudentIds={selectedStudentIds}
+        selectedClassIds={selectedClassIds}
         isPrivacyMode={isPrivacyMode}
         onScopeChange={handleScopeChange}
         onPeriodChange={handlePeriodChange}
@@ -502,7 +532,7 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
                   filterOptions.classes.find((c) => c.id === unitId) ||
                   filterOptions.homeroomClasses?.find((c) => c.id === unitId);
                 if (foundClass) {
-                  handleScopeChange('CLASS', unitId);
+                  handleScopeChange('CLASS', unitId, undefined, [unitId]);
                   return;
                 }
                 const foundKelompok = filterOptions.kelompoks.find((k) => k.id === unitId);
@@ -556,6 +586,7 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
           students={data.allStudents}
           isPrivacyMode={isPrivacyMode}
           period={period}
+          scopeName={data.scopeInfo.name}
           statusFilter={cohortStatusFilter}
           onStatusFilterChange={setCohortStatusFilter}
         />

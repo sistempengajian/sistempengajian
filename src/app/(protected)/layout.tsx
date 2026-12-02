@@ -80,6 +80,14 @@ export default async function ProtectedLayout({
           roleCodes={effectiveRoleCodes}
           userName={displayName}
           notifications={notifications}
+          userId={dbUser.id}
+          canMonitorReportQueue={
+            effectiveRoleCodes.some((r) =>
+              ['ADMIN_MASTER', 'PJ_DAERAH', 'PJ_DESA', 'PJ_KELOMPOK', 'PENGAJAR', 'WALI_KELAS'].includes(r)
+            ) ||
+            roleSignals.hasHomeroomClasses ||
+            roleSignals.hasScheduleAssignments
+          }
         />
 
         {/* Global Floating Multi-Role Switcher (0px mengambil ruang halaman) */}

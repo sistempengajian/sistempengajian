@@ -24,6 +24,8 @@ export const BenchmarkComparisonTable: React.FC<BenchmarkComparisonTableProps> =
   // Aturan mutlak: eliminasi entitas yang memiliki 0 santri
   const validBenchmarks = (benchmarks || []).filter((u) => u.studentCount > 0);
   const isHomeroomAll = scopeType === 'HOMEROOM_ALL';
+  const isClassMulti = scopeType === 'CLASS';
+  const isClassComparison = isHomeroomAll || isClassMulti;
 
   if (!validBenchmarks || validBenchmarks.length === 0) {
     return (
@@ -66,12 +68,16 @@ export const BenchmarkComparisonTable: React.FC<BenchmarkComparisonTableProps> =
                 <Layers className="h-4 w-4" />
               </span>
               <h3 className="font-bold text-slate-900 text-base">
-                {isHomeroomAll ? 'Benchmark Perbandingan Kelas / Jenjang Binaan' : 'Benchmark Komparasi Antar Unit'}
+                {isHomeroomAll
+                  ? 'Benchmark Perbandingan Kelas Binaan'
+                  : isClassMulti
+                    ? 'Benchmark Perbandingan Antar Kelas Terpilih'
+                    : 'Benchmark Komparasi Antar Unit'}
               </h3>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              {isHomeroomAll
-                ? 'Komparasi langsung presensi, ketuntasan kurikulum, dan karakter antar kelas binaan Anda (hanya menampilkan kelas aktif)'
+              {isClassComparison
+                ? 'Komparasi langsung presensi, ketuntasan kurikulum, dan karakter antar kelas terpilih'
                 : 'Perbandingan performa multi-unit pembinaan dalam naungan'}
             </p>
           </div>
