@@ -131,6 +131,7 @@ prisma/client/
 .env.production.local
 .env.development.local
 
+.agents/
 .claude
 .gemini
 .gemini/antigravity
