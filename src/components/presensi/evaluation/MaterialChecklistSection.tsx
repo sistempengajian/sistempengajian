@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { getDisplayName } from '@/lib/student-name';
+import { useStickyAccordion } from '@/hooks/useStickyAccordion';
+import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 import {
   AlertCircle,
   Book,
@@ -155,7 +156,6 @@ export function MaterialChecklistSection({
   sentinelRef,
   expandedMaterialIds,
   onSetExpandedMaterialIds,
-  onToggleMaterialAccordion,
   showAllChecklistByMatId,
   onToggleShowAllChecklistForMat,
   plannedChecklistItemIds,
@@ -177,25 +177,11 @@ export function MaterialChecklistSection({
   onScoreChange,
   onItemFeedbackChange,
 }: MaterialChecklistSectionProps) {
-  const [mounted, setMounted] = useState(false);
-  const [viewportHeight, setViewportHeight] = useState(800);
   const [isFilterScopeDropdownOpen, setIsFilterScopeDropdownOpen] = useState(false);
   const [openScorePickerIds, setOpenScorePickerIds] = useState<Record<string, boolean>>({});
   const [openCompletedNoteIds, setOpenCompletedNoteIds] = useState<Record<string, boolean>>({});
-  const [isStickyHeaderVisible, setIsStickyHeaderVisible] = useState(false);
 
   const filterScopeTriggerRef = useRef<HTMLButtonElement>(null);
-  const activeCardRef = useRef<HTMLDivElement | null>(null);
-  const headerSentinelRef = useRef<HTMLDivElement | null>(null);
-  const footerSentinelRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setMounted(true);
-    const updateVh = () => setViewportHeight(window.innerHeight);
-    updateVh();
-    window.addEventListener('resize', updateVh, { passive: true });
-    return () => window.removeEventListener('resize', updateVh);
-  }, []);
 
   const getLockInfo = useCallback(
     (mat: MaterialWithChecklists) =>
@@ -233,56 +219,21 @@ export function MaterialChecklistSection({
     [filteredMaterials, getLockInfo]
   );
 
-  // Sinkronisasi kelas body `jurnal-sticky-material` (menggeser AppHeader tanpa mengubah layout flow)
-  useEffect(() => {
-    if (!mounted) return;
-    if (isStickyHeaderVisible && expandedMat) {
-      document.body.classList.add('jurnal-sticky-material');
-    } else {
-      document.body.classList.remove('jurnal-sticky-material');
-    }
-    return () => {
-      document.body.classList.remove('jurnal-sticky-material');
-    };
-  }, [mounted, isStickyHeaderVisible, expandedMat]);
+  const handleAccordionExpandedIdChange = useCallback(
+    (nextId: string | null) => {
+      onSetExpandedMaterialIds(nextId ? [nextId] : []);
+    },
+    [onSetExpandedMaterialIds]
+  );
 
-  // Pantau posisi kartu materi yang sedang terbuka untuk VS Code-style Sticky Header
-  useEffect(() => {
-    if (!expandedMatId) {
-      setIsStickyHeaderVisible(false);
-      return;
-    }
-
-    let rafId = 0;
-    const evaluateSticky = () => {
-      rafId = 0;
-      const headEl = headerSentinelRef.current;
-      const footEl = footerSentinelRef.current;
-      if (!headEl || !footEl) {
-        setIsStickyHeaderVisible(false);
-        return;
-      }
-      const headTop = headEl.getBoundingClientRect().top;
-      const footBottom = footEl.getBoundingClientRect().bottom;
-      const shouldShow = headTop < 8 && footBottom > 96;
-      setIsStickyHeaderVisible((prev) => (prev === shouldShow ? prev : shouldShow));
-    };
-
-    const scheduleEval = () => {
-      if (rafId) return;
-      rafId = requestAnimationFrame(evaluateSticky);
-    };
-
-    evaluateSticky();
-    window.addEventListener('scroll', scheduleEval, { passive: true });
-    window.addEventListener('resize', scheduleEval, { passive: true });
-
-    return () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      window.removeEventListener('scroll', scheduleEval);
-      window.removeEventListener('resize', scheduleEval);
-    };
-  }, [expandedMatId, filteredMaterials.length]);
+  const accordion = useStickyAccordion({
+    expandedId: expandedMat ? expandedMat.id : null,
+    onExpandedIdChange: handleAccordionExpandedIdChange,
+    isInputFocused,
+    trackDocumentInputFocus: false,
+    legacyBodyClass: 'jurnal-sticky-material',
+    recheckKey: filteredMaterials.length,
+  });
 
   const computeMaterialMetrics = useCallback(
     (mat: MaterialWithChecklists) => {
@@ -356,19 +307,6 @@ export function MaterialChecklistSection({
       targetProgressMap,
     ]
   );
-
-  const handleCloseExpandedAndScroll = useCallback(() => {
-    const cardEl = activeCardRef.current;
-    onSetExpandedMaterialIds([]);
-    requestAnimationFrame(() => {
-      if (cardEl) {
-        const rect = cardEl.getBoundingClientRect();
-        if (rect.top < 16 || rect.top > window.innerHeight - 100) {
-          cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
-      }
-    });
-  }, [onSetExpandedMaterialIds]);
 
   const expandedMetrics = useMemo(
     () => (expandedMat ? computeMaterialMetrics(expandedMat) : null),
@@ -569,9 +507,9 @@ export function MaterialChecklistSection({
                 type="button"
                 onClick={() => {
                   if (expandedMaterialIds.length > 0) {
-                    handleCloseExpandedAndScroll();
+                    accordion.closeAndScroll();
                   } else if (firstUnlockedMat) {
-                    onSetExpandedMaterialIds([firstUnlockedMat.id]);
+                    accordion.open(firstUnlockedMat.id);
                   }
                 }}
                 className="p-1.5 rounded-xl text-teal-700 hover:text-teal-900 bg-teal-50/70 hover:bg-teal-100/70 border border-teal-200/70 transition-colors cursor-pointer"
@@ -915,7 +853,7 @@ export function MaterialChecklistSection({
             return (
               <div
                 key={mat.id}
-                ref={isExpanded ? activeCardRef : undefined}
+                ref={accordion.getCardRef(mat.id)}
                 className={`rounded-2xl border shadow-2xs transition-colors ${
                   isExpanded
                     ? 'border-teal-300/90 bg-white ring-1 ring-teal-500/15'
@@ -932,7 +870,7 @@ export function MaterialChecklistSection({
                 >
                   <button
                     type="button"
-                    onClick={() => onToggleMaterialAccordion(mat.id)}
+                    onClick={() => accordion.toggle(mat.id)}
                     aria-expanded={isExpanded}
                     className="min-w-0 flex-1 text-left cursor-pointer select-none space-y-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 rounded-lg"
                   >
@@ -998,7 +936,7 @@ export function MaterialChecklistSection({
 
                     <button
                       type="button"
-                      onClick={() => onToggleMaterialAccordion(mat.id)}
+                      onClick={() => accordion.toggle(mat.id)}
                       aria-label={isExpanded ? `Tutup ${mat.title}` : `Buka ${mat.title}`}
                       className={`w-8 h-8 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
                         isExpanded
@@ -1012,7 +950,12 @@ export function MaterialChecklistSection({
                 </div>
 
                 {/* Sentinel Atas untuk mendeteksi kapan header melewati top layar */}
-                {isExpanded && <div ref={headerSentinelRef} className="h-0 w-full pointer-events-none" />}
+                {isExpanded && (
+                  <div
+                    ref={accordion.headerSentinelRef}
+                    className="!mt-0 h-0 w-full pointer-events-none"
+                  />
+                )}
 
                 {/* Daftar Sub-Capaian Natural Flow (Bebas Nested Scroll!) */}
                 {isExpanded && (
@@ -1366,7 +1309,10 @@ export function MaterialChecklistSection({
                       )}
 
                     {/* Sentinel Bawah untuk Sticky Header */}
-                    <div ref={footerSentinelRef} className="h-0 w-full pointer-events-none" />
+                    <div
+                      ref={accordion.footerSentinelRef}
+                      className="!mt-0 h-0 w-full pointer-events-none"
+                    />
                   </div>
                 )}
               </div>
@@ -1412,99 +1358,46 @@ export function MaterialChecklistSection({
         </div>
       )}
 
-      {/* Poin 4: VS Code-Style Sticky Material Header saat Scroll di dalam Accordion Terbuka */}
-      {mounted &&
-        isStickyHeaderVisible &&
-        expandedMat &&
-        expandedMetrics &&
-        createPortal(
-          <div className="fixed top-0 inset-x-0 z-[55] bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-sm animate-fade-in">
-            <div className="max-w-4xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 relative">
-              <div className="min-w-0 flex-1">
-                <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">{expandedMat.title}</p>
-                <p className="text-xs text-slate-500 truncate">
-                  {isBulkMode
-                    ? `Massal (${bulkSelectedStudentIds.length})`
-                    : getDisplayName(currentStudent) || 'Santri'}{' '}
-                  •{' '}
-                  <span className="font-bold text-teal-700">
-                    {expandedMetrics.completedCount}/{expandedMetrics.items.length} Tuntas
-                  </span>
-                  {expandedMetrics.averageScore > 0 ? ` • Rata ${expandedMetrics.averageScore}` : ''}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                {expandedMetrics.batchableCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onBatchCompleteMaterial(expandedMat)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold cursor-pointer"
-                    title="Tuntaskan semua capaian belum dinilai pada bab ini"
-                  >
-                    <CheckCheck className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Tuntaskan ({expandedMetrics.batchableCount})</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleCloseExpandedAndScroll}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer active:scale-95 transition-all"
-                  title="Tutup materi ini"
-                >
-                  <ChevronUp className="w-3.5 h-3.5 text-teal-300" />
-                  <span>Tutup</span>
-                </button>
-              </div>
-
-              {/* Hairline progress indicator di tepi bawah sticky header */}
-              <div className="absolute bottom-0 inset-x-0 h-[2px] bg-slate-100">
-                <div
-                  className="h-full bg-teal-500 transition-all duration-300"
-                  style={{ width: `${expandedMetrics.pct}%` }}
-                />
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {/* Poin 3: Mini Sticky Bottom Shortcut Pill untuk Menutup Accordion Terbuka (mengikuti tepi atas dock/modal) */}
-      {mounted &&
-        expandedMat &&
-        !isInputFocused &&
-        createPortal(
-          <div
-            style={
-              footerDockHeightPx > 0
-                ? {
-                    bottom: `${Math.min(
-                      footerDockHeightPx + 10,
-                      Math.max(84, viewportHeight - 52)
-                    )}px`,
-                  }
-                : undefined
-            }
-            className={`fixed inset-x-0 z-[59] pointer-events-none transition-[bottom] duration-150 ease-out ${
-              footerDockHeightPx > 0
-                ? ''
-                : 'bottom-[calc(5.25rem+env(safe-area-inset-bottom))] sm:bottom-[calc(4.75rem+env(safe-area-inset-bottom))]'
-            }`}
-          >
-            <div className="max-w-4xl mx-auto px-3 sm:px-6 flex justify-end">
-              <button
-                type="button"
-                onClick={handleCloseExpandedAndScroll}
-                className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-lg border border-slate-700/70 active:scale-95 transition-all cursor-pointer"
-                title={`Tutup materi ${expandedMat.title}`}
-              >
-                <ChevronUp className="w-3.5 h-3.5 text-teal-300" />
-                <span>Tutup Bab</span>
-              </button>
-            </div>
-          </div>,
-          document.body
-        )}
+      <StickyAccordionPortal
+        containerVariant="standard"
+        isExpanded={Boolean(expandedMat && expandedMetrics)}
+        isStickyHeaderVisible={accordion.isStickyHeaderVisible}
+        isInputFocused={accordion.isInputFocused}
+        title={expandedMat?.title ?? ''}
+        subtitle={
+          expandedMetrics ? (
+            <>
+              {isBulkMode
+                ? `Massal (${bulkSelectedStudentIds.length})`
+                : getDisplayName(currentStudent) || 'Santri'}{' '}
+              •{' '}
+              <span className="font-bold text-teal-700">
+                {expandedMetrics.completedCount}/{expandedMetrics.items.length} Tuntas
+              </span>
+              {expandedMetrics.averageScore > 0 ? ` • Rata ${expandedMetrics.averageScore}` : ''}
+            </>
+          ) : undefined
+        }
+        progressPercent={expandedMetrics?.pct}
+        headerActions={
+          expandedMat && expandedMetrics && expandedMetrics.batchableCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => onBatchCompleteMaterial(expandedMat)}
+              className="min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold cursor-pointer"
+              title="Tuntaskan semua capaian belum dinilai pada bab ini"
+            >
+              <CheckCheck className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Tuntaskan ({expandedMetrics.batchableCount})</span>
+            </button>
+          ) : null
+        }
+        headerCloseLabel="Tutup"
+        pillLabel="Tutup Bab"
+        closeAriaLabel={expandedMat ? `Tutup materi ${expandedMat.title}` : 'Tutup materi'}
+        footerDockHeightPx={footerDockHeightPx}
+        onClose={accordion.closeAndScroll}
+      />
     </div>
   );
 }

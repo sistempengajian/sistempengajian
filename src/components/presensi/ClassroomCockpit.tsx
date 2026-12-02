@@ -32,6 +32,7 @@ import {
 } from '@/app/(protected)/presensi/actions';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { acquireBodyClass, releaseBodyClass } from '@/lib/body-class-registry';
 import DynamicQrDisplay, { InitialQrPayload } from './DynamicQrDisplay';
 import ManualAttendanceSheet, { StudentAttendanceItem } from './ManualAttendanceSheet';
 import type {
@@ -245,16 +246,10 @@ export default function ClassroomCockpit({
 
   // Sembunyikan BottomNav & banner PWA saat guru aktif di tab Jurnal Nilai (tanpa mengunci scroll body)
   useEffect(() => {
-    if (!mounted) return;
-    if (isEvaluationPhase) {
-      document.body.classList.add('jurnal-mode');
-    } else {
-      document.body.classList.remove('jurnal-mode');
-      document.body.classList.remove('jurnal-sticky-material');
-    }
+    if (!mounted || !isEvaluationPhase) return;
+    acquireBodyClass('jurnal-mode');
     return () => {
-      document.body.classList.remove('jurnal-mode');
-      document.body.classList.remove('jurnal-sticky-material');
+      releaseBodyClass('jurnal-mode');
     };
   }, [mounted, isEvaluationPhase]);
 
