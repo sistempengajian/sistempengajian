@@ -13,6 +13,7 @@ import {
 } from '@/lib/whatsapp/triggers';
 import { normalizePhoneNumber } from '@/lib/whatsapp/utils';
 import { getBaseDisplayName } from '@/lib/student-name';
+import { revalidateJadwalAttendanceCaches } from '@/lib/jadwal-cache-revalidation';
 
 /**
  * Format tanggal & jam sesi lokal Indonesia
@@ -306,6 +307,8 @@ export async function submitStudentAbsenceRequest({
         },
       });
     }
+
+    revalidateJadwalAttendanceCaches([student.id], schedule.id);
 
     const { dayDate, startTime, endTime } = formatSessionDateTime(
       schedule.startTime,
@@ -778,6 +781,8 @@ export async function confirmStudentAbsenceRequest({
         },
       });
     }
+
+    revalidateJadwalAttendanceCaches([request.studentId], request.scheduleId);
 
     const { dayDate } = formatSessionDateTime(
       request.schedule.startTime,

@@ -10,6 +10,7 @@ import {
 } from '@/components/generasi/types';
 import { getEffectiveAuthUser } from '@/lib/auth';
 import { formatZodError } from '@/lib/security-utils';
+import { revalidateJadwalFormDataCache } from '@/lib/jadwal-cache-revalidation';
 
 const createGenerationSchema = z
   .object({
@@ -164,6 +165,7 @@ export async function createGeneration(
     });
 
     // Revalidasi cache
+    revalidateJadwalFormDataCache();
     revalidatePath('/generasi');
     revalidatePath('/kurikulum');
     revalidatePath('/tugas');
@@ -273,6 +275,7 @@ export async function updateGeneration(
     });
 
     // Revalidasi seluruh halaman yang menampilkan data generasi
+    revalidateJadwalFormDataCache();
     revalidatePath('/generasi');
     revalidatePath('/kurikulum');
     revalidatePath('/tugas');
@@ -369,6 +372,7 @@ export async function deleteGeneration(
       where: { id },
     });
 
+    revalidateJadwalFormDataCache();
     revalidatePath('/generasi');
     revalidatePath('/kurikulum');
     revalidatePath('/tugas');

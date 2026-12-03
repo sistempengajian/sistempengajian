@@ -13,6 +13,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { getEffectiveAuthUser } from '@/lib/auth';
+import { revalidateJadwalFormDataCache } from '@/lib/jadwal-cache-revalidation';
 import { formatZodError } from '@/lib/security-utils';
 
 const materialIdSchema = z.string().uuid('ID materi tidak valid.');
@@ -812,6 +813,7 @@ export async function createMaterial(formData: FormData) {
       },
     });
 
+    revalidateJadwalFormDataCache();
     revalidatePath('/kurikulum');
     revalidatePath('/presensi');
     revalidatePath('/dashboard');
@@ -963,6 +965,7 @@ export async function updateMaterial(formData: FormData) {
       });
     }
 
+    revalidateJadwalFormDataCache();
     revalidatePath('/kurikulum');
     revalidatePath('/presensi');
     revalidatePath('/dashboard');
@@ -1012,6 +1015,7 @@ export async function deleteMaterial(materialId: string) {
       where: { id: validatedMaterialId },
     });
 
+    revalidateJadwalFormDataCache();
     revalidatePath('/kurikulum');
     revalidatePath('/presensi');
     revalidatePath('/dashboard');

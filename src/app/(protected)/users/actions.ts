@@ -499,6 +499,7 @@ export async function createUser(input: CreateUserInput) {
 
     await invalidateUserProfileCache(createdUser.id);
     revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
+    revalidateTag(CACHE_TAGS.JADWAL_FORM_DATA);
     revalidatePath('/users');
     revalidatePath('/dashboard');
 
@@ -722,6 +723,8 @@ export async function updateUser(userId: string, input: UpdateUserInput) {
 
     await invalidateUserProfileCache(userId);
     revalidateTag(CACHE_TAGS.upcomingScheduleUser(userId));
+    revalidateTag(CACHE_TAGS.JADWAL_FORM_DATA);
+    revalidateTag(CACHE_TAGS.JADWAL_PAGE);
     revalidatePath('/users');
     revalidatePath(`/users/${userId}/edit`);
     revalidatePath('/dashboard');
@@ -968,6 +971,7 @@ export async function linkParentChild(
 
     await invalidateUserProfileCache(studentUserId, parentUserId);
     revalidateTag(CACHE_TAGS.upcomingScheduleUser(parentUserId));
+    revalidateTag(CACHE_TAGS.JADWAL_PAGE);
     revalidatePath('/users');
     revalidatePath('/dashboard');
     return { success: true, message: 'Santri berhasil ditautkan ke akun orang tua.' };
@@ -1001,6 +1005,7 @@ export async function unlinkParentChild(relationId: string) {
       deletedRelation.parentUserId
     );
     revalidateTag(CACHE_TAGS.upcomingScheduleUser(deletedRelation.parentUserId));
+    revalidateTag(CACHE_TAGS.JADWAL_PAGE);
     revalidatePath('/users');
     revalidatePath('/dashboard');
     return { success: true, message: 'Hubungan tautan orang tua berhasil diputuskan.' };
@@ -1154,6 +1159,7 @@ export async function deleteUser(userId: string) {
 
     await invalidateUserProfileCache(userId);
     revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
+    revalidateTag(CACHE_TAGS.JADWAL_FORM_DATA);
     revalidatePath('/users');
     revalidatePath('/dashboard');
 

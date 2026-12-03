@@ -6,6 +6,10 @@ import prisma from '@/lib/prisma';
 import { getEffectiveAuthUser } from '@/lib/auth';
 import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import { CACHE_TAGS, invalidateUserProfileCache } from '@/lib/cache';
+import {
+  revalidateJadwalAttendanceCaches,
+  revalidateJadwalScheduleCaches,
+} from '@/lib/jadwal-cache-revalidation';
 import { formatZodError } from '@/lib/security-utils';
 import {
   generateSessionSecret,
@@ -645,9 +649,8 @@ export async function getOrOpenSession(scheduleId: string, cutoffMinutes?: numbe
     },
   });
 
-  revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
+  revalidateJadwalScheduleCaches({ scheduleId: parsedScheduleId.data });
   revalidatePath('/presensi');
-  revalidatePath(`/jadwal/${parsedScheduleId.data}`);
   return {
     success: true,
     sessionId: session.id,
@@ -760,10 +763,9 @@ export async function closeAttendanceSession(sessionId: string) {
     data: { status: 'COMPLETED' },
   });
 
-  revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
+  revalidateJadwalScheduleCaches({ scheduleId: session.scheduleId });
   revalidatePath('/presensi');
   revalidatePath('/laporan');
-  revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
   return { success: true, message: 'Sesi presensi berhasil ditutup.' };
@@ -812,10 +814,9 @@ export async function reopenAttendanceSession(sessionId: string) {
     data: { status: 'ACTIVE' },
   });
 
-  revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
+  revalidateJadwalScheduleCaches({ scheduleId: session.scheduleId });
   revalidatePath('/presensi');
   revalidatePath('/laporan');
-  revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
   revalidatePath(`/jadwal/${session.scheduleId}`);
@@ -963,12 +964,12 @@ export async function submitStudentQrScan(rawContent: string, scheduleId: string
   });
 
   await invalidateUserProfileCache(effectiveUserId, authUser.id);
+  revalidateJadwalAttendanceCaches([effectiveUserId], scheduleId);
   revalidatePath('/presensi');
   revalidatePath('/laporan');
   revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
-  revalidatePath(`/jadwal/${scheduleId}`);
 
   void recordUiTelemetryServer(
     { type: 'QR_SCAN_OUTCOME', outcome: 'SUCCESS', context: 'STUDENT', deviceFamily: 'Unknown', route: '/presensi' },
@@ -1168,12 +1169,12 @@ export async function submitParentQrScan(rawContent: string, scheduleId: string,
   });
 
   await invalidateUserProfileCache(studentId, effectiveUserId, authUser.id);
+  revalidateJadwalAttendanceCaches([studentId], scheduleId);
   revalidatePath('/presensi');
   revalidatePath('/laporan');
   revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
-  revalidatePath(`/jadwal/${scheduleId}`);
 
   void recordUiTelemetryServer(
     { type: 'QR_SCAN_OUTCOME', outcome: 'SUCCESS', context: 'PARENT', deviceFamily: 'Unknown', route: '/presensi' },
@@ -1267,12 +1268,12 @@ export async function recordManualAttendance(
     },
   });
 
+  revalidateJadwalAttendanceCaches([studentId], session.scheduleId);
   revalidatePath('/presensi');
   revalidatePath('/laporan');
   revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
-  revalidatePath(`/jadwal/${session.scheduleId}`);
   return { success: true, record };
 }
 
@@ -1352,12 +1353,12 @@ export async function markAllPresent(sessionId: string, studentIds: string[]) {
     );
   }
 
+  revalidateJadwalAttendanceCaches(validStudentIds, session.scheduleId);
   revalidatePath('/presensi');
   revalidatePath('/laporan');
   revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
-  revalidatePath(`/jadwal/${session.scheduleId}`);
   return { success: true, count: validStudentIds.length };
 }
 
@@ -1543,12 +1544,12 @@ export async function recordBatchCardScan(sessionId: string, cardQrContent: stri
   });
 
   await invalidateUserProfileCache(student.id);
+  revalidateJadwalAttendanceCaches([student.id], session.scheduleId);
   revalidatePath('/presensi');
   revalidatePath('/laporan');
   revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
-  revalidatePath(`/jadwal/${session.scheduleId}`);
   return {
     success: true,
     alreadyCheckedIn: false,
@@ -2601,12 +2602,12 @@ export async function submitParentAbsenceRequest({
     },
   });
 
+  revalidateJadwalAttendanceCaches([studentId], scheduleId);
   revalidatePath('/presensi');
   revalidatePath('/laporan');
   revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
-  revalidatePath(`/jadwal/${scheduleId}`);
 
   return {
     success: true,
@@ -2704,14 +2705,15 @@ export async function verifyAbsenceConfirmation({
     },
   });
 
+  revalidateJadwalAttendanceCaches(
+    [confirmation.studentId],
+    confirmation.attendanceRecord?.session?.scheduleId
+  );
   revalidatePath('/presensi');
   revalidatePath('/laporan');
   revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
-  if (confirmation.attendanceRecord?.session?.scheduleId) {
-    revalidatePath(`/jadwal/${confirmation.attendanceRecord.session.scheduleId}`);
-  }
 
   return {
     success: true,
@@ -2766,14 +2768,12 @@ export async function cancelParentAbsenceRequest(confirmationId: string) {
     where: { id: recordId },
   });
 
+  revalidateJadwalAttendanceCaches([confirmation.studentId], scheduleId);
   revalidatePath('/presensi');
   revalidatePath('/laporan');
   revalidatePath('/dashboard');
   revalidatePath('/kelas');
   revalidatePath('/analisis');
-  if (scheduleId) {
-    revalidatePath(`/jadwal/${scheduleId}`);
-  }
 
   return {
     success: true,

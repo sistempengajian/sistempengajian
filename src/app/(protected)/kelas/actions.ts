@@ -200,6 +200,7 @@ export async function createClass(
 
     await invalidateUserProfileCache(cleanTeacherId);
     revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
+    revalidateTag(CACHE_TAGS.JADWAL_FORM_DATA);
     revalidatePath('/kelas');
     revalidatePath('/dashboard');
     return { success: true, message: `Kelas "${name}" berhasil dibuat.` };
@@ -385,6 +386,7 @@ export async function updateClass(
 
     await invalidateUserProfileCache(oldHomeroomTeacherId, cleanTeacherId);
     revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
+    revalidateTag(CACHE_TAGS.JADWAL_FORM_DATA);
     revalidatePath('/kelas');
     revalidatePath(`/kelas/${classId}`);
     revalidatePath('/dashboard');
@@ -506,6 +508,7 @@ export async function deleteClass(
 
     await invalidateUserProfileCache(targetClass.homeroomTeacherId);
     revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
+    revalidateTag(CACHE_TAGS.JADWAL_FORM_DATA);
     revalidatePath('/kelas');
     revalidatePath('/dashboard');
     return { success: true, message: `Kelas "${targetClass.name}" berhasil dihapus secara permanen.` };

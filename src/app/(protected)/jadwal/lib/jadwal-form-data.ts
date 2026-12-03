@@ -1,4 +1,6 @@
+import { unstable_cache } from 'next/cache';
 import prisma from '@/lib/prisma';
+import { CACHE_TAGS } from '@/lib/cache';
 import { getScopedOrganizationIds } from '@/lib/scoped-access';
 import { UserRole, type TierLevel } from '@prisma/client';
 
@@ -84,7 +86,46 @@ export interface FetchJadwalFormDataParams {
  * Mengambil seluruh data referensi untuk modal Buat/Edit/Badal Jadwal secara aman
  * sesuai hierarki organisasi pengguna serta menghitung jumlah santri aktif tiap kelas.
  */
-export async function fetchJadwalFormData({
+export async function fetchJadwalFormData(
+  params: FetchJadwalFormDataParams
+): Promise<JadwalFormDataResult> {
+  if (!params.needFormData && !params.needTeachersOnly) {
+    return {
+      teachers: [],
+      classes: [],
+      materials: [],
+      generations: [],
+      scopedOrganizations: [],
+    };
+  }
+
+  const normalizedRolesKey = [...params.roleCodes].sort().join(',');
+  const precomputedKey =
+    params.precomputedManagerScopedOrgIds !== undefined &&
+    params.precomputedManagerScopedOrgIds !== null
+      ? [...params.precomputedManagerScopedOrgIds].sort().join(',')
+      : String(params.precomputedManagerScopedOrgIds);
+
+  return unstable_cache(
+    () => executeFetchJadwalFormData(params),
+    [
+      'jadwal:form-data:v1',
+      String(params.needFormData),
+      String(Boolean(params.needTeachersOnly)),
+      normalizedRolesKey,
+      params.userOrgId || 'none',
+      params.userId || 'anon',
+      precomputedKey,
+      params.fallbackScheduleOrgId || 'none',
+    ],
+    {
+      revalidate: 600,
+      tags: [CACHE_TAGS.JADWAL_FORM_DATA],
+    }
+  )();
+}
+
+async function executeFetchJadwalFormData({
   needFormData,
   needTeachersOnly = false,
   roleCodes,

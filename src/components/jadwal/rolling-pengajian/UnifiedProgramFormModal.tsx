@@ -1891,7 +1891,7 @@ export default function UnifiedProgramFormModal({
                   disabled={isPending}
                   className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  {isPending ? 'Menyimpan...' : 'Simpan Program'}
+                  {isPending ? 'Menyimpan...' : 'Simpan'}
                 </button>
                 <button
                   type="button"
@@ -1904,7 +1904,7 @@ export default function UnifiedProgramFormModal({
                   ) : (
                     <Sparkles className="w-4 h-4" />
                   )}
-                  <span>Simpan &amp; Generate →</span>
+                  <span>Generate →</span>
                 </button>
               </div>
             </div>

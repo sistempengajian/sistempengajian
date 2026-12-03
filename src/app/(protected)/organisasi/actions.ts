@@ -13,6 +13,7 @@ import {
   canManageOrganizationItem,
 } from '@/lib/scoped-access';
 import { getEffectiveAuthUser } from '@/lib/auth';
+import { revalidateJadwalFormDataCache } from '@/lib/jadwal-cache-revalidation';
 import { formatZodError } from '@/lib/security-utils';
 
 const createOrgSchema = z.object({
@@ -178,6 +179,7 @@ export async function createOrganization(
     });
 
     revalidatePath('/organisasi');
+    revalidateJadwalFormDataCache();
     revalidatePath('/dashboard');
     revalidatePath('/kurikulum');
     revalidatePath('/jadwal');
@@ -366,6 +368,7 @@ export async function updateOrganization(
     });
 
     revalidatePath('/organisasi');
+    revalidateJadwalFormDataCache();
     revalidatePath('/dashboard');
     revalidatePath('/kurikulum');
     revalidatePath('/jadwal');
@@ -500,6 +503,7 @@ export async function deleteOrganization(
     });
 
     revalidatePath('/organisasi');
+    revalidateJadwalFormDataCache();
     revalidatePath('/dashboard');
     revalidatePath('/kurikulum');
     revalidatePath('/jadwal');
