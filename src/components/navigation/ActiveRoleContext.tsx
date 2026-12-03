@@ -23,6 +23,7 @@ import {
 import { trackRoleSwitch } from '@/lib/telemetry-client';
 
 interface ActiveRoleContextValue {
+  userId?: string;
   activeRole: RoleTabId;
   availableRoles: GlobalRoleItem[];
   isRoleSwitching: boolean;
@@ -75,10 +76,12 @@ function RoleQuerySync({
 }
 
 export function ActiveRoleProvider({
+  userId,
   initialActiveRole,
   availableRoles,
   children,
 }: {
+  userId?: string;
   initialActiveRole: RoleTabId;
   availableRoles: GlobalRoleItem[];
   children: React.ReactNode;
@@ -162,13 +165,14 @@ export function ActiveRoleProvider({
 
   const contextValue = useMemo<ActiveRoleContextValue>(
     () => ({
+      userId,
       activeRole,
       availableRoles,
       isRoleSwitching: isPending,
       peekTrigger,
       switchGlobalRole,
     }),
-    [activeRole, availableRoles, isPending, peekTrigger, switchGlobalRole]
+    [userId, activeRole, availableRoles, isPending, peekTrigger, switchGlobalRole]
   );
 
   return (

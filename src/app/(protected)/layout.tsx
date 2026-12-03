@@ -57,6 +57,7 @@ export default async function ProtectedLayout({
 
   return (
     <ActiveRoleProvider
+      userId={dbUser.id}
       initialActiveRole={activeRole}
       availableRoles={availableRoles}
     >
