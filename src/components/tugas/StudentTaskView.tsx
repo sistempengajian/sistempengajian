@@ -14,6 +14,10 @@ import {
 import { TaskType, SubmissionStatus } from '@prisma/client';
 import TaskListCard from './list/TaskListCard';
 import { parseAssignmentConfig, AssignmentConfig } from '@/lib/assignmentConfig';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf } from '@/lib/filter-storage';
+
+const VALID_STUDENT_TASK_TABS = ['ALL', 'UNSUBMITTED', 'NEED_PARENT', 'COMPLETED'] as const;
 
 export interface StudentTaskItem {
   id: string;
@@ -59,6 +63,18 @@ interface StudentTaskViewProps {
 export default function StudentTaskView({ assignments, studentName }: StudentTaskViewProps) {
   const [activeTab, setActiveTab] = useState<'ALL' | 'UNSUBMITTED' | 'NEED_PARENT' | 'COMPLETED'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+
+  usePersistedSessionFilters<{
+    activeTab: 'ALL' | 'UNSUBMITTED' | 'NEED_PARENT' | 'COMPLETED';
+    searchQuery: string;
+  }>({
+    scopeKey: 'tugas:student',
+    currentState: { activeTab, searchQuery },
+    onRestore: (saved) => {
+      if (isOneOf(saved.activeTab, VALID_STUDENT_TASK_TABS)) setActiveTab(saved.activeTab);
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+    },
+  });
 
   // Parsed assignments with config
   const enrichedAssignments = assignments.map((task) => ({

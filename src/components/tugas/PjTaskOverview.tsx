@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { TaskType } from '@prisma/client';
 import TaskListCard from './list/TaskListCard';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
 
 export interface PjAssignmentItem {
   id: string;
@@ -53,6 +54,14 @@ export default function PjTaskOverview({
   organizationName = 'Wilayah',
 }: PjTaskOverviewProps) {
   const [search, setSearch] = useState('');
+
+  usePersistedSessionFilters<{ search: string }>({
+    scopeKey: 'tugas:manage',
+    currentState: { search },
+    onRestore: (saved) => {
+      if (typeof saved.search === 'string') setSearch(saved.search);
+    },
+  });
 
   const filtered = assignments.filter((a) =>
     a.title.toLowerCase().includes(search.toLowerCase()) ||

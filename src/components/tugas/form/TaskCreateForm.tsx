@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import {
+  BookmarkCheck,
   Calendar,
   Clock,
   Award,
@@ -20,7 +20,6 @@ import {
   Check,
   AlertCircle,
   Plus,
-  ArrowLeft,
   Loader2,
   Image as ImageIcon,
   Link as LinkIcon,
@@ -36,6 +35,17 @@ import TargetAudienceModal, { StudentOption, GenerationOption, ClassOption } fro
 import CurriculumMaterialModal, { CurriculumMaterialItem } from './CurriculumMaterialModal';
 import ManageGradersModal, { TeacherGraderOption } from './ManageGradersModal';
 import TaskDetailLayout from '../detail/TaskDetailLayout';
+import DraftExitConfirmModal from '@/components/ui/DraftExitConfirmModal';
+import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
+import { useToast } from '@/components/ui/Toast';
+import { useUnsavedNavigationGuard } from '@/hooks/useUnsavedNavigationGuard';
+import {
+  formatDraftSavedTime,
+  readDraft,
+  removeDraft,
+  writeDraft,
+} from '@/lib/draft-storage';
+import { filterValidIds, isOneOf } from '@/lib/filter-storage';
 import { compressImageToWebP, fileToDataUrl } from '@/lib/imageCompressor';
 import {
   DEFAULT_CHECKLIST_ITEMS,
@@ -45,6 +55,38 @@ import {
   AssignmentConfig,
   AssignmentLinkAttachment,
 } from '@/lib/assignmentConfig';
+
+const TASK_CREATE_DRAFT_SCOPE = 'tugas_create';
+
+const VALID_TASK_TYPES: readonly TaskType[] = [
+  TaskType.AUDIO_MEMORIZATION,
+  TaskType.DAILY_HABIT,
+  TaskType.QUIZ_ONLINE,
+  TaskType.WRITTEN_SUBMISSION,
+];
+const VALID_OVERDUE_ACTIONS: readonly OverdueAction[] = ['LOCK', 'ALLOW_WITH_PENALTY'];
+
+interface TaskCreateDraft {
+  title: string;
+  description: string;
+  taskType: TaskType;
+  targetGenerationIds: string[];
+  targetStudentIds: string[];
+  selectedMaterialId: string | null;
+  hasDeadline: boolean;
+  dueDate: string;
+  overdueAction: OverdueAction;
+  penaltyPercentage: number;
+  pointsReward: number;
+  parentBonusPoints: number;
+  requiresParentVerification: boolean;
+  attachmentPhotos: string[];
+  attachmentLinks: AssignmentLinkAttachment[];
+  assistantGraderIds: string[];
+  checklistItems: string[];
+  quizQuestions: QuizQuestion[];
+  savedAt: number;
+}
 
 interface TaskCreateFormProps {
   availableGenerations?: GenerationOption[];
@@ -116,6 +158,286 @@ export default function TaskCreateForm({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const toast = useToast();
+  const activeRoleCtx = useActiveRole();
+  const storageUserId = activeRoleCtx?.userId;
+
+  const [hasHydratedDraft, setHasHydratedDraft] = useState(false);
+  const [restoredDraftAt, setRestoredDraftAt] = useState<number | null>(null);
+  const [lastDraftSavedAt, setLastDraftSavedAt] = useState<number | null>(null);
+  const quotaWarnedRef = useRef(false);
+
+  const hasDraftableFields = useMemo(() => {
+    const hasModifiedChecklist =
+      taskType === TaskType.DAILY_HABIT &&
+      (checklistItems.length !== DEFAULT_CHECKLIST_ITEMS.length ||
+        checklistItems.some((item, idx) => item !== DEFAULT_CHECKLIST_ITEMS[idx]));
+    const hasModifiedQuiz =
+      taskType === TaskType.QUIZ_ONLINE &&
+      (quizQuestions.length > 1 ||
+        quizQuestions.some(
+          (q) =>
+            q.question.trim().length > 0 ||
+            q.options.some((opt) => opt.trim().length > 0) ||
+            q.correctAnswerIndex !== 0
+        ));
+
+    return (
+      title.trim().length > 0 ||
+      description.trim().length > 0 ||
+      taskType !== TaskType.AUDIO_MEMORIZATION ||
+      targetGenerationIds.length > 0 ||
+      targetStudentIds.length > 0 ||
+      selectedMaterial !== null ||
+      hasDeadline ||
+      dueDate !== '' ||
+      overdueAction !== 'LOCK' ||
+      penaltyPercentage !== 25 ||
+      pointsReward !== 20 ||
+      parentBonusPoints !== 10 ||
+      !requiresParentVerification ||
+      attachmentPhotos.length > 0 ||
+      attachmentLinks.length > 0 ||
+      assistantGraderIds.length > 0 ||
+      hasModifiedChecklist ||
+      hasModifiedQuiz
+    );
+  }, [
+    title,
+    description,
+    taskType,
+    targetGenerationIds,
+    targetStudentIds,
+    selectedMaterial,
+    hasDeadline,
+    dueDate,
+    overdueAction,
+    penaltyPercentage,
+    pointsReward,
+    parentBonusPoints,
+    requiresParentVerification,
+    attachmentPhotos,
+    attachmentLinks,
+    assistantGraderIds,
+    checklistItems,
+    quizQuestions,
+  ]);
+
+  const buildDraftPayload = useCallback(
+    (): TaskCreateDraft => ({
+      title,
+      description,
+      taskType,
+      targetGenerationIds,
+      targetStudentIds,
+      selectedMaterialId: selectedMaterial?.id || null,
+      hasDeadline,
+      dueDate,
+      overdueAction,
+      penaltyPercentage,
+      pointsReward,
+      parentBonusPoints,
+      requiresParentVerification,
+      attachmentPhotos,
+      attachmentLinks,
+      assistantGraderIds,
+      checklistItems,
+      quizQuestions,
+      savedAt: Date.now(),
+    }),
+    [
+      title,
+      description,
+      taskType,
+      targetGenerationIds,
+      targetStudentIds,
+      selectedMaterial,
+      hasDeadline,
+      dueDate,
+      overdueAction,
+      penaltyPercentage,
+      pointsReward,
+      parentBonusPoints,
+      requiresParentVerification,
+      attachmentPhotos,
+      attachmentLinks,
+      assistantGraderIds,
+      checklistItems,
+      quizQuestions,
+    ]
+  );
+
+  const persistDraftNow = useCallback(
+    (silent = true): boolean => {
+      const payload = buildDraftPayload();
+      let res = writeDraft<TaskCreateDraft>(TASK_CREATE_DRAFT_SCOPE, payload, storageUserId);
+      if (!res.ok && res.quotaExceeded && payload.attachmentPhotos.length > 0) {
+        res = writeDraft<TaskCreateDraft>(
+          TASK_CREATE_DRAFT_SCOPE,
+          { ...payload, attachmentPhotos: [] },
+          storageUserId
+        );
+        if (res.ok && !quotaWarnedRef.current) {
+          quotaWarnedRef.current = true;
+          toast.info(
+            'Foto lampiran terlalu besar untuk draft lokal; teks dan pengaturan tugas tetap tersimpan.'
+          );
+        }
+      }
+      if (res.ok) {
+        setLastDraftSavedAt(payload.savedAt);
+        if (!silent) {
+          toast.success('Draft tugas tersimpan sementara.');
+        }
+      }
+      return res.ok;
+    },
+    [buildDraftPayload, storageUserId, toast]
+  );
+
+  const resetFormAndClearDraft = useCallback(() => {
+    removeDraft(TASK_CREATE_DRAFT_SCOPE, storageUserId);
+    setTitle('');
+    setDescription('');
+    setTaskType(TaskType.AUDIO_MEMORIZATION);
+    setTargetGenerationIds([]);
+    setTargetStudentIds([]);
+    setSelectedMaterial(null);
+    setHasDeadline(false);
+    setDueDate('');
+    setOverdueAction('LOCK');
+    setPenaltyPercentage(25);
+    setPointsReward(20);
+    setParentBonusPoints(10);
+    setRequiresParentVerification(true);
+    setAttachmentPhotos([]);
+    setAttachmentLinks([]);
+    setAssistantGraderIds([]);
+    setChecklistItems([...DEFAULT_CHECKLIST_ITEMS]);
+    setQuizQuestions([
+      {
+        id: 'q_1',
+        question: '',
+        options: ['', '', '', ''],
+        correctAnswerIndex: 0,
+      },
+    ]);
+    setRestoredDraftAt(null);
+    setLastDraftSavedAt(null);
+    setErrorMessage(null);
+  }, [storageUserId]);
+
+  // Muat draft tugas tersimpan setelah komponen mount di client
+  useEffect(() => {
+    const saved = readDraft<TaskCreateDraft>(TASK_CREATE_DRAFT_SCOPE, storageUserId);
+    if (saved) {
+      if (typeof saved.title === 'string') setTitle(saved.title);
+      if (typeof saved.description === 'string') setDescription(saved.description);
+      if (isOneOf(saved.taskType, VALID_TASK_TYPES)) setTaskType(saved.taskType);
+
+      const allowedGenIds = effectiveGenerations.map((g) => g.id);
+      setTargetGenerationIds(filterValidIds(saved.targetGenerationIds, allowedGenIds));
+
+      const allowedStudentIds = availableStudents.map((s) => s.id);
+      setTargetStudentIds(filterValidIds(saved.targetStudentIds, allowedStudentIds));
+
+      if (typeof saved.selectedMaterialId === 'string') {
+        const matchedMat =
+          availableMaterials.find((m) => m.id === saved.selectedMaterialId) || null;
+        setSelectedMaterial(matchedMat);
+      }
+
+      if (typeof saved.hasDeadline === 'boolean') setHasDeadline(saved.hasDeadline);
+      if (typeof saved.dueDate === 'string') setDueDate(saved.dueDate);
+      if (isOneOf(saved.overdueAction, VALID_OVERDUE_ACTIONS)) {
+        setOverdueAction(saved.overdueAction);
+      }
+      if (typeof saved.penaltyPercentage === 'number' && Number.isFinite(saved.penaltyPercentage)) {
+        setPenaltyPercentage(saved.penaltyPercentage);
+      }
+      if (typeof saved.pointsReward === 'number' && Number.isFinite(saved.pointsReward)) {
+        setPointsReward(saved.pointsReward);
+      }
+      if (
+        typeof saved.parentBonusPoints === 'number' &&
+        Number.isFinite(saved.parentBonusPoints)
+      ) {
+        setParentBonusPoints(saved.parentBonusPoints);
+      }
+      if (typeof saved.requiresParentVerification === 'boolean') {
+        setRequiresParentVerification(saved.requiresParentVerification);
+      }
+      if (Array.isArray(saved.attachmentPhotos)) {
+        setAttachmentPhotos(saved.attachmentPhotos.filter((p): p is string => typeof p === 'string'));
+      }
+      if (Array.isArray(saved.attachmentLinks)) {
+        setAttachmentLinks(
+          saved.attachmentLinks.filter(
+            (l): l is AssignmentLinkAttachment =>
+              Boolean(l && typeof l.url === 'string' && l.url.trim().length > 0)
+          )
+        );
+      }
+      const allowedTeacherIds = availableTeachers.map((t) => t.id);
+      setAssistantGraderIds(filterValidIds(saved.assistantGraderIds, allowedTeacherIds));
+
+      if (Array.isArray(saved.checklistItems) && saved.checklistItems.length > 0) {
+        setChecklistItems(saved.checklistItems.filter((c): c is string => typeof c === 'string'));
+      }
+      if (Array.isArray(saved.quizQuestions) && saved.quizQuestions.length > 0) {
+        const validQuestions = saved.quizQuestions.filter(
+          (q): q is QuizQuestion =>
+            Boolean(
+              q &&
+                typeof q.id === 'string' &&
+                typeof q.question === 'string' &&
+                Array.isArray(q.options) &&
+                typeof q.correctAnswerIndex === 'number'
+            )
+        );
+        if (validQuestions.length > 0) setQuizQuestions(validQuestions);
+      }
+
+      const ts = typeof saved.savedAt === 'number' ? saved.savedAt : Date.now();
+      setRestoredDraftAt(ts);
+      setLastDraftSavedAt(ts);
+    }
+    setHasHydratedDraft(true);
+  }, [
+    storageUserId,
+    effectiveGenerations,
+    availableStudents,
+    availableMaterials,
+    availableTeachers,
+  ]);
+
+  // Auto-save draft lokal secara debounced (~300ms) saat field berubah
+  useEffect(() => {
+    if (!hasHydratedDraft || isSubmitting) return;
+    if (!hasDraftableFields) {
+      removeDraft(TASK_CREATE_DRAFT_SCOPE, storageUserId);
+      setLastDraftSavedAt(null);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      persistDraftNow(true);
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [hasHydratedDraft, isSubmitting, hasDraftableFields, storageUserId, persistDraftNow]);
+
+  const exitGuard = useUnsavedNavigationGuard({
+    when: hasDraftableFields && !isSubmitting,
+    onSaveDraft: () => {
+      persistDraftNow(false);
+    },
+    onDiscard: () => {
+      resetFormAndClearDraft();
+      toast.info('Draft tugas dihapus.');
+    },
+  });
 
   // --- HANDLER FOTO LAMPIRAN ---
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -306,6 +628,8 @@ export default function TaskCreateForm({
         setErrorMessage(res.error);
         setIsSubmitting(false);
       } else {
+        removeDraft(TASK_CREATE_DRAFT_SCOPE, storageUserId);
+        exitGuard.allowImmediateNavigation();
         router.push(res.assignmentId ? `/tugas/${res.assignmentId}` : '/tugas');
         router.refresh();
       }
@@ -316,18 +640,70 @@ export default function TaskCreateForm({
   };
 
   return (
-    <TaskDetailLayout backLabel="Kembali ke Daftar Tugas">
+    <TaskDetailLayout
+      backLabel="Kembali ke Daftar Tugas"
+      onBackClick={() => {
+        exitGuard.requestExit(() => router.push('/tugas'));
+      }}
+    >
       <form onSubmit={handleSubmit} className="space-y-6 max-w-4xl mx-auto pb-12 animate-fade-in">
         {/* Header Box */}
         <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs p-6 relative overflow-hidden">
-          <div className="relative z-10">
-            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 mb-1.5 tracking-tight">
-              Buat & Terbitkan Tugas Baru
-            </h1>
-            <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
-              Rancang penugasan pasca-pengajian, setoran hafalan mandiri, checklist amalan harian, atau kuis online interaktif untuk santri binaan Anda.
-            </p>
+          <div className="relative z-10 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div>
+              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 mb-1.5 tracking-tight">
+                Buat &amp; Terbitkan Tugas Baru
+              </h1>
+              <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
+                Rancang penugasan pasca-pengajian, setoran hafalan mandiri, checklist amalan harian, atau kuis online interaktif untuk santri binaan Anda.
+              </p>
+            </div>
+
+            {hasDraftableFields && (
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200/80 text-xs font-semibold">
+                  <BookmarkCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                  <span>
+                    {lastDraftSavedAt
+                      ? `Draft otomatis • ${formatDraftSavedTime(lastDraftSavedAt)}`
+                      : 'Menyimpan draft...'}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => exitGuard.requestExit(() => router.push('/tugas'))}
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <span>Keluar / Simpan Draft</span>
+                </button>
+              </div>
+            )}
           </div>
+
+          {restoredDraftAt && (
+            <div className="mt-4 p-3 rounded-2xl bg-amber-50/90 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+              <div className="flex items-center gap-2 min-w-0">
+                <RotateCcw className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="font-medium">
+                  Draft pengisian tugas sebelumnya dipulihkan
+                  {formatDraftSavedTime(restoredDraftAt)
+                    ? ` (terakhir disimpan pukul ${formatDraftSavedTime(restoredDraftAt)})`
+                    : ''}
+                  .
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  resetFormAndClearDraft();
+                  toast.info('Draft dihapus, form kembali kosong.');
+                }}
+                className="self-start sm:self-auto px-3 py-1 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs transition-colors cursor-pointer shrink-0"
+              >
+                Hapus Draft
+              </button>
+            </div>
+          )}
         </div>
 
         {errorMessage && (
@@ -1016,30 +1392,59 @@ export default function TaskCreateForm({
         )}
 
         {/* TOMBOL AKSI SUBMIT */}
-        <div className="p-4 bg-white rounded-3xl border border-slate-200/80 shadow-md flex items-center justify-between gap-4">
-          <Link
-            href="/tugas"
-            prefetch={true}
-            className="px-5 py-2.5 text-xs font-bold rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors"
+        <div className="p-4 bg-white rounded-3xl border border-slate-200/80 shadow-md flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => exitGuard.requestExit(() => router.push('/tugas'))}
+            className="min-h-[42px] px-5 py-2.5 text-xs font-bold rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
           >
             Batal
-          </Link>
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="px-6 py-2.5 text-xs font-bold rounded-xl bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition-all disabled:opacity-50 flex items-center gap-2"
-          >
-            {isSubmitting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Menerbitkan Tugas...</span>
-              </>
-            ) : (
-              <span>Terbitkan Tugas Sekarang</span>
-            )}
           </button>
+          <div className="flex items-center gap-2 ml-auto">
+            {hasDraftableFields && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  persistDraftNow(false);
+                  exitGuard.allowImmediateNavigation();
+                  router.push('/tugas');
+                }}
+                className="min-h-[42px] px-4 py-2.5 text-xs font-bold rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 transition-colors cursor-pointer hidden sm:inline-flex items-center gap-1.5"
+              >
+                <BookmarkCheck className="w-3.5 h-3.5" />
+                <span>Simpan Draft</span>
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="min-h-[42px] px-6 py-2.5 text-xs font-bold rounded-xl bg-teal-600 hover:bg-teal-700 text-white shadow-sm transition-all disabled:opacity-50 flex items-center gap-2 cursor-pointer"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Menerbitkan Tugas...</span>
+                </>
+              ) : (
+                <span>Terbitkan Tugas Sekarang</span>
+              )}
+            </button>
+          </div>
         </div>
       </form>
+
+      <DraftExitConfirmModal
+        isOpen={exitGuard.isExitModalOpen}
+        title="Simpan tugas sebagai draft?"
+        description="Isian tugas Anda belum diterbitkan ke santri. Pilih simpan sementara sebagai draft atau hapus perubahan sebelum keluar."
+        saveDraftHint="Simpan sementara agar bisa dilanjutkan di halaman Buat Tugas"
+        discardHint="Hapus semua isian tugas & draft yang belum diterbitkan"
+        continueLabel="Teruskan Mengedit"
+        onSaveDraft={exitGuard.confirmSaveDraft}
+        onDiscard={exitGuard.confirmDiscard}
+        onContinueEditing={exitGuard.cancelExit}
+      />
 
       {/* Target Audience Modal */}
       <TargetAudienceModal

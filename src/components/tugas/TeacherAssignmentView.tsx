@@ -19,6 +19,11 @@ import { TaskType, SubmissionStatus } from '@prisma/client';
 import TaskListCard from './list/TaskListCard';
 import TaskStatusBadge from './shared/TaskStatusBadge';
 import { parseAssignmentConfig } from '@/lib/assignmentConfig';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf } from '@/lib/filter-storage';
+
+const VALID_TEACHER_TASK_TABS = ['ASSIGNMENTS', 'QUEUE'] as const;
+const VALID_TEACHER_QUEUE_FILTERS = ['ALL', 'PENDING', 'PARENT_VERIFIED', 'GRADED'] as const;
 
 export interface SubmissionItem {
   submissionId: string;
@@ -105,6 +110,22 @@ export default function TeacherAssignmentView({
   const [activeTab, setActiveTab] = useState<'ASSIGNMENTS' | 'QUEUE'>('ASSIGNMENTS');
   const [searchQuery, setSearchQuery] = useState('');
   const [queueFilter, setQueueFilter] = useState<'ALL' | 'PENDING' | 'PARENT_VERIFIED' | 'GRADED'>('PENDING');
+
+  usePersistedSessionFilters<{
+    activeTab: 'ASSIGNMENTS' | 'QUEUE';
+    searchQuery: string;
+    queueFilter: 'ALL' | 'PENDING' | 'PARENT_VERIFIED' | 'GRADED';
+  }>({
+    scopeKey: 'tugas:teacher',
+    currentState: { activeTab, searchQuery, queueFilter },
+    onRestore: (saved) => {
+      if (isOneOf(saved.activeTab, VALID_TEACHER_TASK_TABS)) setActiveTab(saved.activeTab);
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+      if (isOneOf(saved.queueFilter, VALID_TEACHER_QUEUE_FILTERS)) {
+        setQueueFilter(saved.queueFilter);
+      }
+    },
+  });
 
   const pendingCount = gradingQueue.filter(
     (s) => s.status === SubmissionStatus.SUBMITTED || s.status === SubmissionStatus.VERIFIED_BY_PARENT

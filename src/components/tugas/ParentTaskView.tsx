@@ -13,6 +13,10 @@ import { TaskType, SubmissionStatus } from '@prisma/client';
 import TaskListCard from './list/TaskListCard';
 import { parseAssignmentConfig, AssignmentConfig } from '@/lib/assignmentConfig';
 import { getDisplayName } from '@/lib/student-name';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
+
+const VALID_PARENT_TASK_FILTERS = ['ALL', 'NEED_PARAF', 'VERIFIED', 'UNSUBMITTED'] as const;
 
 export interface ChildInfo {
   id: string;
@@ -88,6 +92,31 @@ export default function ParentTaskView({
 
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'NEED_PARAF' | 'VERIFIED' | 'UNSUBMITTED'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+
+  usePersistedSessionFilters<{
+    selectedChildId: string;
+    filterStatus: 'ALL' | 'NEED_PARAF' | 'VERIFIED' | 'UNSUBMITTED';
+    searchQuery: string;
+  }>({
+    scopeKey: 'tugas:parent',
+    currentState: { selectedChildId, filterStatus, searchQuery },
+    onRestore: (saved) => {
+      const hasUrlStudent =
+        typeof window !== 'undefined' &&
+        (new URLSearchParams(window.location.search).has('studentId') ||
+          new URLSearchParams(window.location.search).has('childId'));
+      if (
+        !hasUrlStudent &&
+        isValidIdInList(saved.selectedChildId, childrenList.map((c) => c.id))
+      ) {
+        setSelectedChildId(saved.selectedChildId);
+      }
+      if (isOneOf(saved.filterStatus, VALID_PARENT_TASK_FILTERS)) {
+        setFilterStatus(saved.filterStatus);
+      }
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+    },
+  });
 
   const currentChild = childrenList.find((c) => c.id === selectedChildId) || childrenList[0];
 
