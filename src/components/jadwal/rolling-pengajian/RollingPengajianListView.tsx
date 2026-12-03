@@ -32,6 +32,7 @@ import { useConfirm } from '@/components/ui/ConfirmModal';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useStickyAccordion } from '@/hooks/useStickyAccordion';
 import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
 
 interface RollingPengajianListViewProps {
   initialList: any[];
@@ -49,6 +50,24 @@ export default function RollingPengajianListView({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedScopeFilter, setSelectedScopeFilter] = useState('ALL');
   const [selectedTierFilter, setSelectedTierFilter] = useState('ALL');
+
+  usePersistedSessionFilters<{
+    searchQuery: string;
+    selectedScopeFilter: string;
+    selectedTierFilter: string;
+  }>({
+    scopeKey: 'jadwal_rolling_pengajian',
+    currentState: { searchQuery, selectedScopeFilter, selectedTierFilter },
+    onRestore: (saved) => {
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+      if (typeof saved.selectedScopeFilter === 'string') {
+        setSelectedScopeFilter(saved.selectedScopeFilter);
+      }
+      if (typeof saved.selectedTierFilter === 'string') {
+        setSelectedTierFilter(saved.selectedTierFilter);
+      }
+    },
+  });
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [itemToEdit, setItemToEdit] = useState<any | null>(null);
   const [isPending, startTransition] = useTransition();

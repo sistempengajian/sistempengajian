@@ -27,10 +27,28 @@ import {
   CALENDAR_ACCENT_MAP,
   EMPTY_JADWAL_FILTERS,
   JadwalFilterState,
+  ROLE_SCOPE_FILTER_OPTIONS,
+  STATUS_FILTER_OPTIONS,
+  TIER_FILTER_OPTIONS,
   applyScheduleFilters,
   countActiveFilters,
 } from './jadwalFilterUtils';
 import { getRoleRollingTheme, getRoleTheme, type RoleTheme } from '@/lib/theme';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { filterValidIds, isOneOf } from '@/lib/filter-storage';
+
+interface JadwalPersistedFilters extends Record<string, unknown> {
+  yearMonth: string;
+  selectedDay: number;
+  viewMode: 'calendar' | 'agenda';
+  searchQuery: string;
+  appliedFilters: JadwalFilterState;
+}
+
+const VALID_JADWAL_VIEW_MODES = ['calendar', 'agenda'] as const;
+const VALID_TIER_VALUES = TIER_FILTER_OPTIONS.map((o) => o.value);
+const VALID_STATUS_VALUES = STATUS_FILTER_OPTIONS.map((o) => o.value);
+const VALID_ROLE_SCOPE_VALUES = ROLE_SCOPE_FILTER_OPTIONS.map((o) => o.value);
 
 const ScheduleFormModal = dynamic(() => import('./ScheduleFormModal'), {
   ssr: false,
@@ -252,6 +270,65 @@ export default function InteractiveCalendar({
     () => countActiveFilters(appliedFilters, hasHomeroomSchedules),
     [appliedFilters, hasHomeroomSchedules]
   );
+
+  const persistedYearMonth = `${year}-${String(month + 1).padStart(2, '0')}`;
+  usePersistedSessionFilters<JadwalPersistedFilters>({
+    scopeKey: `jadwal:${activeRole || 'default'}`,
+    userId: currentUserId || undefined,
+    currentState: {
+      yearMonth: persistedYearMonth,
+      selectedDay,
+      viewMode,
+      searchQuery,
+      appliedFilters,
+    },
+    onRestore: (saved) => {
+      let targetYear = year;
+      let targetMonthIndex = month;
+
+      if (typeof saved.yearMonth === 'string') {
+        const match = /^(\d{4})-(\d{2})$/.exec(saved.yearMonth);
+        if (match) {
+          const parsedYear = Number(match[1]);
+          const parsedMonth = Number(match[2]);
+          if (parsedYear >= 2020 && parsedYear <= 2035 && parsedMonth >= 1 && parsedMonth <= 12) {
+            targetYear = parsedYear;
+            targetMonthIndex = parsedMonth - 1;
+            setCurrentDate(new Date(targetYear, targetMonthIndex, 1));
+          }
+        }
+      }
+
+      if (typeof saved.selectedDay === 'number' && Number.isFinite(saved.selectedDay)) {
+        const maxDay = new Date(targetYear, targetMonthIndex + 1, 0).getDate();
+        const clampedDay = Math.min(Math.max(1, Math.trunc(saved.selectedDay)), maxDay);
+        setSelectedDay(clampedDay);
+      }
+
+      if (isOneOf(saved.viewMode, VALID_JADWAL_VIEW_MODES)) {
+        setViewMode(saved.viewMode);
+      }
+
+      if (typeof saved.searchQuery === 'string') {
+        setSearchQuery(saved.searchQuery);
+      }
+
+      if (saved.appliedFilters && typeof saved.appliedFilters === 'object') {
+        const raw = saved.appliedFilters as Partial<JadwalFilterState>;
+        const allowedRoleScopes = hasHomeroomSchedules
+          ? VALID_ROLE_SCOPE_VALUES
+          : VALID_ROLE_SCOPE_VALUES.filter((v) => v !== 'HOMEROOM');
+        setAppliedFilters({
+          tiers: filterValidIds(raw.tiers, VALID_TIER_VALUES) as TierLevel[],
+          statuses: filterValidIds(raw.statuses, VALID_STATUS_VALUES) as JadwalFilterState['statuses'],
+          roleScopes: filterValidIds(
+            raw.roleScopes,
+            allowedRoleScopes
+          ) as JadwalFilterState['roleScopes'],
+        });
+      }
+    },
+  });
 
   // Filtered schedules berdasarkan search & multi-select filter (OR dalam jenis, AND lintas jenis)
   const filteredSchedules = useMemo(

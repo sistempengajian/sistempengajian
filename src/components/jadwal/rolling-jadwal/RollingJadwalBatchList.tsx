@@ -21,6 +21,7 @@ import { deleteRollingJadwalBatch } from '@/app/(protected)/jadwal/rolling-jadwa
 import RollingScheduleGeneratorModal from './RollingScheduleGeneratorModal';
 import { getRoleRollingTheme } from '@/lib/theme';
 import { useConfirm } from '@/components/ui/ConfirmModal';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
 
 interface BatchItem {
   batchId: string;
@@ -54,6 +55,14 @@ export default function RollingJadwalBatchList({
   const router = useRouter();
   const [batches, setBatches] = useState(initialBatches);
   const [searchQuery, setSearchQuery] = useState('');
+
+  usePersistedSessionFilters<{ searchQuery: string }>({
+    scopeKey: 'jadwal_rolling_jadwal',
+    currentState: { searchQuery },
+    onRestore: (saved) => {
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+    },
+  });
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isGeneratorOpen, setIsGeneratorOpen] = useState(false);
   const [isPending, startTransition] = useTransition();

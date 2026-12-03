@@ -29,6 +29,7 @@ import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
 import { useStickyAccordion } from '@/hooks/useStickyAccordion';
 import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
 import {
   resolveRollingUiAccent,
   ROLLING_FIELD_INPUT_CLASS,
@@ -72,6 +73,20 @@ export default function MaterialRollingListView({
   const [rollings, setRollings] = useState<any[]>(initialRollings);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGenFilter, setSelectedGenFilter] = useState('ALL');
+
+  usePersistedSessionFilters<{ searchQuery: string; selectedGenFilter: string }>({
+    scopeKey: 'jadwal_rolling_materi',
+    currentState: { searchQuery, selectedGenFilter },
+    onRestore: (saved) => {
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+      if (typeof saved.selectedGenFilter === 'string') {
+        const allowed = ['ALL', ...generations.map((g) => g.code), ...generations.map((g) => g.id)];
+        if (allowed.includes(saved.selectedGenFilter)) {
+          setSelectedGenFilter(saved.selectedGenFilter);
+        }
+      }
+    },
+  });
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [rollingToEdit, setRollingToEdit] = useState<any | null>(null);
   const [isPending, startTransition] = useTransition();

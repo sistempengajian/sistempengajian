@@ -18,6 +18,8 @@ import CustomSelect from '@/components/ui/CustomSelect';
 import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 import { useStickyAccordion } from '@/hooks/useStickyAccordion';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
 import {
   Search,
   X,
@@ -231,6 +233,109 @@ export default function KurikulumInfiniteList({
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [scopeFilter, setScopeFilter] = useState<'ALL' | 'DAERAH' | 'DESA' | 'KELOMPOK'>('ALL');
+
+  usePersistedSessionFilters<{
+    activeGenCode: string;
+    selectedStudentId: string | null;
+    selectedClassId: string | null;
+    selectedFilterOrgId: string | null;
+    searchQuery: string;
+    scopeFilter: 'ALL' | 'DAERAH' | 'DESA' | 'KELOMPOK';
+  }>({
+    scopeKey: `kurikulum:${userRoleCategory}`,
+    currentState: {
+      activeGenCode,
+      selectedStudentId,
+      selectedClassId,
+      selectedFilterOrgId,
+      searchQuery,
+      scopeFilter,
+    },
+    onRestore: (saved) => {
+      const params =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const hasUrlContext =
+        Boolean(priorityMaterialId) ||
+        Boolean(
+          params?.get('gen') ||
+            params?.get('studentId') ||
+            params?.get('classId') ||
+            params?.get('filterOrgId') ||
+            params?.get('materialId')
+        );
+
+      if (isOneOf(saved.scopeFilter, ['ALL', 'DAERAH', 'DESA', 'KELOMPOK'] as const)) {
+        setScopeFilter(saved.scopeFilter);
+      }
+      if (typeof saved.searchQuery === 'string' && saved.searchQuery !== '') {
+        setSearchQuery(saved.searchQuery);
+        setDebouncedSearch(saved.searchQuery);
+      }
+
+      if (hasUrlContext) return;
+
+      const allowedGenCodes = generations.map((g) => g.code);
+      const allowedClassIds = homeroomClasses.map((c) => c.id);
+      const allowedOrgIds = subOrganizations.map((o) => o.id);
+
+      let nextClassId = selectedClassId;
+      let nextStudents = currentClassStudents;
+      if (homeroomClasses.length > 0 && isValidIdInList(saved.selectedClassId, allowedClassIds)) {
+        nextClassId = saved.selectedClassId;
+        const matchedClass = homeroomClasses.find((c) => c.id === nextClassId);
+        if (matchedClass) {
+          nextStudents = matchedClass.students;
+          setCurrentClassStudents(matchedClass.students);
+        }
+        setSelectedClassId(nextClassId);
+      }
+
+      const allowedStudentIds = nextStudents.map((s) => s.id);
+      let nextStudentId = selectedStudentId;
+      if (saved.selectedStudentId === null && userRoleCategory !== 'ORANG_TUA') {
+        nextStudentId = null;
+        setSelectedStudentId(null);
+      } else if (isValidIdInList(saved.selectedStudentId, allowedStudentIds)) {
+        nextStudentId = saved.selectedStudentId;
+        setSelectedStudentId(nextStudentId);
+      }
+
+      let nextFilterOrgId = selectedFilterOrgId;
+      if (subOrganizations.length > 0) {
+        if (saved.selectedFilterOrgId === null) {
+          nextFilterOrgId = null;
+          setSelectedFilterOrgId(null);
+        } else if (isValidIdInList(saved.selectedFilterOrgId, allowedOrgIds)) {
+          nextFilterOrgId = saved.selectedFilterOrgId;
+          setSelectedFilterOrgId(nextFilterOrgId);
+        }
+      }
+
+      let nextGenCode = activeGenCode;
+      if (isValidIdInList(saved.activeGenCode, allowedGenCodes)) {
+        nextGenCode = saved.activeGenCode;
+        setActiveGenCode(nextGenCode);
+      }
+
+      if (
+        typeof window !== 'undefined' &&
+        (nextGenCode !== activeGenCode ||
+          nextStudentId !== selectedStudentId ||
+          nextClassId !== selectedClassId ||
+          nextFilterOrgId !== selectedFilterOrgId)
+      ) {
+        const url = new URL(window.location.href);
+        url.searchParams.set('gen', nextGenCode);
+        if (nextStudentId) url.searchParams.set('studentId', nextStudentId);
+        else url.searchParams.delete('studentId');
+        if (nextClassId) url.searchParams.set('classId', nextClassId);
+        else url.searchParams.delete('classId');
+        if (nextFilterOrgId) url.searchParams.set('filterOrgId', nextFilterOrgId);
+        else url.searchParams.delete('filterOrgId');
+        window.history.replaceState(null, '', url.toString());
+      }
+    },
+  });
 
   // Modal states
   const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);

@@ -53,6 +53,8 @@ import { useConfirm } from '@/components/ui/ConfirmModal';
 import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
 import { getScopedRoleCodesForTab, type RoleTabId } from '@/lib/role-context';
 import { getRoleTheme } from '@/lib/theme';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
 import {
   DETAIL_ACCENT_MAP,
   DETAIL_DATE_FORMATTER,
@@ -366,8 +368,12 @@ export default function ScheduleDetailView({
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
 
-  // Reset state lokal & popover saat pengguna melakukan switch role
+  const prevRoleForResetRef = useRef(currentActiveRole);
+
+  // Reset state lokal & popover saat pengguna benar-benar melakukan switch role
   useEffect(() => {
+    if (prevRoleForResetRef.current === currentActiveRole) return;
+    prevRoleForResetRef.current = currentActiveRole;
     setActiveTab('materi');
     setSelectedClassFilter('ALL');
     setIsStatusMenuOpen(false);
@@ -425,6 +431,40 @@ export default function ScheduleDetailView({
   }, [progressData?.studentsPersonal, selectedChildId]);
 
   const [selectedClassFilter, setSelectedClassFilter] = useState<'ALL' | string>('ALL');
+
+  usePersistedSessionFilters<{
+    activeTab: 'materi' | 'tim' | 'info';
+    selectedClassFilter: string;
+    selectedChildId: string;
+  }>({
+    scopeKey: `jadwal_detail:${schedule.id}:${currentActiveRole || 'default'}`,
+    userId: currentUserId || undefined,
+    currentState: {
+      activeTab,
+      selectedClassFilter,
+      selectedChildId,
+    },
+    onRestore: (saved) => {
+      if (isOneOf(saved.activeTab, ['materi', 'tim', 'info'] as const)) {
+        setActiveTab(saved.activeTab);
+      }
+      if (typeof saved.selectedClassFilter === 'string') {
+        const allowedClasses = (progressData?.classesBreakdown || []).map((c) => c.classId);
+        if (
+          saved.selectedClassFilter === 'ALL' ||
+          isValidIdInList(saved.selectedClassFilter, allowedClasses)
+        ) {
+          setSelectedClassFilter(saved.selectedClassFilter);
+        }
+      }
+      if (typeof saved.selectedChildId === 'string') {
+        const allowedChildren = (progressData?.studentsPersonal || []).map((s) => s.studentId);
+        if (isValidIdInList(saved.selectedChildId, allowedChildren)) {
+          setSelectedChildId(saved.selectedChildId);
+        }
+      }
+    },
+  });
 
   const safeSelectedClassFilter = useMemo(() => {
     if (selectedClassFilter === 'ALL') return 'ALL';
