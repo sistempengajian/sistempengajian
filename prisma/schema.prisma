@@ -182,12 +182,37 @@ enum WhatsAppMessageType {
   REPORT_CARD
   BROADCAST_ANNOUNCEMENT
   CUSTOM_DIRECT
+  SCHEDULE_ISSUE_REPORT
+  SCHEDULE_ISSUE_RESOLUTION
 }
 
 enum ChecklistProgressStatus {
   NOT_STARTED
   IN_PROGRESS
   COMPLETED
+}
+
+enum ScheduleIssueCategory {
+  VENUE_FACILITY
+  SCHEDULE_CONFLICT
+  TEACHER_UNAVAILABLE
+  WEATHER_EMERGENCY
+  OTHER
+}
+
+enum ScheduleIssueSuggestedAction {
+  CHANGE_VENUE
+  RESCHEDULE_TIME
+  CANCEL_SESSION
+  ASSIGN_BADAL
+  NOTE_ONLY
+}
+
+enum ScheduleIssueReportStatus {
+  PENDING
+  ACKNOWLEDGED
+  RESOLVED
+  REJECTED
 }
 
 // ==============================================================================
@@ -305,6 +330,8 @@ model User {
   studentAbsenceRequests      StudentAbsenceRequest[] @relation("StudentAbsenceRequests")
   submittedAbsenceRequests    StudentAbsenceRequest[] @relation("SubmittedAbsenceRequests")
   studentAbsenceApprovals     StudentAbsenceApproval[] @relation("AbsenceApproverUsers")
+  submittedScheduleIssues     ScheduleIssueReport[] @relation("ScheduleIssueReporter")
+  handledScheduleIssues       ScheduleIssueReport[] @relation("ScheduleIssueHandler")
 
   @@index([organizationId])
   @@index([generationId])
@@ -564,6 +591,7 @@ model Schedule {
   targetScope        RollingTargetScope   @default(WILAYAH_UMUM) @map("target_scope")
   targetClasses      ScheduleClass[]
   targetGenerations  ScheduleGeneration[]
+  issueWaNotifiedAt  DateTime?            @map("issue_wa_notified_at") @db.Timestamptz(6)
 
   createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -577,10 +605,13 @@ model Schedule {
   studentEvaluations     StudentEvaluation[]
   substituteRequests     SubstituteRequest[]
   studentAbsenceRequests StudentAbsenceRequest[]
+  issueReports           ScheduleIssueReport[]
 
   @@index([organizationId])
   @@index([classId])
   @@index([startTime])
+  @@index([organizationId, startTime])
+  @@index([status, startTime])
   @@index([rollingPengajianId])
   @@index([rollingBatchId])
   @@map("schedules")
@@ -670,6 +701,37 @@ model StudentAbsenceApproval {
   @@map("student_absence_approvals")
 }
 
+model ScheduleIssueReport {
+  id                String                       @id @default(uuid()) @db.Uuid
+  scheduleId        String                       @map("schedule_id") @db.Uuid
+  reporterUserId    String                       @map("reporter_user_id") @db.Uuid
+  reporterRole      String                       @map("reporter_role") @db.VarChar(40)
+  category          ScheduleIssueCategory        @default(OTHER)
+  suggestedAction   ScheduleIssueSuggestedAction @default(NOTE_ONLY) @map("suggested_action")
+  description       String                       @db.Text
+  proposedVenue     String?                      @map("proposed_venue") @db.VarChar(255)
+  proposedStartTime DateTime?                    @map("proposed_start_time") @db.Timestamptz(6)
+  proposedEndTime   DateTime?                    @map("proposed_end_time") @db.Timestamptz(6)
+  status            ScheduleIssueReportStatus    @default(PENDING)
+  pjActionTaken     String?                      @map("pj_action_taken") @db.VarChar(60)
+  resolutionNotes   String?                      @map("resolution_notes") @db.Text
+  handledByPjId     String?                      @map("handled_by_pj_id") @db.Uuid
+  handledAt         DateTime?                    @map("handled_at") @db.Timestamptz(6)
+  magicToken        String?                      @unique @map("magic_token") @db.VarChar(255)
+  tokenExpiresAt    DateTime?                    @map("token_expires_at") @db.Timestamptz(6)
+  createdAt         DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  schedule    Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  reporter    User     @relation("ScheduleIssueReporter", fields: [reporterUserId], references: [id], onDelete: Cascade)
+  handledByPj User?    @relation("ScheduleIssueHandler", fields: [handledByPjId], references: [id], onDelete: SetNull)
+
+  @@index([scheduleId])
+  @@index([reporterUserId])
+  @@index([status, createdAt])
+  @@map("schedule_issue_reports")
+}
+
 // 11. Attendance Sessions, Records & Absence Confirmations (Smart Absensi)
 model AttendanceSession {
   id               String    @id @default(uuid()) @db.Uuid
@@ -709,6 +771,7 @@ model AttendanceRecord {
   @@unique([sessionId, studentId])
   @@index([sessionId])
   @@index([studentId])
+  @@index([studentId, sessionId])
   @@index([status])
   @@map("attendance_records")
 }

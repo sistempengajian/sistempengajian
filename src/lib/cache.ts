@@ -78,6 +78,11 @@ export async function invalidateCache(...keys: string[]): Promise<void> {
 export const CACHE_TAGS = {
   UPCOMING_SCHEDULE: 'schedule:upcoming',
   upcomingScheduleUser: (userId: string) => `schedule:upcoming:${userId}`,
+  JADWAL_PAGE: 'jadwal:schedules',
+  JADWAL_FORM_DATA: 'jadwal:form-data',
+  JADWAL_ISSUES: 'jadwal:issues',
+  jadwalMonth: (yearMonth: string) => `jadwal:month:${yearMonth}`,
+  jadwalAttendanceUser: (userId: string) => `jadwal:attendance:${userId}`,
 } as const;
 
 /**
