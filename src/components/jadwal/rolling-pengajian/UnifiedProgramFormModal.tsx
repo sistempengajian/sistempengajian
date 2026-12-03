@@ -1,9 +1,11 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
+  BookmarkCheck,
+  RotateCcw,
   Building2,
   Users,
   BookOpen,
@@ -23,6 +25,18 @@ import {
 import type { RollingIntervalType, RollingTargetScope } from '@prisma/client';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import DraftExitConfirmModal from '@/components/ui/DraftExitConfirmModal';
+import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
+import { useToast } from '@/components/ui/Toast';
+import { useUnsavedNavigationGuard } from '@/hooks/useUnsavedNavigationGuard';
+import {
+  DRAFT_TTL_MS,
+  formatDraftSavedTime,
+  readDraft,
+  removeDraft,
+  writeDraft,
+} from '@/lib/draft-storage';
+import { filterValidIds, isOneOf, isValidIdInList } from '@/lib/filter-storage';
 import {
   saveUnifiedRollingProgram,
   type UnifiedProgramInput,
@@ -38,6 +52,52 @@ import {
   type RollingScopedOrganization,
 } from '../rolling-shared/rollingTheme';
 import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
+
+const ROLLING_PROGRAM_DRAFT_SCOPE = 'rolling_program_create';
+
+const VALID_PROGRAM_SCOPES: readonly RollingTargetScope[] = [
+  'WILAYAH_UMUM',
+  'KELAS',
+  'GENERASI',
+];
+const VALID_TEACHER_MODES = ['INLINE', 'TEMPLATE'] as const;
+const VALID_MATERIAL_MODES = ['MONTHLY_CURRICULUM', 'INLINE', 'TEMPLATE'] as const;
+const VALID_INTERVAL_TYPES: readonly RollingIntervalType[] = [
+  'PER_PENGAJIAN',
+  'MINGGUAN',
+  'BULANAN',
+];
+
+interface RollingProgramCreateDraft {
+  name: string;
+  description: string;
+  organizationId: string;
+  venuePlaceName: string;
+  venueType: string;
+  targetScope: RollingTargetScope;
+  selectedClassIds: string[];
+  selectedGenerationIds: string[];
+  teacherSourceMode: 'INLINE' | 'TEMPLATE';
+  teacherTemplateId: string;
+  teacherRollingType: RollingIntervalType;
+  teachersPerSession: number;
+  teacherQueues: Array<{
+    title: string;
+    slots: Array<{
+      teacherId: string | null;
+      substituteId: string | null;
+    }>;
+  }>;
+  materialSourceMode: 'MONTHLY_CURRICULUM' | 'INLINE' | 'TEMPLATE';
+  materialTemplateId: string;
+  materialRollingType: RollingIntervalType;
+  itemsPerSession: number;
+  materialQueues: Array<{
+    title: string;
+    slotIds: Array<string | null>;
+  }>;
+  savedAt: number;
+}
 
 interface TeacherOption {
   id: string;
@@ -160,6 +220,200 @@ export default function UnifiedProgramFormModal({
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const toast = useToast();
+  const activeRoleCtx = useActiveRole();
+  const storageUserId = activeRoleCtx?.userId;
+  const canUseDraft = !isEditMode;
+
+  const [hasHydratedDraft, setHasHydratedDraft] = useState(false);
+  const [restoredDraftAt, setRestoredDraftAt] = useState<number | null>(null);
+  const [lastDraftSavedAt, setLastDraftSavedAt] = useState<number | null>(null);
+  const freshBaselineRef = useRef<string>('');
+
+  const serializeTeacherQueues = useCallback(
+    (queues: InlineTeacherQueueState[]) =>
+      queues.map((q) => ({
+        title: q.title,
+        slots: q.slots.map((sl) => ({
+          teacherId: sl.teacher?.id || null,
+          substituteId: sl.substitute?.id || null,
+        })),
+      })),
+    []
+  );
+
+  const serializeMaterialQueues = useCallback(
+    (queues: InlineMaterialQueueState[]) =>
+      queues.map((q) => ({
+        title: q.title,
+        slotIds: q.slots.map((m) => m?.id || null),
+      })),
+    []
+  );
+
+  const buildProgramSnapshot = useCallback(
+    (vals: {
+      name: string;
+      description: string;
+      organizationId: string;
+      venuePlaceName: string;
+      venueType: string;
+      targetScope: RollingTargetScope;
+      selectedClassIds: string[];
+      selectedGenerationIds: string[];
+      teacherSourceMode: 'INLINE' | 'TEMPLATE';
+      teacherTemplateId: string;
+      teacherRollingType: RollingIntervalType;
+      teachersPerSession: number;
+      teacherQueues: Array<{
+        title: string;
+        slots: Array<{ teacherId: string | null; substituteId: string | null }>;
+      }>;
+      materialSourceMode: 'MONTHLY_CURRICULUM' | 'INLINE' | 'TEMPLATE';
+      materialTemplateId: string;
+      materialRollingType: RollingIntervalType;
+      itemsPerSession: number;
+      materialQueues: Array<{ title: string; slotIds: Array<string | null> }>;
+    }) => JSON.stringify(vals),
+    []
+  );
+
+  const isFormDirty = useMemo(() => {
+    if (!isOpen || !canUseDraft || !hasHydratedDraft || !freshBaselineRef.current) {
+      return false;
+    }
+    const currentSnapshot = buildProgramSnapshot({
+      name,
+      description,
+      organizationId,
+      venuePlaceName,
+      venueType,
+      targetScope,
+      selectedClassIds,
+      selectedGenerationIds,
+      teacherSourceMode,
+      teacherTemplateId,
+      teacherRollingType,
+      teachersPerSession,
+      teacherQueues: serializeTeacherQueues(teacherQueues),
+      materialSourceMode,
+      materialTemplateId,
+      materialRollingType,
+      itemsPerSession,
+      materialQueues: serializeMaterialQueues(materialQueues),
+    });
+    return currentSnapshot !== freshBaselineRef.current;
+  }, [
+    isOpen,
+    canUseDraft,
+    hasHydratedDraft,
+    buildProgramSnapshot,
+    serializeTeacherQueues,
+    serializeMaterialQueues,
+    name,
+    description,
+    organizationId,
+    venuePlaceName,
+    venueType,
+    targetScope,
+    selectedClassIds,
+    selectedGenerationIds,
+    teacherSourceMode,
+    teacherTemplateId,
+    teacherRollingType,
+    teachersPerSession,
+    teacherQueues,
+    materialSourceMode,
+    materialTemplateId,
+    materialRollingType,
+    itemsPerSession,
+    materialQueues,
+  ]);
+
+  const persistDraftNow = useCallback(
+    (silent = true) => {
+      if (!canUseDraft) return false;
+      const nowTs = Date.now();
+      const res = writeDraft<RollingProgramCreateDraft>(
+        ROLLING_PROGRAM_DRAFT_SCOPE,
+        {
+          name,
+          description,
+          organizationId,
+          venuePlaceName,
+          venueType,
+          targetScope,
+          selectedClassIds,
+          selectedGenerationIds,
+          teacherSourceMode,
+          teacherTemplateId,
+          teacherRollingType,
+          teachersPerSession,
+          teacherQueues: serializeTeacherQueues(teacherQueues),
+          materialSourceMode,
+          materialTemplateId,
+          materialRollingType,
+          itemsPerSession,
+          materialQueues: serializeMaterialQueues(materialQueues),
+          savedAt: nowTs,
+        },
+        storageUserId
+      );
+      if (res.ok) {
+        setLastDraftSavedAt(nowTs);
+        if (!silent) {
+          toast.success('Draft program rolling disimpan sementara (berlaku 7 hari).');
+        }
+      }
+      return res.ok;
+    },
+    [
+      canUseDraft,
+      name,
+      description,
+      organizationId,
+      venuePlaceName,
+      venueType,
+      targetScope,
+      selectedClassIds,
+      selectedGenerationIds,
+      teacherSourceMode,
+      teacherTemplateId,
+      teacherRollingType,
+      teachersPerSession,
+      teacherQueues,
+      materialSourceMode,
+      materialTemplateId,
+      materialRollingType,
+      itemsPerSession,
+      materialQueues,
+      serializeTeacherQueues,
+      serializeMaterialQueues,
+      storageUserId,
+      toast,
+    ]
+  );
+
+  const exitGuard = useUnsavedNavigationGuard({
+    when: isOpen && canUseDraft && isFormDirty && !isPending,
+    onSaveDraft: () => {
+      persistDraftNow(false);
+    },
+    onDiscard: () => {
+      removeDraft(ROLLING_PROGRAM_DRAFT_SCOPE, storageUserId);
+      setRestoredDraftAt(null);
+      setLastDraftSavedAt(null);
+      toast.info('Draft program rolling baru dihapus.');
+    },
+  });
+
+  const handleAttemptClose = useCallback(() => {
+    if (isPending) return;
+    exitGuard.requestExit(() => {
+      onClose();
+    });
+  }, [isPending, exitGuard, onClose]);
+
   useEffect(() => {
     setMounted(true);
   }, []);
@@ -168,9 +422,9 @@ export default function UnifiedProgramFormModal({
 
   useBodyModalLock(isOpen && mounted);
   useFocusTrap(
-    isOpen && mounted && !hasSubPickerOpen,
+    isOpen && mounted && !hasSubPickerOpen && !exitGuard.isExitModalOpen,
     modalRef,
-    isPending ? undefined : onClose
+    isPending ? undefined : handleAttemptClose
   );
 
   const classes = useMemo(() => referenceData?.classes || [], [referenceData]);
@@ -311,8 +565,6 @@ export default function UnifiedProgramFormModal({
         );
       }
     } else {
-      setName('');
-      setDescription('');
       const defaultOrgId =
         (userOrganizationId &&
           scopedOrganizations.some((o) => o.id === userOrganizationId) &&
@@ -320,30 +572,185 @@ export default function UnifiedProgramFormModal({
         scopedOrganizations[0]?.id ||
         userOrganizationId ||
         '';
-      setOrganizationId(defaultOrgId);
-      setVenuePlaceName('');
-      setVenueType('MASJID');
-      setTargetScope('WILAYAH_UMUM');
-      setSelectedClassIds([]);
-      setSelectedGenerationIds([]);
-
-      setTeacherSourceMode('INLINE');
-      setTeacherTemplateId(teacherRollings[0]?.id || '');
-      setTeacherRollingType('PER_PENGAJIAN');
-      setTeachersPerSession(1);
-      setTeacherQueues([
+      const defaultTeacherTplId = teacherRollings[0]?.id || '';
+      const defaultMatTplId = materialRollings[0]?.id || '';
+      const defaultTeacherQueues: InlineTeacherQueueState[] = [
         { title: 'Antrean #1', slots: [{ teacher: null, substitute: null }] },
         { title: 'Antrean #2', slots: [{ teacher: null, substitute: null }] },
-      ]);
-
-      setMaterialSourceMode('MONTHLY_CURRICULUM');
-      setMaterialTemplateId(materialRollings[0]?.id || '');
-      setMaterialRollingType('PER_PENGAJIAN');
-      setItemsPerSession(1);
-      setMaterialQueues([
+      ];
+      const defaultMaterialQueues: InlineMaterialQueueState[] = [
         { title: 'Antrean #1', slots: [null] },
         { title: 'Antrean #2', slots: [null] },
-      ]);
+      ];
+
+      freshBaselineRef.current = buildProgramSnapshot({
+        name: '',
+        description: '',
+        organizationId: defaultOrgId,
+        venuePlaceName: '',
+        venueType: 'MASJID',
+        targetScope: 'WILAYAH_UMUM',
+        selectedClassIds: [],
+        selectedGenerationIds: [],
+        teacherSourceMode: 'INLINE',
+        teacherTemplateId: defaultTeacherTplId,
+        teacherRollingType: 'PER_PENGAJIAN',
+        teachersPerSession: 1,
+        teacherQueues: serializeTeacherQueues(defaultTeacherQueues),
+        materialSourceMode: 'MONTHLY_CURRICULUM',
+        materialTemplateId: defaultMatTplId,
+        materialRollingType: 'PER_PENGAJIAN',
+        itemsPerSession: 1,
+        materialQueues: serializeMaterialQueues(defaultMaterialQueues),
+      });
+
+      const savedDraft = readDraft<RollingProgramCreateDraft>(
+        ROLLING_PROGRAM_DRAFT_SCOPE,
+        storageUserId,
+        undefined,
+        DRAFT_TTL_MS.ROLLING_PROGRAM_CREATE
+      );
+
+      if (savedDraft) {
+        const allowedOrgIds = scopedOrganizations.map((o) => o.id);
+        const allowedClassIds = classes.map((c: any) => c.id);
+        const allowedGenIds = generations.map((g: any) => g.id);
+        const allowedTeacherTplIds = teacherRollings.map((t: any) => t.id);
+        const allowedMatTplIds = materialRollings.map((m: any) => m.id);
+
+        setName(typeof savedDraft.name === 'string' ? savedDraft.name : '');
+        setDescription(typeof savedDraft.description === 'string' ? savedDraft.description : '');
+        setOrganizationId(
+          isValidIdInList(savedDraft.organizationId, allowedOrgIds)
+            ? savedDraft.organizationId
+            : defaultOrgId
+        );
+        setVenuePlaceName(
+          typeof savedDraft.venuePlaceName === 'string' ? savedDraft.venuePlaceName : ''
+        );
+        setVenueType(typeof savedDraft.venueType === 'string' ? savedDraft.venueType : 'MASJID');
+        setTargetScope(
+          isOneOf(savedDraft.targetScope, VALID_PROGRAM_SCOPES)
+            ? savedDraft.targetScope
+            : 'WILAYAH_UMUM'
+        );
+        setSelectedClassIds(filterValidIds(savedDraft.selectedClassIds, allowedClassIds));
+        setSelectedGenerationIds(filterValidIds(savedDraft.selectedGenerationIds, allowedGenIds));
+
+        setTeacherSourceMode(
+          isOneOf(savedDraft.teacherSourceMode, VALID_TEACHER_MODES)
+            ? savedDraft.teacherSourceMode
+            : 'INLINE'
+        );
+        setTeacherTemplateId(
+          isValidIdInList(savedDraft.teacherTemplateId, allowedTeacherTplIds)
+            ? savedDraft.teacherTemplateId
+            : defaultTeacherTplId
+        );
+        setTeacherRollingType(
+          isOneOf(savedDraft.teacherRollingType, VALID_INTERVAL_TYPES)
+            ? savedDraft.teacherRollingType
+            : 'PER_PENGAJIAN'
+        );
+        const nextTeachersPerSession =
+          typeof savedDraft.teachersPerSession === 'number' &&
+          savedDraft.teachersPerSession >= 1 &&
+          savedDraft.teachersPerSession <= 4
+            ? savedDraft.teachersPerSession
+            : 1;
+        setTeachersPerSession(nextTeachersPerSession);
+
+        if (Array.isArray(savedDraft.teacherQueues) && savedDraft.teacherQueues.length >= 2) {
+          setTeacherQueues(
+            savedDraft.teacherQueues.map((q, idx) => ({
+              title: typeof q.title === 'string' && q.title.trim() ? q.title : `Antrean #${idx + 1}`,
+              slots: Array.from({ length: nextTeachersPerSession }, (_, sIdx) => {
+                const rawSlot = q.slots?.[sIdx];
+                return {
+                  teacher: rawSlot?.teacherId
+                    ? allTeachers.find((t) => t.id === rawSlot.teacherId) || null
+                    : null,
+                  substitute: rawSlot?.substituteId
+                    ? allTeachers.find((t) => t.id === rawSlot.substituteId) || null
+                    : null,
+                };
+              }),
+            }))
+          );
+        } else {
+          setTeacherQueues(defaultTeacherQueues);
+        }
+
+        setMaterialSourceMode(
+          isOneOf(savedDraft.materialSourceMode, VALID_MATERIAL_MODES)
+            ? savedDraft.materialSourceMode
+            : 'MONTHLY_CURRICULUM'
+        );
+        setMaterialTemplateId(
+          isValidIdInList(savedDraft.materialTemplateId, allowedMatTplIds)
+            ? savedDraft.materialTemplateId
+            : defaultMatTplId
+        );
+        setMaterialRollingType(
+          isOneOf(savedDraft.materialRollingType, VALID_INTERVAL_TYPES)
+            ? savedDraft.materialRollingType
+            : 'PER_PENGAJIAN'
+        );
+        const nextItemsPerSession =
+          typeof savedDraft.itemsPerSession === 'number' &&
+          savedDraft.itemsPerSession >= 1 &&
+          savedDraft.itemsPerSession <= 3
+            ? savedDraft.itemsPerSession
+            : 1;
+        setItemsPerSession(nextItemsPerSession);
+
+        if (Array.isArray(savedDraft.materialQueues) && savedDraft.materialQueues.length >= 2) {
+          setMaterialQueues(
+            savedDraft.materialQueues.map((q, idx) => ({
+              title: typeof q.title === 'string' && q.title.trim() ? q.title : `Antrean #${idx + 1}`,
+              slots: Array.from({ length: nextItemsPerSession }, (_, sIdx) => {
+                const matId = q.slotIds?.[sIdx];
+                return matId ? allMaterials.find((m) => m.id === matId) || null : null;
+              }),
+            }))
+          );
+        } else {
+          setMaterialQueues(defaultMaterialQueues);
+        }
+
+        const ts = typeof savedDraft.savedAt === 'number' ? savedDraft.savedAt : Date.now();
+        setRestoredDraftAt(ts);
+        setLastDraftSavedAt(ts);
+      } else {
+        setName('');
+        setDescription('');
+        setOrganizationId(defaultOrgId);
+        setVenuePlaceName('');
+        setVenueType('MASJID');
+        setTargetScope('WILAYAH_UMUM');
+        setSelectedClassIds([]);
+        setSelectedGenerationIds([]);
+        setTeacherSourceMode('INLINE');
+        setTeacherTemplateId(defaultTeacherTplId);
+        setTeacherRollingType('PER_PENGAJIAN');
+        setTeachersPerSession(1);
+        setTeacherQueues(defaultTeacherQueues);
+        setMaterialSourceMode('MONTHLY_CURRICULUM');
+        setMaterialTemplateId(defaultMatTplId);
+        setMaterialRollingType('PER_PENGAJIAN');
+        setItemsPerSession(1);
+        setMaterialQueues(defaultMaterialQueues);
+        setRestoredDraftAt(null);
+        setLastDraftSavedAt(null);
+      }
+      setHasHydratedDraft(true);
+    }
+
+    if (programToEdit) {
+      freshBaselineRef.current = '';
+      setHasHydratedDraft(false);
+      setRestoredDraftAt(null);
+      setLastDraftSavedAt(null);
     }
 
     setClassSearch('');
@@ -357,6 +764,38 @@ export default function UnifiedProgramFormModal({
     scopedOrganizations,
     teacherRollings,
     materialRollings,
+    classes,
+    generations,
+    allTeachers,
+    allMaterials,
+    storageUserId,
+    buildProgramSnapshot,
+    serializeTeacherQueues,
+    serializeMaterialQueues,
+  ]);
+
+  // Auto-save debounced (~300ms) untuk form Buat Program Rolling Baru
+  useEffect(() => {
+    if (!isOpen || !canUseDraft || !hasHydratedDraft || isPending) return;
+    if (!isFormDirty) {
+      removeDraft(ROLLING_PROGRAM_DRAFT_SCOPE, storageUserId);
+      setLastDraftSavedAt(null);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      persistDraftNow(true);
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [
+    isOpen,
+    canUseDraft,
+    hasHydratedDraft,
+    isPending,
+    isFormDirty,
+    storageUserId,
+    persistDraftNow,
   ]);
 
   const allowedOrgIds = useMemo(
@@ -590,6 +1029,10 @@ export default function UnifiedProgramFormModal({
       if (res.error) {
         setErrorMessage(res.error);
       } else if (res.data) {
+        if (canUseDraft) {
+          removeDraft(ROLLING_PROGRAM_DRAFT_SCOPE, storageUserId);
+          exitGuard.allowImmediateNavigation();
+        }
         onSaved(res.data.id, openGeneratorAfter);
       }
     });
@@ -608,7 +1051,7 @@ export default function UnifiedProgramFormModal({
         className="!mt-0 fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 animate-in fade-in duration-150"
         onClick={(e) => {
           if (e.target === e.currentTarget && !isPending && !hasSubPickerOpen) {
-            onClose();
+            handleAttemptClose();
           }
         }}
       >
@@ -633,6 +1076,12 @@ export default function UnifiedProgramFormModal({
                     {getTierLabelId(selectedOrgObj.type)} · {selectedOrgObj.name}
                   </span>
                 )}
+                {canUseDraft && isFormDirty && lastDraftSavedAt && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-teal-50 text-teal-800 border border-teal-200">
+                    <BookmarkCheck className="w-3 h-3 text-teal-600" />
+                    Draft • {formatDraftSavedTime(lastDraftSavedAt)}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 Atur kegiatan, rotasi ustadz, serta materi dalam 1 formulir terpadu.
@@ -640,7 +1089,7 @@ export default function UnifiedProgramFormModal({
             </div>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleAttemptClose}
               disabled={isPending}
               aria-label="Tutup form program"
               className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
@@ -648,6 +1097,58 @@ export default function UnifiedProgramFormModal({
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {canUseDraft && restoredDraftAt && (
+            <div className="px-4 sm:px-6 py-2.5 bg-amber-50/90 border-b border-amber-200/80 flex items-center justify-between gap-2 text-xs text-amber-950 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <RotateCcw className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="font-medium truncate">
+                  Draft program rolling sebelumnya dipulihkan
+                  {formatDraftSavedTime(restoredDraftAt)
+                    ? ` (pukul ${formatDraftSavedTime(restoredDraftAt)})`
+                    : ''}
+                  .
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  removeDraft(ROLLING_PROGRAM_DRAFT_SCOPE, storageUserId);
+                  setRestoredDraftAt(null);
+                  setLastDraftSavedAt(null);
+                  const parsedFresh = JSON.parse(freshBaselineRef.current || '{}');
+                  setName(parsedFresh.name ?? '');
+                  setDescription(parsedFresh.description ?? '');
+                  setOrganizationId(parsedFresh.organizationId ?? '');
+                  setVenuePlaceName('');
+                  setVenueType('MASJID');
+                  setTargetScope('WILAYAH_UMUM');
+                  setSelectedClassIds([]);
+                  setSelectedGenerationIds([]);
+                  setTeacherSourceMode('INLINE');
+                  setTeacherTemplateId(parsedFresh.teacherTemplateId ?? '');
+                  setTeacherRollingType('PER_PENGAJIAN');
+                  setTeachersPerSession(1);
+                  setTeacherQueues([
+                    { title: 'Antrean #1', slots: [{ teacher: null, substitute: null }] },
+                    { title: 'Antrean #2', slots: [{ teacher: null, substitute: null }] },
+                  ]);
+                  setMaterialSourceMode('MONTHLY_CURRICULUM');
+                  setMaterialTemplateId(parsedFresh.materialTemplateId ?? '');
+                  setMaterialRollingType('PER_PENGAJIAN');
+                  setItemsPerSession(1);
+                  setMaterialQueues([
+                    { title: 'Antrean #1', slots: [null] },
+                    { title: 'Antrean #2', slots: [null] },
+                  ]);
+                  toast.info('Draft program rolling dihapus, form dikembalikan ke awal.');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs cursor-pointer shrink-0"
+              >
+                Hapus Draft
+              </button>
+            </div>
+          )}
 
           {/* Form Scrollable Body */}
           <div className="flex-1 overflow-y-auto bg-white divide-y divide-slate-100">
@@ -1360,7 +1861,30 @@ export default function UnifiedProgramFormModal({
                   : 'Silabus Khusus'}
               </span>
 
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex items-center justify-end gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleAttemptClose}
+                  disabled={isPending}
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                {canUseDraft && isFormDirty && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      persistDraftNow(false);
+                      exitGuard.allowImmediateNavigation();
+                      onClose();
+                    }}
+                    disabled={isPending}
+                    className="hidden sm:inline-flex min-h-[44px] px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs sm:text-sm font-bold items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <BookmarkCheck className="w-4 h-4" />
+                    <span>Simpan Draft</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleSubmit(false)}
@@ -1567,6 +2091,18 @@ export default function UnifiedProgramFormModal({
           </div>
         </div>
       )}
+
+      <DraftExitConfirmModal
+        isOpen={exitGuard.isExitModalOpen}
+        title="Simpan program rolling sebagai draft?"
+        description="Rancangan program pengajian rolling belum disimpan. Pilih simpan sementara hingga 7 hari ke depan atau hapus perubahan sebelum keluar."
+        saveDraftHint="Simpan sementara antrean & konfigurasi program (maks. 7 hari)"
+        discardHint="Hapus isian & draft program rolling yang belum disimpan"
+        continueLabel="Teruskan Mengedit"
+        onSaveDraft={exitGuard.confirmSaveDraft}
+        onDiscard={exitGuard.confirmDiscard}
+        onContinueEditing={exitGuard.cancelExit}
+      />
     </>,
     document.body
   );
