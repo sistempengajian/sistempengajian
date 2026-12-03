@@ -5,6 +5,19 @@
 
 export const DRAFT_STORAGE_PREFIX = 'sipanji_draft_v1:';
 
+/**
+ * Rekomendasi batas kedaluwarsa (TTL) penyimpanan draft lokal per jenis fitur:
+ * - Form Buat Jadwal Baru: 24 jam (sensitif terhadap tanggal & potensi bentrok slot)
+ * - Jurnal Nilai Sesi: 48 jam (terikat sesi pengajian terdekat & mencegah penumpukan)
+ * - Form Buat Tugas & Form Program Rolling: 7 hari (mengikuti siklus pengajian mingguan)
+ */
+export const DRAFT_TTL_MS = {
+  SCHEDULE_CREATE: 24 * 60 * 60 * 1000,
+  EVALUATION_SESSION: 48 * 60 * 60 * 1000,
+  TASK_CREATE: 7 * 24 * 60 * 60 * 1000,
+  ROLLING_PROGRAM_CREATE: 7 * 24 * 60 * 60 * 1000,
+} as const;
+
 export interface DraftStorageLike {
   length: number;
   key(index: number): string | null;
@@ -31,7 +44,8 @@ export function buildDraftStorageKey(scopeKey: string, userId?: string | null): 
 export function readDraft<T>(
   scopeKey: string,
   userId?: string | null,
-  storageOverride?: DraftStorageLike | null
+  storageOverride?: DraftStorageLike | null,
+  maxAgeMs?: number
 ): T | null {
   const storage = resolveLocalStorage(storageOverride);
   if (!storage) return null;
@@ -45,6 +59,21 @@ export function readDraft<T>(
       storage.removeItem(key);
       return null;
     }
+
+    if (typeof maxAgeMs === 'number' && maxAgeMs > 0) {
+      const record = parsed as Record<string, unknown>;
+      const ts =
+        typeof record.savedAt === 'number'
+          ? record.savedAt
+          : typeof record.updatedAt === 'number'
+          ? record.updatedAt
+          : null;
+      if (ts !== null && Number.isFinite(ts) && Date.now() - ts > maxAgeMs) {
+        storage.removeItem(key);
+        return null;
+      }
+    }
+
     return parsed as T;
   } catch {
     try {
