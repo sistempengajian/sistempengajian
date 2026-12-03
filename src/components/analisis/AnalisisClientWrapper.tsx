@@ -40,6 +40,50 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useToast } from '@/components/ui/Toast';
+import {
+  readSessionFilter,
+  writeSessionFilter,
+  filterValidIds,
+  isOneOf,
+  isValidIdInList,
+} from '@/lib/filter-storage';
+
+interface AnalisisPersistedFilters extends Record<string, unknown> {
+  scopeType: AnalyticsScopeType;
+  scopeId?: string;
+  period: AnalyticsPeriod;
+  selectedStudentIds: string[];
+  selectedClassIds: string[];
+  isPrivacyMode: boolean;
+  activeMobileTab: MobileSectionTab;
+  cohortStatusFilter: CohortFilterStatus;
+}
+
+const VALID_ANALYTICS_PERIODS: readonly AnalyticsPeriod[] = [
+  'THIS_MONTH',
+  'LAST_MONTH',
+  'THIS_SEMESTER',
+  'ALL',
+];
+const VALID_MOBILE_TABS: readonly MobileSectionTab[] = [
+  'ringkasan',
+  'kurikulum',
+  'santri',
+  'komparasi',
+];
+const VALID_COHORT_STATUSES: readonly CohortFilterStatus[] = [
+  'ALL',
+  'TOP',
+  'STABLE',
+  'AT_RISK',
+];
+
+function areStringArraysEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const setA = new Set(a);
+  if (setA.size !== b.length) return false;
+  return b.every((item) => setA.has(item));
+}
 
 interface AnalisisClientWrapperProps {
   userId: string;
@@ -187,6 +231,179 @@ export const AnalisisClientWrapper: React.FC<AnalisisClientWrapperProps> = ({
     setPeriod(newPeriod);
     loadData(scopeType, scopeId, newPeriod, selectedStudentIds, selectedClassIds);
   };
+
+  const storageScope = `analisis:${roleMode || 'manage'}`;
+  const activeStorageId = `${userId}:${storageScope}`;
+  const [hydratedStorageId, setHydratedStorageId] = useState<string | null>(null);
+  const loadDataRef = useRef(loadData);
+  loadDataRef.current = loadData;
+
+  useEffect(() => {
+    if (hydratedStorageId === activeStorageId) return;
+
+    const search =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const hasUrlFilter = Boolean(
+      search?.get('scopeType') || search?.get('scopeId') || search?.get('period')
+    );
+
+    const saved = readSessionFilter<AnalisisPersistedFilters>(storageScope, userId);
+
+    if (saved) {
+      if (typeof saved.isPrivacyMode === 'boolean') {
+        setIsPrivacyMode(saved.isPrivacyMode);
+      }
+      if (isOneOf(saved.activeMobileTab, VALID_MOBILE_TABS)) {
+        setActiveMobileTab(saved.activeMobileTab);
+      }
+      if (isOneOf(saved.cohortStatusFilter, VALID_COHORT_STATUSES)) {
+        setCohortStatusFilter(saved.cohortStatusFilter);
+      }
+
+      if (!hasUrlFilter) {
+        const nextPeriod = isOneOf(saved.period, VALID_ANALYTICS_PERIODS)
+          ? saved.period
+          : period;
+
+        const allowedClassIds = [
+          ...filterOptions.classes.map((c) => c.id),
+          ...(filterOptions.homeroomClasses || []).map((c) => c.id),
+        ];
+        const allowedGenIds = filterOptions.generations.map((g) => g.id);
+        const allowedKelompokIds = filterOptions.kelompoks.map((k) => k.id);
+        const allowedDesaIds = filterOptions.desas.map((d) => d.id);
+        const allowedDaerahIds = filterOptions.daerahs.map((d) => d.id);
+        const allowedStudentIds = filterOptions.availableStudents.map((s) => s.id);
+
+        let nextScopeType = scopeType;
+        let nextScopeId = scopeId;
+        let nextStudentIds = selectedStudentIds;
+        let nextClassIds = selectedClassIds;
+
+        if (
+          typeof saved.scopeType === 'string' &&
+          filterOptions.allowedScopeTypes.includes(saved.scopeType as AnalyticsScopeType)
+        ) {
+          const candType = saved.scopeType as AnalyticsScopeType;
+          if (candType === 'CUSTOM') {
+            const validStudents = filterValidIds(saved.selectedStudentIds, allowedStudentIds);
+            if (validStudents.length > 0) {
+              nextScopeType = 'CUSTOM';
+              nextScopeId = undefined;
+              nextStudentIds = validStudents;
+              nextClassIds = [];
+            }
+          } else if (candType === 'CLASS') {
+            if (saved.scopeId === 'class_multi') {
+              const validClasses = filterValidIds(saved.selectedClassIds, allowedClassIds);
+              if (validClasses.length > 0) {
+                nextScopeType = 'CLASS';
+                nextScopeId = 'class_multi';
+                nextClassIds = validClasses;
+                nextStudentIds = [];
+              }
+            } else if (isValidIdInList(saved.scopeId, allowedClassIds)) {
+              nextScopeType = 'CLASS';
+              nextScopeId = saved.scopeId;
+              nextClassIds = [saved.scopeId];
+              nextStudentIds = [];
+            }
+          } else if (candType === 'HOMEROOM_ALL') {
+            nextScopeType = 'HOMEROOM_ALL';
+            nextScopeId = typeof saved.scopeId === 'string' ? saved.scopeId : undefined;
+            nextClassIds = filterValidIds(saved.selectedClassIds, allowedClassIds);
+            nextStudentIds = [];
+          } else if (candType === 'GENERATION' && isValidIdInList(saved.scopeId, allowedGenIds)) {
+            nextScopeType = 'GENERATION';
+            nextScopeId = saved.scopeId;
+            nextClassIds = [];
+            nextStudentIds = [];
+          } else if (candType === 'KELOMPOK' && isValidIdInList(saved.scopeId, allowedKelompokIds)) {
+            nextScopeType = 'KELOMPOK';
+            nextScopeId = saved.scopeId;
+            nextClassIds = [];
+            nextStudentIds = [];
+          } else if (candType === 'DESA' && isValidIdInList(saved.scopeId, allowedDesaIds)) {
+            nextScopeType = 'DESA';
+            nextScopeId = saved.scopeId;
+            nextClassIds = [];
+            nextStudentIds = [];
+          } else if (candType === 'DAERAH' && isValidIdInList(saved.scopeId, allowedDaerahIds)) {
+            nextScopeType = 'DAERAH';
+            nextScopeId = saved.scopeId;
+            nextClassIds = [];
+            nextStudentIds = [];
+          }
+        }
+
+        const isChanged =
+          nextScopeType !== scopeType ||
+          (nextScopeId || undefined) !== (scopeId || undefined) ||
+          nextPeriod !== period ||
+          !areStringArraysEqual(nextStudentIds, selectedStudentIds) ||
+          !areStringArraysEqual(nextClassIds, selectedClassIds);
+
+        if (isChanged) {
+          setScopeType(nextScopeType);
+          setScopeId(nextScopeId);
+          setPeriod(nextPeriod);
+          setSelectedStudentIds(nextStudentIds);
+          setSelectedClassIds(nextClassIds);
+          loadDataRef.current(
+            nextScopeType,
+            nextScopeId,
+            nextPeriod,
+            nextStudentIds,
+            nextClassIds
+          );
+        }
+      }
+    }
+
+    setHydratedStorageId(activeStorageId);
+  }, [
+    hydratedStorageId,
+    activeStorageId,
+    storageScope,
+    userId,
+    filterOptions,
+    scopeType,
+    scopeId,
+    period,
+    selectedStudentIds,
+    selectedClassIds,
+  ]);
+
+  useEffect(() => {
+    if (hydratedStorageId !== activeStorageId) return;
+    writeSessionFilter<AnalisisPersistedFilters>(
+      storageScope,
+      {
+        scopeType,
+        scopeId,
+        period,
+        selectedStudentIds,
+        selectedClassIds,
+        isPrivacyMode,
+        activeMobileTab,
+        cohortStatusFilter,
+      },
+      userId
+    );
+  }, [
+    hydratedStorageId,
+    activeStorageId,
+    storageScope,
+    userId,
+    scopeType,
+    scopeId,
+    period,
+    selectedStudentIds,
+    selectedClassIds,
+    isPrivacyMode,
+    activeMobileTab,
+    cohortStatusFilter,
+  ]);
 
   const hasBenchmark = Boolean(data.benchmarkComparison && data.benchmarkComparison.length > 0);
   const hasParentEngagement = Boolean(

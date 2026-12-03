@@ -16,6 +16,16 @@ import CircularGauge from './CircularGauge';
 import { maskStudentName } from './privacyUtils';
 import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
+import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
+import { isOneOf } from '@/lib/filter-storage';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+
+interface ParentEngagementPersistedFilters extends Record<string, unknown> {
+  searchQuery: string;
+  activeTab: 'ALL' | 'PENDING' | 'ACTIVE';
+}
+
+const VALID_PARENT_ENGAGEMENT_TABS = ['ALL', 'PENDING', 'ACTIVE'] as const;
 
 interface ParentEngagementCardProps {
   engagement?: ParentEngagementSummary;
@@ -29,6 +39,20 @@ export const ParentEngagementCard: React.FC<ParentEngagementCardProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<'ALL' | 'PENDING' | 'ACTIVE'>('ALL');
   const [showAllParents, setShowAllParents] = useState(false);
+
+  const activeRoleCtx = useActiveRole();
+
+  usePersistedSessionFilters<ParentEngagementPersistedFilters>({
+    scopeKey: `analisis_parent_engagement:${activeRoleCtx?.activeRole || 'default'}`,
+    currentState: {
+      searchQuery,
+      activeTab,
+    },
+    onRestore: (saved) => {
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+      if (isOneOf(saved.activeTab, VALID_PARENT_ENGAGEMENT_TABS)) setActiveTab(saved.activeTab);
+    },
+  });
 
   const parentItems = engagement?.parentItems || [];
 

@@ -22,9 +22,28 @@ import ShareEvaluationModal from './ShareEvaluationModal';
 import BulkShareEvaluationModal from './BulkShareEvaluationModal';
 import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 import { matchesNameQuery } from '@/lib/student-name';
+import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
+import { isOneOf } from '@/lib/filter-storage';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
 
 export type CohortFilterStatus = 'ALL' | 'TOP' | 'STABLE' | 'AT_RISK';
 type SortField = 'fullName' | 'attendanceRate' | 'curriculumRate' | 'characterScore' | 'compositeScore';
+
+interface CohortPersistedFilters extends Record<string, unknown> {
+  searchTerm: string;
+  internalStatusFilter: CohortFilterStatus;
+  sortField: SortField;
+  sortAsc: boolean;
+}
+
+const VALID_SORT_FIELDS: readonly SortField[] = [
+  'fullName',
+  'attendanceRate',
+  'curriculumRate',
+  'characterScore',
+  'compositeScore',
+];
+const VALID_COHORT_STATUS: readonly CohortFilterStatus[] = ['ALL', 'TOP', 'STABLE', 'AT_RISK'];
 
 interface StudentCohortTableProps {
   students: PerformerStudentItem[];
@@ -51,6 +70,26 @@ export const StudentCohortTable: React.FC<StudentCohortTableProps> = ({
   const [selectedShareStudent, setSelectedShareStudent] = useState<PerformerStudentItem | null>(null);
   const [isBulkShareOpen, setIsBulkShareOpen] = useState<boolean>(false);
   const pageSize = 10;
+
+  const activeRoleCtx = useActiveRole();
+
+  usePersistedSessionFilters<CohortPersistedFilters>({
+    scopeKey: `analisis_cohort:${activeRoleCtx?.activeRole || 'default'}`,
+    currentState: {
+      searchTerm,
+      internalStatusFilter,
+      sortField,
+      sortAsc,
+    },
+    onRestore: (saved) => {
+      if (typeof saved.searchTerm === 'string') setSearchTerm(saved.searchTerm);
+      if (isOneOf(saved.sortField, VALID_SORT_FIELDS)) setSortField(saved.sortField);
+      if (typeof saved.sortAsc === 'boolean') setSortAsc(saved.sortAsc);
+      if (!controlledStatusFilter && isOneOf(saved.internalStatusFilter, VALID_COHORT_STATUS)) {
+        setInternalStatusFilter(saved.internalStatusFilter);
+      }
+    },
+  });
 
   const statusFilter = controlledStatusFilter ?? internalStatusFilter;
 

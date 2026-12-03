@@ -30,6 +30,9 @@ import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
 import { getBaseDisplayName } from '@/lib/student-name';
+import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
+import { isOneOf } from '@/lib/filter-storage';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
 
 interface TeachingRecapSectionProps {
   recap?: TeachingRecapData;
@@ -40,6 +43,19 @@ interface TeachingRecapSectionProps {
 
 type SourceFilter = 'ALL' | TeachingRecapSource;
 type ModalTab = 'TAUGHT' | 'UNTAUGHT' | 'PRIOR';
+
+interface TeachingRecapPersistedFilters extends Record<string, unknown> {
+  sourceFilter: SourceFilter;
+  searchQuery: string;
+  includeUntaughtItems: boolean;
+}
+
+const VALID_SOURCE_FILTERS: readonly SourceFilter[] = [
+  'ALL',
+  'UMUM',
+  'BULANAN',
+  'LINTAS_JENJANG',
+];
 
 const SOURCE_BADGE_MAP: Record<
   TeachingRecapSource,
@@ -86,9 +102,27 @@ export const TeachingRecapSection: React.FC<TeachingRecapSectionProps> = ({
   const [mounted, setMounted] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
 
+  const activeRoleCtx = useActiveRole();
+
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  usePersistedSessionFilters<TeachingRecapPersistedFilters>({
+    scopeKey: `analisis_teaching_recap:${activeRoleCtx?.activeRole || 'default'}`,
+    currentState: {
+      sourceFilter,
+      searchQuery,
+      includeUntaughtItems,
+    },
+    onRestore: (saved) => {
+      if (isOneOf(saved.sourceFilter, VALID_SOURCE_FILTERS)) setSourceFilter(saved.sourceFilter);
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+      if (typeof saved.includeUntaughtItems === 'boolean') {
+        setIncludeUntaughtItems(saved.includeUntaughtItems);
+      }
+    },
+  });
 
   useEffect(() => {
     setShowAllCards(false);

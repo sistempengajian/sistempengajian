@@ -32,6 +32,13 @@ import ShareWhatsAppButton from './ShareWhatsAppButton';
 import PageContainer from '@/components/ui/PageContainer';
 import { useToast } from '@/components/ui/Toast';
 import { FormalNameWithNickname } from '@/components/ui/FormalNameWithNickname';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isValidIdInList } from '@/lib/filter-storage';
+
+interface LaporanPersistedFilters extends Record<string, unknown> {
+  studentId: string;
+  period: string;
+}
 
 interface LaporanClientWrapperProps {
   initialReport: ChildDevelopmentReport;
@@ -63,6 +70,67 @@ export default function LaporanClientWrapper({
   );
   const [reportsMap, setReportsMap] =
     useState<Record<string, ChildDevelopmentReport>>(preloadedReportsMap);
+  const [isRestoringFilters, setIsRestoringFilters] = useState(false);
+  const [, startRestoreTransition] = useTransition();
+
+  usePersistedSessionFilters<LaporanPersistedFilters>({
+    scopeKey: `laporan:${userRoleCategory}`,
+    pauseSave: isRestoringFilters,
+    currentState: {
+      studentId: currentStudentId,
+      period: currentPeriod,
+    },
+    onRestore: (saved) => {
+      if (typeof window === 'undefined') return;
+      const search = new URLSearchParams(window.location.search);
+      const hasUrlStudent = search.has('studentId') || search.has('childId');
+      const hasUrlPeriod = search.has('period');
+
+      const validStudentIds = availableStudents.map((s) => s.id);
+      const validPeriodIds = PERIOD_OPTIONS.map((opt) => opt.id);
+
+      const nextStudentId =
+        !hasUrlStudent && isValidIdInList(saved.studentId, validStudentIds)
+          ? saved.studentId
+          : currentStudentId;
+      const nextPeriod =
+        !hasUrlPeriod &&
+        typeof saved.period === 'string' &&
+        validPeriodIds.includes(saved.period)
+          ? saved.period
+          : currentPeriod;
+
+      if (nextStudentId === currentStudentId && nextPeriod === currentPeriod) {
+        return;
+      }
+
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('studentId', nextStudentId);
+      nextUrl.searchParams.set('period', nextPeriod);
+      window.history.replaceState(null, '', nextUrl.toString());
+
+      const cacheKey = `${nextStudentId}_${nextPeriod}`;
+      if (reportsMap[cacheKey]) {
+        setCurrentStudentId(nextStudentId);
+        setCurrentPeriod(nextPeriod);
+        return;
+      }
+
+      setIsRestoringFilters(true);
+      startRestoreTransition(async () => {
+        try {
+          const fetched = await getChildDevelopmentReport(nextStudentId, nextPeriod);
+          setReportsMap((prev) => ({ ...prev, [cacheKey]: fetched }));
+          setCurrentStudentId(nextStudentId);
+          setCurrentPeriod(nextPeriod);
+        } catch (err) {
+          console.error('Gagal memulihkan filter laporan:', err);
+        } finally {
+          setIsRestoringFilters(false);
+        }
+      });
+    },
+  });
 
   const [isChildModalOpen, setIsChildModalOpen] = useState(false);
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
