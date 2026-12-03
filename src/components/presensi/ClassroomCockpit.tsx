@@ -33,9 +33,12 @@ import {
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { acquireBodyClass, releaseBodyClass } from '@/lib/body-class-registry';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf } from '@/lib/filter-storage';
 import DynamicQrDisplay, { InitialQrPayload } from './DynamicQrDisplay';
 import ManualAttendanceSheet, { StudentAttendanceItem } from './ManualAttendanceSheet';
 import type {
+  EvaluationExitGuardHandle,
   MaterialWithChecklists,
   SessionStudentEvaluationData,
   StudentProgressData,
@@ -199,6 +202,27 @@ export default function ClassroomCockpit({
   const [lastPresensiTab, setLastPresensiTab] = useState<
     'DYNAMIC_QR' | 'MANUAL_SHEET' | 'BATCH_SCAN'
   >(initialTab && initialTab !== 'EVALUATION' ? initialTab : 'DYNAMIC_QR');
+
+  usePersistedSessionFilters<{ activeTab: CockpitTab }>({
+    scopeKey: `presensi_cockpit:${scheduleId}`,
+    currentState: { activeTab },
+    onRestore: (saved) => {
+      if (initialTab) return;
+      if (
+        isOneOf(saved.activeTab, [
+          'DYNAMIC_QR',
+          'MANUAL_SHEET',
+          'BATCH_SCAN',
+          'EVALUATION',
+        ] as const)
+      ) {
+        setActiveTab(saved.activeTab);
+        if (saved.activeTab !== 'EVALUATION') {
+          setLastPresensiTab(saved.activeTab);
+        }
+      }
+    },
+  });
   const [attendanceList, setAttendanceList] = useState<StudentAttendanceItem[]>(initialStudents);
   const [sessionActive, setSessionActive] = useState<boolean>(isSessionActive);
   const [isQrStarted, setIsQrStarted] = useState<boolean>(false);
@@ -206,6 +230,7 @@ export default function ClassroomCockpit({
   const [isScheduleDropdownOpen, setIsScheduleDropdownOpen] = useState<boolean>(false);
   const [isSessionDetailOpen, setIsSessionDetailOpen] = useState<boolean>(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const evalExitGuardRef = useRef<EvaluationExitGuardHandle | null>(null);
 
   const tierLabel =
     scheduleTierLevel === 'DAERAH'
@@ -296,15 +321,25 @@ export default function ClassroomCockpit({
     [currentSessionId, scheduleId, sessionCutoff]
   );
 
+  const performSelectSchedule = (targetScheduleId: string) => {
+    setSwitchingScheduleId(targetScheduleId);
+    setIsScheduleDropdownOpen(false);
+    router.push(`/presensi?scheduleId=${targetScheduleId}`);
+    router.refresh();
+  };
+
   const handleSelectSchedule = (targetScheduleId: string) => {
     if (targetScheduleId === scheduleId) {
       setIsScheduleDropdownOpen(false);
       return;
     }
-    setSwitchingScheduleId(targetScheduleId);
-    setIsScheduleDropdownOpen(false);
-    router.push(`/presensi?scheduleId=${targetScheduleId}`);
-    router.refresh();
+    if (isEvaluationPhase && evalExitGuardRef.current) {
+      setIsScheduleDropdownOpen(false);
+      if (evalExitGuardRef.current.requestExit(() => performSelectSchedule(targetScheduleId))) {
+        return;
+      }
+    }
+    performSelectSchedule(targetScheduleId);
   };
 
   // Fungsi sinkronisasi absensi terkini dari database
@@ -337,8 +372,7 @@ export default function ClassroomCockpit({
     }
   }, [currentSessionId]);
 
-  // Request realtime aktif saat tab Absensi Manual diklik & sesi sudah ada
-  const handleTabChange = (tab: CockpitTab) => {
+  const performTabChange = (tab: CockpitTab) => {
     setActiveTab(tab);
     if (tab !== 'EVALUATION') {
       setLastPresensiTab(tab);
@@ -346,6 +380,16 @@ export default function ClassroomCockpit({
     if (tab === 'MANUAL_SHEET' && currentSessionId) {
       refreshAttendance();
     }
+  };
+
+  // Request realtime aktif saat tab Absensi Manual diklik & sesi sudah ada
+  const handleTabChange = (tab: CockpitTab) => {
+    if (isEvaluationPhase && tab !== 'EVALUATION' && evalExitGuardRef.current) {
+      if (evalExitGuardRef.current.requestExit(() => performTabChange(tab))) {
+        return;
+      }
+    }
+    performTabChange(tab);
   };
 
   // Handler optimistik saat status santri diubah manual
@@ -799,6 +843,8 @@ export default function ClassroomCockpit({
             sessionYear={sessionYear}
             initialScopeCounts={initialScopeCounts as any}
             onGoToAttendance={() => handleTabChange('MANUAL_SHEET')}
+            onExitToPresensi={() => performTabChange(lastPresensiTab)}
+            exitGuardRef={evalExitGuardRef}
           />
         </div>
       )}

@@ -26,6 +26,18 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { enqueueOfflineAttendance } from '@/lib/offline/attendanceQueue';
 import { useOfflineAttendanceSync } from '@/lib/offline/useOfflineAttendanceSync';
 import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
+
+const VALID_MANUAL_FILTER_STATUSES = [
+  'ALL',
+  'HADIR',
+  'TERLAMBAT',
+  'IZIN',
+  'SAKIT',
+  'ALPA',
+  'NOT_RECORDED',
+] as const;
 
 export interface AbsenceConfirmationItem {
   id: string;
@@ -159,6 +171,29 @@ export default function ManualAttendanceSheet({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [filterClassId, setFilterClassId] = useState<string>('ALL');
+
+  usePersistedSessionFilters<{
+    searchQuery: string;
+    filterStatus: string;
+    filterClassId: string;
+  }>({
+    scopeKey: `presensi_manual:${sessionId || 'sheet'}`,
+    currentState: { searchQuery, filterStatus, filterClassId },
+    onRestore: (saved) => {
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+      if (typeof saved.filterStatus === 'string') {
+        if (isOneOf(saved.filterStatus, VALID_MANUAL_FILTER_STATUSES)) {
+          setFilterStatus(saved.filterStatus);
+        }
+      }
+      if (
+        saved.filterClassId === 'ALL' ||
+        isValidIdInList(saved.filterClassId, classes.map((c) => c.id))
+      ) {
+        setFilterClassId(saved.filterClassId);
+      }
+    },
+  });
   const [isPending] = useTransition();
   const [savingStudentIds, setSavingStudentIds] = useState<Set<string>>(new Set());
   const [isMarkingAll, setIsMarkingAll] = useState<boolean>(false);

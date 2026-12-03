@@ -9,6 +9,27 @@ import {
 } from '@/app/(protected)/presensi/actions';
 import { useToast } from '@/components/ui/Toast';
 import { getDisplayName, matchesNameQuery } from '@/lib/student-name';
+import DraftExitConfirmModal from '@/components/ui/DraftExitConfirmModal';
+import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
+import { useUnsavedNavigationGuard } from '@/hooks/useUnsavedNavigationGuard';
+import { BookmarkCheck, RotateCcw } from 'lucide-react';
+import {
+  clearAllScheduleEvalDrafts,
+  clearEvalContextDraft,
+  clearEvalHandoverDraft,
+  extractChecklistOverrides,
+  getEvalBulkDraftScope,
+  getEvalHandoverDraftScope,
+  getEvalStudentDraftScope,
+  hasAnyScheduleEvalDraft,
+  hasBulkEvalDraft,
+  listStudentIdsWithEvalDraft,
+  saveEvalContextDraft,
+  saveEvalHandoverDraft,
+  type EvalContextDraft,
+  type EvalHandoverDraft,
+} from './evaluation/evalDraftStorage';
+import { readDraft } from '@/lib/draft-storage';
 import { EvaluationBulkStudentModal } from './evaluation/EvaluationBulkStudentModal';
 import { EvaluationAdvancedFilterModal } from './evaluation/EvaluationAdvancedFilterModal';
 import { EvaluationAudienceModal, EvaluationItemStatusModal } from './evaluation/EvaluationInfoModals';
@@ -40,6 +61,7 @@ import { MaterialChecklistSection } from './evaluation/MaterialChecklistSection'
 import { CharacterNotesFooter } from './evaluation/CharacterNotesFooter';
 
 export type {
+  EvaluationExitGuardHandle,
   StudentItem,
   ChecklistItemData,
   MaterialWithChecklists,
@@ -88,8 +110,12 @@ export default function RealtimeEvaluationSheet({
   plannedChecklistItemIds = [],
   previousSessionNotes,
   onGoToAttendance,
+  onExitToPresensi,
+  exitGuardRef,
 }: RealtimeEvaluationSheetProps) {
   const toast = useToast();
+  const activeRoleCtx = useActiveRole();
+  const storageUserId = activeRoleCtx?.userId;
 
   const initialDefaultStudentId = useMemo(
     () =>
@@ -174,6 +200,189 @@ export default function RealtimeEvaluationSheet({
   const evalFormId = useId();
   const itemFeedbackInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
+  const savedHandoverBaselineRef = useRef<string>(currentTeachingSummaryNotes || '');
+  const [hydratedContextKey, setHydratedContextKey] = useState<string>('');
+  const [hydratedHandoverSchedule, setHydratedHandoverSchedule] = useState<string>('');
+  const [draftStudentIds, setDraftStudentIds] = useState<string[]>([]);
+  const [hasBulkDraft, setHasBulkDraft] = useState<boolean>(false);
+  const [hasScheduleDrafts, setHasScheduleDrafts] = useState<boolean>(false);
+
+  const refreshDraftIndicators = useCallback(() => {
+    setDraftStudentIds(listStudentIdsWithEvalDraft(scheduleId, storageUserId));
+    setHasBulkDraft(hasBulkEvalDraft(scheduleId, storageUserId));
+    setHasScheduleDrafts(hasAnyScheduleEvalDraft(scheduleId, storageUserId));
+  }, [scheduleId, storageUserId]);
+
+  const currentContextKey = isBulkMode ? 'BULK' : selectedStudentId || 'NONE';
+  const currentDraftScope = isBulkMode
+    ? getEvalBulkDraftScope(scheduleId)
+    : selectedStudentId
+    ? getEvalStudentDraftScope(scheduleId, selectedStudentId)
+    : null;
+
+  const isCurrentContextDirty = useMemo(() => {
+    const checklistOverrides = extractChecklistOverrides(targetProgressMap);
+    const hasChecklistEdits = Object.keys(checklistOverrides).length > 0;
+
+    if (isBulkMode) {
+      return (
+        adabScore !== 85 ||
+        keaktifanScore !== 90 ||
+        selectedTags.length > 0 ||
+        teacherNote.trim().length > 0 ||
+        hasChecklistEdits
+      );
+    }
+
+    if (!selectedStudentId) return false;
+    const savedEval = sessionEvaluationsMap[selectedStudentId];
+    const parsed = parseTagsAndNote(savedEval?.teacherPrivateNote);
+    const baseAdab = savedEval?.adabScore ?? 85;
+    const baseAktif = savedEval?.keaktifanScore ?? 90;
+    const baseTags = parsed.tags;
+    const baseNote = parsed.note;
+
+    const tagsChanged =
+      selectedTags.length !== baseTags.length ||
+      selectedTags.some((t) => !baseTags.includes(t)) ||
+      baseTags.some((t) => !selectedTags.includes(t));
+
+    return (
+      adabScore !== baseAdab ||
+      keaktifanScore !== baseAktif ||
+      tagsChanged ||
+      teacherNote !== baseNote ||
+      hasChecklistEdits
+    );
+  }, [
+    isBulkMode,
+    selectedStudentId,
+    sessionEvaluationsMap,
+    adabScore,
+    keaktifanScore,
+    selectedTags,
+    teacherNote,
+    targetProgressMap,
+  ]);
+
+  const isHandoverDirty = teachingSummaryNotes !== savedHandoverBaselineRef.current;
+
+  const flushCurrentDraftSync = useCallback(() => {
+    if (currentDraftScope && hydratedContextKey === currentContextKey) {
+      if (isCurrentContextDirty) {
+        saveEvalContextDraft(
+          currentDraftScope,
+          {
+            adabScore,
+            keaktifanScore,
+            selectedTags,
+            teacherNote,
+            checklistOverrides: extractChecklistOverrides(targetProgressMap),
+            bulkSelectedStudentIds: isBulkMode ? bulkSelectedStudentIds : undefined,
+            applyToAllGenerations: isBulkMode ? applyToAllGenerations : undefined,
+            updatedAt: Date.now(),
+          },
+          storageUserId
+        );
+      } else {
+        clearEvalContextDraft(currentDraftScope, storageUserId);
+      }
+    }
+
+    if (hydratedHandoverSchedule === scheduleId) {
+      if (isHandoverDirty) {
+        saveEvalHandoverDraft(scheduleId, teachingSummaryNotes, storageUserId);
+      } else {
+        clearEvalHandoverDraft(scheduleId, storageUserId);
+      }
+    }
+
+    refreshDraftIndicators();
+  }, [
+    currentDraftScope,
+    hydratedContextKey,
+    currentContextKey,
+    isCurrentContextDirty,
+    adabScore,
+    keaktifanScore,
+    selectedTags,
+    teacherNote,
+    targetProgressMap,
+    isBulkMode,
+    bulkSelectedStudentIds,
+    applyToAllGenerations,
+    storageUserId,
+    hydratedHandoverSchedule,
+    scheduleId,
+    isHandoverDirty,
+    teachingSummaryNotes,
+    refreshDraftIndicators,
+  ]);
+
+  const resetUnsavedChangesToBaseline = useCallback(() => {
+    clearAllScheduleEvalDrafts(scheduleId, storageUserId);
+    setTeachingSummaryNotes(savedHandoverBaselineRef.current);
+    setShowHandoverNote(false);
+
+    if (!isBulkMode && selectedStudentId) {
+      const savedEval = sessionEvaluationsMap[selectedStudentId];
+      const parsed = parseTagsAndNote(savedEval?.teacherPrivateNote);
+      setAdabScore(savedEval?.adabScore ?? 85);
+      setKeaktifanScore(savedEval?.keaktifanScore ?? 90);
+      setSelectedTags(parsed.tags);
+      setTeacherNote(parsed.note);
+      setShowTeacherNote(Boolean(parsed.note));
+    } else {
+      setAdabScore(85);
+      setKeaktifanScore(90);
+      setSelectedTags([]);
+      setTeacherNote('');
+      setShowTeacherNote(false);
+    }
+
+    setTargetProgressMap((prev) => {
+      const next: Record<string, TargetProgressDraftEntry> = {};
+      Object.entries(prev).forEach(([k, v]) => {
+        next[k] = { ...v, isModifiedSession: false };
+      });
+      return next;
+    });
+
+    refreshDraftIndicators();
+  }, [
+    scheduleId,
+    storageUserId,
+    isBulkMode,
+    selectedStudentId,
+    sessionEvaluationsMap,
+    refreshDraftIndicators,
+  ]);
+
+  const hasAnyUnsavedDraft =
+    isCurrentContextDirty || isHandoverDirty || hasScheduleDrafts;
+
+  const evalExitGuard = useUnsavedNavigationGuard({
+    when: hasAnyUnsavedDraft && !isSubmitting && !isSavingHandover,
+    onSaveDraft: () => {
+      flushCurrentDraftSync();
+      toast.success('Draft penilaian santri tersimpan sementara.');
+    },
+    onDiscard: () => {
+      resetUnsavedChangesToBaseline();
+      toast.info('Draft penilaian yang belum disimpan telah dihapus.');
+    },
+  });
+
+  useEffect(() => {
+    if (!exitGuardRef) return;
+    exitGuardRef.current = {
+      requestExit: evalExitGuard.requestExit,
+    };
+    return () => {
+      exitGuardRef.current = null;
+    };
+  }, [exitGuardRef, evalExitGuard.requestExit]);
+
   useEffect(() => {
     if (!openAudienceTooltipMatId && !openItemDetailTooltipId) return;
     const handleClickOutside = (e: MouseEvent) => {
@@ -242,14 +451,64 @@ export default function RealtimeEvaluationSheet({
     resetPrevSelectedStudent,
   } = materialsHook;
 
-  // Sinkronkan nilai Adab, Keaktifan, Tag & Catatan ketika berpindah santri / mode
+  // Muat draft handover & indikator draft jadwal saat mount/ganti jadwal
+  useEffect(() => {
+    savedHandoverBaselineRef.current = currentTeachingSummaryNotes || '';
+    const handoverDraft = readDraft<EvalHandoverDraft>(
+      getEvalHandoverDraftScope(scheduleId),
+      storageUserId
+    );
+    if (
+      handoverDraft &&
+      typeof handoverDraft.teachingSummaryNotes === 'string' &&
+      handoverDraft.teachingSummaryNotes !== savedHandoverBaselineRef.current
+    ) {
+      setTeachingSummaryNotes(handoverDraft.teachingSummaryNotes);
+      setShowHandoverNote(true);
+    } else {
+      setTeachingSummaryNotes(savedHandoverBaselineRef.current);
+    }
+    setHydratedHandoverSchedule(scheduleId);
+    refreshDraftIndicators();
+  }, [scheduleId, storageUserId, currentTeachingSummaryNotes, refreshDraftIndicators]);
+
+  // Sinkronkan nilai Adab, Keaktifan, Tag & Catatan ketika berpindah santri / mode (prioritas draft lokal)
   const prevFormContextKeyRef = useRef<string>('');
   useEffect(() => {
     const contextKey = isBulkMode ? 'BULK' : selectedStudentId || 'NONE';
-    if (prevFormContextKeyRef.current === contextKey) return;
-    prevFormContextKeyRef.current = contextKey;
+    const scopeId = `${scheduleId}:${storageUserId || 'anon'}:${contextKey}`;
+    if (prevFormContextKeyRef.current === scopeId) return;
+    prevFormContextKeyRef.current = scopeId;
 
     setInvalidInProgressItemIds([]);
+
+    const savedDraft = currentDraftScope
+      ? readDraft<EvalContextDraft>(currentDraftScope, storageUserId)
+      : null;
+
+    if (savedDraft) {
+      setAdabScore(typeof savedDraft.adabScore === 'number' ? savedDraft.adabScore : 85);
+      setKeaktifanScore(
+        typeof savedDraft.keaktifanScore === 'number' ? savedDraft.keaktifanScore : 90
+      );
+      setSelectedTags(Array.isArray(savedDraft.selectedTags) ? savedDraft.selectedTags : []);
+      const noteText = typeof savedDraft.teacherNote === 'string' ? savedDraft.teacherNote : '';
+      setTeacherNote(noteText);
+      setShowTeacherNote(Boolean(noteText));
+      if (isBulkMode && Array.isArray(savedDraft.bulkSelectedStudentIds)) {
+        const validBulkIds = savedDraft.bulkSelectedStudentIds.filter((id) =>
+          students.some((s) => s.id === id)
+        );
+        if (validBulkIds.length > 0 && bulkSelectedStudentIds.length === 0) {
+          setBulkSelectedStudentIds(validBulkIds);
+        }
+        if (typeof savedDraft.applyToAllGenerations === 'boolean') {
+          setApplyToAllGenerations(savedDraft.applyToAllGenerations);
+        }
+      }
+      setHydratedContextKey(contextKey);
+      return;
+    }
 
     if (!isBulkMode && selectedStudentId) {
       const savedEval = sessionEvaluationsMap[selectedStudentId];
@@ -260,6 +519,7 @@ export default function RealtimeEvaluationSheet({
         setSelectedTags(parsed.tags);
         setTeacherNote(parsed.note);
         setShowTeacherNote(Boolean(parsed.note));
+        setHydratedContextKey(contextKey);
         return;
       }
     }
@@ -269,7 +529,17 @@ export default function RealtimeEvaluationSheet({
     setSelectedTags([]);
     setTeacherNote('');
     setShowTeacherNote(false);
-  }, [isBulkMode, selectedStudentId, sessionEvaluationsMap]);
+    setHydratedContextKey(contextKey);
+  }, [
+    isBulkMode,
+    selectedStudentId,
+    sessionEvaluationsMap,
+    scheduleId,
+    storageUserId,
+    currentDraftScope,
+    students,
+    bulkSelectedStudentIds.length,
+  ]);
 
   const bulkStudentSelectionKey = useMemo(
     () => [...bulkSelectedStudentIds].sort().join(','),
@@ -316,7 +586,30 @@ export default function RealtimeEvaluationSheet({
         });
       });
 
-      setTargetProgressMap(bulkMap);
+      setTargetProgressMap(() => {
+        const savedDraft = currentDraftScope
+          ? readDraft<EvalContextDraft>(currentDraftScope, storageUserId)
+          : null;
+        if (savedDraft?.checklistOverrides) {
+          Object.entries(savedDraft.checklistOverrides).forEach(([itemId, ov]) => {
+            const base = bulkMap[itemId] || {
+              isCompleted: false,
+              score: 85,
+              teacherFeedback: '',
+              pointsWeight: 10,
+            };
+            bulkMap[itemId] = {
+              ...base,
+              status: ov.status,
+              isCompleted: ov.isCompleted,
+              score: ov.score,
+              teacherFeedback: ov.teacherFeedback,
+              isModifiedSession: true,
+            };
+          });
+        }
+        return bulkMap;
+      });
       setSuccessMessage(null);
       return;
     }
@@ -344,6 +637,28 @@ export default function RealtimeEvaluationSheet({
       });
     });
 
+    const savedDraft = currentDraftScope
+      ? readDraft<EvalContextDraft>(currentDraftScope, storageUserId)
+      : null;
+    if (savedDraft?.checklistOverrides) {
+      Object.entries(savedDraft.checklistOverrides).forEach(([itemId, ov]) => {
+        const base = newMap[itemId] || {
+          isCompleted: false,
+          score: 85,
+          teacherFeedback: '',
+          pointsWeight: 10,
+        };
+        newMap[itemId] = {
+          ...base,
+          status: ov.status,
+          isCompleted: ov.isCompleted,
+          score: ov.score,
+          teacherFeedback: ov.teacherFeedback,
+          isModifiedSession: true,
+        };
+      });
+    }
+
     setTargetProgressMap(newMap);
     setSuccessMessage(null);
   }, [
@@ -355,6 +670,8 @@ export default function RealtimeEvaluationSheet({
     students,
     bulkSelectedStudentIds,
     allStudentProgress,
+    currentDraftScope,
+    storageUserId,
   ]);
 
   useEffect(() => {
@@ -364,26 +681,61 @@ export default function RealtimeEvaluationSheet({
     setTargetProgressMap((prev) => {
       let changed = false;
       const updated = { ...prev };
+      const savedDraft = currentDraftScope
+        ? readDraft<EvalContextDraft>(currentDraftScope, storageUserId)
+        : null;
       loadedMaterials.forEach((mat) => {
         mat.checklistItems.forEach((item) => {
           if (updated[item.id] === undefined) {
+            const ov = savedDraft?.checklistOverrides?.[item.id];
             const found = studentProg.find((p) => p.checklistItemId === item.id);
             const itemStatus = deriveProgressItemStatus(found);
-            updated[item.id] = {
-              isCompleted: itemStatus === 'COMPLETED',
-              score: found?.score ?? 85,
-              teacherFeedback: found?.teacherFeedback || '',
-              pointsWeight: item.pointsWeight || 10,
-              status: itemStatus,
-              isModifiedSession: false,
-            };
+            updated[item.id] = ov
+              ? {
+                  isCompleted: ov.isCompleted,
+                  score: ov.score,
+                  teacherFeedback: ov.teacherFeedback,
+                  pointsWeight: item.pointsWeight || 10,
+                  status: ov.status,
+                  isModifiedSession: true,
+                }
+              : {
+                  isCompleted: itemStatus === 'COMPLETED',
+                  score: found?.score ?? 85,
+                  teacherFeedback: found?.teacherFeedback || '',
+                  pointsWeight: item.pointsWeight || 10,
+                  status: itemStatus,
+                  isModifiedSession: false,
+                };
             changed = true;
           }
         });
       });
       return changed ? updated : prev;
     });
-  }, [loadedMaterials, allStudentProgress, selectedStudentId, isBulkMode]);
+  }, [loadedMaterials, allStudentProgress, selectedStudentId, isBulkMode, currentDraftScope, storageUserId]);
+
+  // Auto-save debounced (~250ms) setiap perubahan evaluasi & handover note ke localStorage
+  useEffect(() => {
+    if (isSubmitting || isSavingHandover) return;
+    if (hydratedContextKey !== currentContextKey && hydratedHandoverSchedule !== scheduleId) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      flushCurrentDraftSync();
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [
+    isSubmitting,
+    isSavingHandover,
+    hydratedContextKey,
+    currentContextKey,
+    hydratedHandoverSchedule,
+    scheduleId,
+    flushCurrentDraftSync,
+  ]);
 
   useEffect(() => {
     if (materialsHook.materialSearchQuery.trim() && filteredMaterials.length > 0) {
@@ -707,16 +1059,18 @@ export default function RealtimeEvaluationSheet({
 
   const handleActivateBulkMode = useCallback(
     async (studentIds: string[]) => {
+      flushCurrentDraftSync();
       setBulkSelectedStudentIds(studentIds);
       setIsBulkMode(true);
       const nextScope = materialFilterScope === 'GENERATION' ? 'ALL' : materialFilterScope;
       await handleSelectScope(nextScope, { forceBulk: true });
     },
-    [materialFilterScope, handleSelectScope]
+    [flushCurrentDraftSync, materialFilterScope, handleSelectScope]
   );
 
   const handleDeactivateBulkMode = useCallback(
     async (targetStudentId?: string) => {
+      flushCurrentDraftSync();
       setIsBulkMode(false);
       setBulkSelectedStudentIds([]);
       resetPrevSelectedStudent();
@@ -728,7 +1082,16 @@ export default function RealtimeEvaluationSheet({
       }
       await handleSelectScope(materialFilterScope, { forceBulk: false });
     },
-    [students, materialFilterScope, handleSelectScope, resetPrevSelectedStudent, toast]
+    [flushCurrentDraftSync, students, materialFilterScope, handleSelectScope, resetPrevSelectedStudent, toast]
+  );
+
+  const handleSelectStudentWithFlush = useCallback(
+    (nextStudentId: string) => {
+      if (nextStudentId === selectedStudentId) return;
+      flushCurrentDraftSync();
+      setSelectedStudentId(nextStudentId);
+    },
+    [selectedStudentId, flushCurrentDraftSync]
   );
 
   const handleFocusMatchingStudents = useCallback(
@@ -1126,10 +1489,22 @@ export default function RealtimeEvaluationSheet({
 
         const pointsText =
           res.totalPointsDistributed > 0 ? ` (+${res.totalPointsDistributed} Poin)` : '';
-        setEvaluatedStudentIds((prev) => Array.from(new Set([...prev, ...bulkSelectedStudentIds])));
-        setSuccessMessage(`Tersimpan untuk ${res.count} santri${pointsText}`);
+        clearEvalContextDraft(getEvalBulkDraftScope(scheduleId), storageUserId);
+        setTargetProgressMap((prev) => {
+          const next: Record<string, TargetProgressDraftEntry> = {};
+          Object.entries(prev).forEach(([k, v]) => {
+            next[k] = { ...v, isModifiedSession: false };
+          });
+          return next;
+        });
+        setAdabScore(85);
+        setKeaktifanScore(90);
         setTeacherNote('');
         setSelectedTags([]);
+        setShowTeacherNote(false);
+        refreshDraftIndicators();
+        setEvaluatedStudentIds((prev) => Array.from(new Set([...prev, ...bulkSelectedStudentIds])));
+        setSuccessMessage(`Tersimpan untuk ${res.count} santri${pointsText}`);
         setTimeout(() => setSuccessMessage(null), 5000);
       } catch (err) {
         console.error('Failed to save bulk evaluation:', err);
@@ -1217,6 +1592,16 @@ export default function RealtimeEvaluationSheet({
           ? ` (${res.pointsGained} Poin)`
           : '';
 
+      clearEvalContextDraft(getEvalStudentDraftScope(scheduleId, selectedStudentId), storageUserId);
+      setTargetProgressMap((prev) => {
+        const next: Record<string, TargetProgressDraftEntry> = {};
+        Object.entries(prev).forEach(([k, v]) => {
+          next[k] = { ...v, isModifiedSession: false };
+        });
+        return next;
+      });
+      refreshDraftIndicators();
+
       setEvaluatedStudentIds((prev) => Array.from(new Set([...prev, selectedStudentId])));
       setSuccessMessage(`Nilai ${getDisplayName(currentStudent) || 'Santri'} tersimpan${pointsText}`);
       setTimeout(() => setSuccessMessage(null), 5000);
@@ -1232,6 +1617,9 @@ export default function RealtimeEvaluationSheet({
     try {
       setIsSavingHandover(true);
       await updateTeachingSummaryNotes({ scheduleId, teachingSummaryNotes });
+      savedHandoverBaselineRef.current = teachingSummaryNotes;
+      clearEvalHandoverDraft(scheduleId, storageUserId);
+      refreshDraftIndicators();
       setHandoverSuccessMessage('Catatan serah-terima tersimpan!');
       setTimeout(() => setHandoverSuccessMessage(null), 4000);
     } catch (err) {
@@ -1260,6 +1648,44 @@ export default function RealtimeEvaluationSheet({
     >
       <PreviousSessionHandoverBanner previousSessionNotes={previousSessionNotes || null} />
 
+      {hasAnyUnsavedDraft && (
+        <div className="rounded-2xl bg-amber-50/90 border border-amber-200/80 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950 shadow-2xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <BookmarkCheck className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="font-semibold truncate">
+              Draft penilaian otomatis tersimpan lokal
+              {draftStudentIds.length > 0
+                ? ` (${draftStudentIds.length} santri${hasBulkDraft ? ' + massal' : ''})`
+                : hasBulkDraft
+                ? ' (mode massal)'
+                : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                resetUnsavedChangesToBaseline();
+                toast.info('Draft penilaian lokal dihapus.');
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Buang Draft</span>
+            </button>
+            {onExitToPresensi && (
+              <button
+                type="button"
+                onClick={() => evalExitGuard.requestExit(onExitToPresensi)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs transition-colors cursor-pointer"
+              >
+                <span>Simpan / Keluar</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {students.length === 0 ? (
         <EmptyPresentStudentsCard onGoToAttendance={onGoToAttendance} />
       ) : (
@@ -1284,8 +1710,10 @@ export default function RealtimeEvaluationSheet({
             onToggleApplyToAllGenerations={() => setApplyToAllGenerations((prev) => !prev)}
             selectedStudentId={selectedStudentId}
             currentStudent={currentStudent}
-            onSelectStudentId={setSelectedStudentId}
+            onSelectStudentId={handleSelectStudentWithFlush}
             evaluatedStudentIds={evaluatedStudentIds}
+            draftStudentIds={draftStudentIds}
+            hasBulkDraft={hasBulkDraft}
             progressStats={progressStats}
           />
 
@@ -1473,6 +1901,18 @@ export default function RealtimeEvaluationSheet({
           activeItemDetail ? getItemStudentStatusDetails(activeItemDetail.mat, activeItemDetail.item.id) : null
         }
         onClose={() => setOpenItemDetailTooltipId(null)}
+      />
+
+      <DraftExitConfirmModal
+        isOpen={evalExitGuard.isExitModalOpen}
+        title="Simpan penilaian sebagai draft?"
+        description="Anda memiliki isian nilai atau catatan yang belum dikirim ke server. Pilih simpan draft agar bisa dilanjutkan nanti, atau hapus perubahan."
+        saveDraftHint="Simpan sementara penilaian di perangkat ini sebelum keluar"
+        discardHint="Hapus semua draft penilaian sesi yang belum dikirim ke server"
+        continueLabel="Teruskan Mengedit"
+        onSaveDraft={evalExitGuard.confirmSaveDraft}
+        onDiscard={evalExitGuard.confirmDiscard}
+        onContinueEditing={evalExitGuard.cancelExit}
       />
     </div>
   );

@@ -17,6 +17,8 @@ import type {
   PjTerritorySessionItem,
   PjTerritoryOrgOption,
 } from '@/app/(protected)/presensi/lib/presensi-queries';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
 
 interface PjTerritoryMonitorProps {
   roleCodes: UserRole[];
@@ -32,6 +34,13 @@ interface PjTerritoryMonitorProps {
 }
 
 type StatusTab = 'ALL' | 'ACTIVE' | 'SCHEDULED' | 'COMPLETED' | 'PENDING_LEAVE';
+const VALID_PJ_STATUS_TABS: readonly StatusTab[] = [
+  'ALL',
+  'ACTIVE',
+  'SCHEDULED',
+  'COMPLETED',
+  'PENDING_LEAVE',
+];
 
 export default function PjTerritoryMonitor({
   roleCodes,
@@ -44,6 +53,25 @@ export default function PjTerritoryMonitor({
   const [statusTab, setStatusTab] = useState<StatusTab>('ALL');
   const [selectedOrgId, setSelectedOrgId] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  usePersistedSessionFilters<{
+    statusTab: StatusTab;
+    selectedOrgId: string;
+    searchQuery: string;
+  }>({
+    scopeKey: 'presensi:pj',
+    currentState: { statusTab, selectedOrgId, searchQuery },
+    onRestore: (saved) => {
+      if (isOneOf(saved.statusTab, VALID_PJ_STATUS_TABS)) setStatusTab(saved.statusTab);
+      if (
+        saved.selectedOrgId === 'ALL' ||
+        isValidIdInList(saved.selectedOrgId, organizations.map((o) => o.id))
+      ) {
+        setSelectedOrgId(saved.selectedOrgId);
+      }
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+    },
+  });
 
   const accent = isAdminMaster
     ? {

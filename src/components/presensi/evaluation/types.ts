@@ -87,6 +87,10 @@ export interface PresensiMaterialsCacheEntry {
   counts?: Record<MaterialFilterScope, number>;
 }
 
+export interface EvaluationExitGuardHandle {
+  requestExit: (proceed: () => void) => boolean;
+}
+
 export interface RealtimeEvaluationSheetProps {
   scheduleId: string;
   scheduleTierLevel?: 'KELOMPOK' | 'DESA' | 'DAERAH' | string;
@@ -112,6 +116,8 @@ export interface RealtimeEvaluationSheetProps {
     notes: string;
   } | null;
   onGoToAttendance?: () => void;
+  onExitToPresensi?: () => void;
+  exitGuardRef?: React.MutableRefObject<EvaluationExitGuardHandle | null>;
 }
 
 export const QUICK_TAGS = [

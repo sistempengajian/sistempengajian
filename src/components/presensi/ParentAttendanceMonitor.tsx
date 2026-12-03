@@ -31,6 +31,8 @@ import { useToast } from '@/components/ui/Toast';
 import { useConfirm } from '@/components/ui/ConfirmModal';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf } from '@/lib/filter-storage';
 import type { AbsenceSubmitSuccessPayload } from './parent/ParentAbsenceRequestModal';
 import type { ParentQrScanSuccessPayload } from './parent/ParentQrScannerModal';
 
@@ -155,6 +157,21 @@ export default function ParentAttendanceMonitor({
   const [childrenList, setChildrenList] =
     useState<ChildAttendanceSummary[]>(initialChildren);
   const [activeTab, setActiveTab] = useState<'monitor' | 'leave'>(initialTab);
+
+  usePersistedSessionFilters<{ activeTab: 'monitor' | 'leave' }>({
+    scopeKey: 'presensi:parent',
+    currentState: { activeTab },
+    onRestore: (saved) => {
+      const hasUrlContext =
+        Boolean(preselectedScheduleId) ||
+        (typeof window !== 'undefined' &&
+          (new URLSearchParams(window.location.search).has('tab') ||
+            new URLSearchParams(window.location.search).has('scheduleId')));
+      if (!hasUrlContext && isOneOf(saved.activeTab, ['monitor', 'leave'] as const)) {
+        setActiveTab(saved.activeTab);
+      }
+    },
+  });
   const [absenceHistory, setAbsenceHistory] = useState<AbsenceHistoryItem[]>(
     initialAbsenceHistory
   );

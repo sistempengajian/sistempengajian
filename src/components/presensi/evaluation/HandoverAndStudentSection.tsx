@@ -168,6 +168,8 @@ interface StudentSelectionSectionProps {
   currentStudent?: StudentItem;
   onSelectStudentId: (id: string) => void;
   evaluatedStudentIds: string[];
+  draftStudentIds?: string[];
+  hasBulkDraft?: boolean;
   progressStats: { totalItems: number; completedItems: number; percentage: number };
 }
 
@@ -192,6 +194,8 @@ export function StudentSelectionSection({
   currentStudent,
   onSelectStudentId,
   evaluatedStudentIds,
+  draftStudentIds = [],
+  hasBulkDraft = false,
   progressStats,
 }: StudentSelectionSectionProps) {
   const [mounted, setMounted] = useState(false);
@@ -327,6 +331,11 @@ export function StudentSelectionSection({
           >
             <List className="w-3.5 h-3.5" />
             <span>{isBulkMode ? `Massal (${bulkSelectedStudentIds.length})` : 'Massal'}</span>
+            {hasBulkDraft && !isBulkMode && (
+              <span className="ml-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300/80 text-[11px] font-bold">
+                Draft
+              </span>
+            )}
           </button>
         </div>
 
@@ -550,6 +559,11 @@ export function StudentSelectionSection({
                       <p className="text-xs font-bold text-slate-900 truncate">
                         {currentStudent ? getDisplayName(currentStudent) : 'Pilih Santri Hadir'}
                       </p>
+                      {currentStudent && draftStudentIds.includes(currentStudent.id) && (
+                        <span className="text-[11px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 shrink-0">
+                          Draft
+                        </span>
+                      )}
                       {currentStudent && evaluatedStudentIds.includes(currentStudent.id) && (
                         <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 shrink-0">
                           Dinilai
@@ -744,6 +758,11 @@ export function StudentSelectionSection({
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
+                                {draftStudentIds.includes(s.id) && (
+                                  <span className="text-[11px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                                    Draft
+                                  </span>
+                                )}
                                 {isEvaluated ? (
                                   <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
                                     Dinilai
