@@ -3,6 +3,8 @@
 import React, { useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { logout } from '@/app/(auth)/actions';
+import { clearAllSessionFilters } from '@/lib/filter-storage';
+import { clearAllUserDrafts } from '@/lib/draft-storage';
 import ConfirmModal from '@/components/ui/ConfirmModal';
 
 interface LogoutCardProps {
@@ -17,6 +19,8 @@ export default function LogoutCard({ userName }: LogoutCardProps) {
   const handleLogout = async () => {
     setIsPending(true);
     try {
+      clearAllSessionFilters();
+      clearAllUserDrafts();
       await logout();
     } catch {
       setIsPending(false);
