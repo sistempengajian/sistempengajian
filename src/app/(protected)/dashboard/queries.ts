@@ -1004,8 +1004,13 @@ async function getHeaderNotificationsSummary({
     const upcomingOrgIds =
       scopedOrgIds && scopedOrgIds.length > 0 ? scopedOrgIds : orgHierarchy;
 
-    const [upcomingToday, pendingApprovalsCount, pendingGradingsCount, pendingStudentTasksCount] =
-      await Promise.all([
+    const [
+      upcomingToday,
+      pendingApprovalsCount,
+      pendingGradingsCount,
+      pendingStudentTasksCount,
+      pendingScheduleIssuesCount,
+    ] = await Promise.all([
         isAdmin || upcomingOrgIds.length > 0 || isTeacher
           ? prisma.schedule.findFirst({
               where: {
@@ -1065,6 +1070,16 @@ async function getHeaderNotificationsSummary({
               },
             })
           : Promise.resolve(0),
+        isAdmin || isPj
+          ? prisma.scheduleIssueReport.count({
+              where: {
+                status: { in: ['PENDING', 'ACKNOWLEDGED'] },
+                ...(!isAdmin && scopedOrgIds && scopedOrgIds.length > 0
+                  ? { schedule: { organizationId: { in: scopedOrgIds } } }
+                  : {}),
+              },
+            })
+          : Promise.resolve(0),
       ]);
 
     const items: HeaderNotificationItem[] = [];
@@ -1082,6 +1097,17 @@ async function getHeaderNotificationsSummary({
         }`,
         time: `${formatWibTime(upcomingToday.startTime)} WIB`,
         href: '/jadwal',
+        unread: true,
+      });
+    }
+
+    if (pendingScheduleIssuesCount > 0) {
+      items.push({
+        id: `schedule-issues-${pendingScheduleIssuesCount}`,
+        title: 'Laporan Kendala Sesi',
+        message: `Ada ${pendingScheduleIssuesCount} laporan kendala sesi menunggu konfirmasi PJ.`,
+        time: 'Kendala',
+        href: '/jadwal/kendala',
         unread: true,
       });
     }
@@ -1136,7 +1162,11 @@ export function getCachedHeaderNotifications(
     ['header:notifications', args.userId, roleKeyPart],
     {
       revalidate: 120,
-      tags: [CACHE_TAGS.UPCOMING_SCHEDULE, CACHE_TAGS.upcomingScheduleUser(args.userId)],
+      tags: [
+        CACHE_TAGS.UPCOMING_SCHEDULE,
+        CACHE_TAGS.JADWAL_ISSUES,
+        CACHE_TAGS.upcomingScheduleUser(args.userId),
+      ],
     }
   )(args);
 }

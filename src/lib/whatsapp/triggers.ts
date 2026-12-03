@@ -1775,3 +1775,113 @@ export async function sendMaterialInquiryFollowup(params: {
   });
 }
 
+/**
+ * 18. Notifikasi Laporan Kendala Sesi ke PJ Wilayah (Maksimal 1x Per Sesi)
+ */
+export async function sendScheduleIssueToPjNotification(params: {
+  pjPhone: string;
+  pjName: string;
+  pjGender?: string | null;
+  scheduleId: string;
+  scheduleTitle: string;
+  dayDate: string;
+  startTime: string;
+  endTime: string;
+  venueName: string;
+  organizationName: string;
+  reporterName: string;
+  reporterRoleLabel: string;
+  categoryLabel: string;
+  suggestedActionLabel: string;
+  proposedChangeText?: string | null;
+  description: string;
+  confirmToken: string;
+  pjUserId?: string;
+}): Promise<SendMessageResult> {
+  const baseUrl = getBaseAppUrl();
+  const confirmUrl = `${baseUrl}/kendala/konfirmasi/${params.confirmToken}`;
+  const inboxUrl = `${baseUrl}/jadwal/kendala`;
+  const sapaanPj = `*${formatTeacherSalutation(params.pjName, params.pjGender)}* *- PJ Wilayah.*`;
+  const usulanBlock = params.proposedChangeText?.trim()
+    ? `\n*• Usulan Perubahan* _${params.proposedChangeText.trim()}_`
+    : '';
+
+  return whatsAppClient.sendMessage({
+    to: params.pjPhone,
+    recipientName: params.pjName,
+    recipientUserId: params.pjUserId,
+    messageType: 'SCHEDULE_ISSUE_REPORT',
+    templateCode: 'SCHEDULE_ISSUE_REPORT_PJ',
+    message: `Laporan kendala sesi ${params.scheduleTitle} oleh ${params.reporterName}: ${params.description}`,
+    magicToken: params.confirmToken,
+    referenceId: params.scheduleId,
+    templateVariables: {
+      sapaan_pj: sapaanPj,
+      judul_sesi: params.scheduleTitle,
+      hari_tanggal: params.dayDate,
+      waktu_lengkap: `${params.startTime} - ${params.endTime} WIB`,
+      nama_tempat: params.venueName,
+      nama_kelompok: params.organizationName,
+      nama_pelapor: params.reporterName,
+      peran_pelapor: params.reporterRoleLabel,
+      kategori_kendala: params.categoryLabel,
+      saran_tindak_lanjut: params.suggestedActionLabel,
+      usulan_perubahan: usulanBlock,
+      deskripsi_kendala: params.description,
+      url_konfirmasi_kendala: confirmUrl,
+      url_inbox_kendala: inboxUrl,
+    },
+  });
+}
+
+/**
+ * 19. Notifikasi Tindak Lanjut Laporan Kendala ke Pelapor
+ */
+export async function sendScheduleIssueResolutionToReporterNotification(params: {
+  reporterPhone: string;
+  reporterName: string;
+  reporterGender?: string | null;
+  reporterRoleLabel: string;
+  scheduleId: string;
+  scheduleTitle: string;
+  dayDate: string;
+  organizationName: string;
+  isRejected: boolean;
+  pjName: string;
+  actionTakenLabel: string;
+  resolutionNotes?: string | null;
+  reportId: string;
+  reporterUserId?: string;
+}): Promise<SendMessageResult> {
+  const baseUrl = getBaseAppUrl();
+  const scheduleUrl = `${baseUrl}/jadwal/${params.scheduleId}`;
+  const isStudent = params.reporterRoleLabel.toLowerCase().includes('santri');
+  const salutation = isStudent
+    ? formatStudentSalutation(params.reporterName)
+    : formatTeacherSalutation(params.reporterName, params.reporterGender);
+  const sapaanPelapor = `*${salutation}* *(${params.reporterRoleLabel})*`;
+
+  return whatsAppClient.sendMessage({
+    to: params.reporterPhone,
+    recipientName: params.reporterName,
+    recipientUserId: params.reporterUserId,
+    messageType: 'SCHEDULE_ISSUE_RESOLUTION',
+    templateCode: 'SCHEDULE_ISSUE_RESOLUTION_REPORTER',
+    message: `Laporan kendala Anda untuk ${params.scheduleTitle} telah ditindaklanjuti: ${params.actionTakenLabel}.`,
+    referenceId: params.reportId,
+    templateVariables: {
+      sapaan_pelapor: sapaanPelapor,
+      judul_sesi: params.scheduleTitle,
+      hari_tanggal: params.dayDate,
+      status_keputusan: params.isRejected
+        ? 'Tidak Ada Perubahan Jadwal'
+        : 'Sudah Ditindaklanjuti PJ',
+      nama_pj: params.pjName,
+      tindakan_pj: params.actionTakenLabel,
+      catatan_pj: params.resolutionNotes?.trim() || '-',
+      url_jadwal: scheduleUrl,
+      nama_kelompok: params.organizationName,
+    },
+  });
+}
+

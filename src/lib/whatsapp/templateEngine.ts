@@ -1064,6 +1064,84 @@ Menindaklanjuti pertanyaan sebelumnya, pengajar telah memilih capaian materi yan
 Alhamdulillah Jazakumullahu Khairan.
 — *Pengurus Pengajian {{nama_kelompok}}*`,
   },
+
+  SCHEDULE_ISSUE_REPORT_PJ: {
+    code: 'SCHEDULE_ISSUE_REPORT_PJ',
+    name: 'Laporan Kendala Sesi Pengajian (Ke PJ Wilayah)',
+    category: 'SCHEDULE_REMINDER',
+    variables: [
+      'sapaan_pj',
+      'judul_sesi',
+      'hari_tanggal',
+      'waktu_lengkap',
+      'nama_tempat',
+      'nama_kelompok',
+      'nama_pelapor',
+      'peran_pelapor',
+      'kategori_kendala',
+      'saran_tindak_lanjut',
+      'usulan_perubahan',
+      'deskripsi_kendala',
+      'url_konfirmasi_kendala',
+      'url_inbox_kendala',
+    ],
+    templateBody: `Assalamu'alaikum Warahmatullahi Wabarakatuh,
+{{sapaan_pj}}
+
+Terdapat laporan kendala untuk sesi pengajian berikut:
+*{{judul_sesi}}*
+*{{hari_tanggal}}*
+
+*• Waktu* \`\`\`{{waktu_lengkap}}\`\`\`
+*• Tempat* _{{nama_tempat}} ({{nama_kelompok}})_
+*• Pelapor* _{{nama_pelapor}} ({{peran_pelapor}})_
+*• Kategori* _{{kategori_kendala}}_
+*• Saran Tindak Lanjut* *{{saran_tindak_lanjut}}*{{usulan_perubahan}}
+*• Keterangan* _{{deskripsi_kendala}}_
+
+*Konfirmasi & Eksekusi Tindak Lanjut (1-Klik via WA):*
+{{url_konfirmasi_kendala}}
+
+*Atau buka Inbox Kendala PJ:*
+{{url_inbox_kendala}}
+
+_(Catatan: Notifikasi WA kendala hanya dikirim 1x untuk sesi ini; laporan lanjutan tetap tercatat di Inbox Kendala PJ)._
+
+Alhamdulillah Jazakumullahu Khairan.
+— *Sistem Notifikasi Pengajian {{nama_kelompok}}*`,
+  },
+
+  SCHEDULE_ISSUE_RESOLUTION_REPORTER: {
+    code: 'SCHEDULE_ISSUE_RESOLUTION_REPORTER',
+    name: 'Hasil Penanganan Kendala Sesi (Ke Pelapor)',
+    category: 'SCHEDULE_REMINDER',
+    variables: [
+      'sapaan_pelapor',
+      'judul_sesi',
+      'hari_tanggal',
+      'status_keputusan',
+      'nama_pj',
+      'tindakan_pj',
+      'catatan_pj',
+      'url_jadwal',
+      'nama_kelompok',
+    ],
+    templateBody: `Assalamu'alaikum Warahmatullahi Wabarakatuh,
+{{sapaan_pelapor}}
+
+Laporan kendala Anda untuk sesi pengajian *{{judul_sesi}}* (*{{hari_tanggal}}*) telah ditindaklanjuti oleh PJ Wilayah:
+
+*• Status* *{{status_keputusan}}*
+*• Tindakan PJ* _{{tindakan_pj}}_
+*• Peninjau* _{{nama_pj}}_
+*• Catatan* _{{catatan_pj}}_
+
+*Buka Detail Jadwal Terbaru:*
+{{url_jadwal}}
+
+Alhamdulillah Jazakumullahu Khairan.
+— *Pengurus Pengajian {{nama_kelompok}}*`,
+  },
 };
 
 /**
