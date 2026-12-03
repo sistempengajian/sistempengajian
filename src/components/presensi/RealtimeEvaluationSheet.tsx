@@ -24,12 +24,11 @@ import {
   hasAnyScheduleEvalDraft,
   hasBulkEvalDraft,
   listStudentIdsWithEvalDraft,
+  readEvalContextDraft,
+  readEvalHandoverDraft,
   saveEvalContextDraft,
   saveEvalHandoverDraft,
-  type EvalContextDraft,
-  type EvalHandoverDraft,
 } from './evaluation/evalDraftStorage';
-import { readDraft } from '@/lib/draft-storage';
 import { EvaluationBulkStudentModal } from './evaluation/EvaluationBulkStudentModal';
 import { EvaluationAdvancedFilterModal } from './evaluation/EvaluationAdvancedFilterModal';
 import { EvaluationAudienceModal, EvaluationItemStatusModal } from './evaluation/EvaluationInfoModals';
@@ -451,13 +450,10 @@ export default function RealtimeEvaluationSheet({
     resetPrevSelectedStudent,
   } = materialsHook;
 
-  // Muat draft handover & indikator draft jadwal saat mount/ganti jadwal
+  // Muat draft handover & indikator draft jadwal saat mount/ganti jadwal (TTL 48 jam)
   useEffect(() => {
     savedHandoverBaselineRef.current = currentTeachingSummaryNotes || '';
-    const handoverDraft = readDraft<EvalHandoverDraft>(
-      getEvalHandoverDraftScope(scheduleId),
-      storageUserId
-    );
+    const handoverDraft = readEvalHandoverDraft(scheduleId, storageUserId);
     if (
       handoverDraft &&
       typeof handoverDraft.teachingSummaryNotes === 'string' &&
@@ -483,7 +479,7 @@ export default function RealtimeEvaluationSheet({
     setInvalidInProgressItemIds([]);
 
     const savedDraft = currentDraftScope
-      ? readDraft<EvalContextDraft>(currentDraftScope, storageUserId)
+      ? readEvalContextDraft(currentDraftScope, storageUserId)
       : null;
 
     if (savedDraft) {
@@ -588,7 +584,7 @@ export default function RealtimeEvaluationSheet({
 
       setTargetProgressMap(() => {
         const savedDraft = currentDraftScope
-          ? readDraft<EvalContextDraft>(currentDraftScope, storageUserId)
+          ? readEvalContextDraft(currentDraftScope, storageUserId)
           : null;
         if (savedDraft?.checklistOverrides) {
           Object.entries(savedDraft.checklistOverrides).forEach(([itemId, ov]) => {
@@ -638,7 +634,7 @@ export default function RealtimeEvaluationSheet({
     });
 
     const savedDraft = currentDraftScope
-      ? readDraft<EvalContextDraft>(currentDraftScope, storageUserId)
+      ? readEvalContextDraft(currentDraftScope, storageUserId)
       : null;
     if (savedDraft?.checklistOverrides) {
       Object.entries(savedDraft.checklistOverrides).forEach(([itemId, ov]) => {
@@ -682,7 +678,7 @@ export default function RealtimeEvaluationSheet({
       let changed = false;
       const updated = { ...prev };
       const savedDraft = currentDraftScope
-        ? readDraft<EvalContextDraft>(currentDraftScope, storageUserId)
+        ? readEvalContextDraft(currentDraftScope, storageUserId)
         : null;
       loadedMaterials.forEach((mat) => {
         mat.checklistItems.forEach((item) => {

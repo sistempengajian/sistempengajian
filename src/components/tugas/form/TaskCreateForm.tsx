@@ -40,6 +40,7 @@ import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
 import { useToast } from '@/components/ui/Toast';
 import { useUnsavedNavigationGuard } from '@/hooks/useUnsavedNavigationGuard';
 import {
+  DRAFT_TTL_MS,
   formatDraftSavedTime,
   readDraft,
   removeDraft,
@@ -328,9 +329,14 @@ export default function TaskCreateForm({
     setErrorMessage(null);
   }, [storageUserId]);
 
-  // Muat draft tugas tersimpan setelah komponen mount di client
+  // Muat draft tugas tersimpan setelah komponen mount di client (TTL 7 hari)
   useEffect(() => {
-    const saved = readDraft<TaskCreateDraft>(TASK_CREATE_DRAFT_SCOPE, storageUserId);
+    const saved = readDraft<TaskCreateDraft>(
+      TASK_CREATE_DRAFT_SCOPE,
+      storageUserId,
+      undefined,
+      DRAFT_TTL_MS.TASK_CREATE
+    );
     if (saved) {
       if (typeof saved.title === 'string') setTitle(saved.title);
       if (typeof saved.description === 'string') setDescription(saved.description);

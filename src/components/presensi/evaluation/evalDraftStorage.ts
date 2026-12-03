@@ -1,4 +1,5 @@
 import {
+  DRAFT_TTL_MS,
   clearDraftsByPrefix,
   listDraftScopesByPrefix,
   readDraft,
@@ -58,26 +59,55 @@ export function extractChecklistOverrides(
   return overrides;
 }
 
+export function readEvalContextDraft(
+  scopeKey: string,
+  userId?: string | null
+): EvalContextDraft | null {
+  return readDraft<EvalContextDraft>(
+    scopeKey,
+    userId,
+    undefined,
+    DRAFT_TTL_MS.EVALUATION_SESSION
+  );
+}
+
+export function readEvalHandoverDraft(
+  scheduleId: string,
+  userId?: string | null
+): EvalHandoverDraft | null {
+  return readDraft<EvalHandoverDraft>(
+    getEvalHandoverDraftScope(scheduleId),
+    userId,
+    undefined,
+    DRAFT_TTL_MS.EVALUATION_SESSION
+  );
+}
+
 export function listStudentIdsWithEvalDraft(
   scheduleId: string,
   userId?: string | null
 ): string[] {
   const prefix = `eval:${scheduleId}:student:`;
   return listDraftScopesByPrefix(prefix, userId)
+    .filter((scope) => Boolean(readEvalContextDraft(scope, userId)))
     .map((scope) => scope.slice(prefix.length))
     .filter((id) => id.length > 0);
 }
 
 export function hasBulkEvalDraft(scheduleId: string, userId?: string | null): boolean {
-  return Boolean(readDraft<EvalContextDraft>(getEvalBulkDraftScope(scheduleId), userId));
+  return Boolean(readEvalContextDraft(getEvalBulkDraftScope(scheduleId), userId));
 }
 
 export function hasHandoverEvalDraft(scheduleId: string, userId?: string | null): boolean {
-  return Boolean(readDraft<EvalHandoverDraft>(getEvalHandoverDraftScope(scheduleId), userId));
+  return Boolean(readEvalHandoverDraft(scheduleId, userId));
 }
 
 export function hasAnyScheduleEvalDraft(scheduleId: string, userId?: string | null): boolean {
-  return listDraftScopesByPrefix(`eval:${scheduleId}:`, userId).length > 0;
+  return (
+    listStudentIdsWithEvalDraft(scheduleId, userId).length > 0 ||
+    hasBulkEvalDraft(scheduleId, userId) ||
+    hasHandoverEvalDraft(scheduleId, userId)
+  );
 }
 
 export function saveEvalContextDraft(
