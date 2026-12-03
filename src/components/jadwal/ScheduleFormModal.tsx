@@ -1,12 +1,14 @@
 'use client';
 
-import React, { useState, useEffect, useTransition, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useTransition, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import dynamic from 'next/dynamic';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import {
   X,
+  BookmarkCheck,
+  RotateCcw,
   Calendar as CalendarIcon,
   Clock,
   Repeat,
@@ -55,12 +57,67 @@ import type {
 import ScheduleTargetSection from './form/ScheduleTargetSection';
 import ScheduleMaterialsSection from './form/ScheduleMaterialsSection';
 import ScheduleTeachersSection from './form/ScheduleTeachersSection';
+import DraftExitConfirmModal from '@/components/ui/DraftExitConfirmModal';
+import { useActiveRole } from '@/components/navigation/ActiveRoleContext';
+import { useToast } from '@/components/ui/Toast';
+import { useUnsavedNavigationGuard } from '@/hooks/useUnsavedNavigationGuard';
+import {
+  DRAFT_TTL_MS,
+  formatDraftSavedTime,
+  readDraft,
+  removeDraft,
+  writeDraft,
+} from '@/lib/draft-storage';
+import { filterValidIds, isOneOf, isValidIdInList } from '@/lib/filter-storage';
 import {
   FIELD_INPUT_CLASS,
   FIELD_SELECT_CLASS,
   FIELD_LABEL_CLASS,
   resolveScheduleFormAccent,
 } from './form/scheduleFormTheme';
+
+interface ScheduleCreateDraft {
+  title: string;
+  scheduleType: ScheduleType;
+  tierLevel: TierLevel;
+  organizationId: string;
+  targetScope: RollingTargetScope;
+  selectedClassIds: string[];
+  selectedGenerationIds: string[];
+  selectedMaterialIds: string[];
+  dateStr: string;
+  startTimeStr: string;
+  endTimeStr: string;
+  repeatMode: 'NONE' | 'WEEKLY' | 'MONTHLY';
+  repeatDays: number[];
+  recurringWeeks: number;
+  monthlyWeeks: MonthlyWeekOrdinal[];
+  recurringMonths: number;
+  venuePlaceName: string;
+  venueType: string;
+  selectedTeacherIds: string[];
+  primaryTeacherId: string;
+  substituteTeacherId: string;
+  notes: string;
+  savedAt: number;
+}
+
+const VALID_SCHEDULE_TYPES: readonly ScheduleType[] = [
+  ScheduleType.REGULAR_ROUTINE,
+  ScheduleType.EVENT_AKBAR,
+  ScheduleType.PRIVATE_REMEDIAL,
+];
+const VALID_TIER_LEVELS: readonly TierLevel[] = [
+  TierLevel.DAERAH,
+  TierLevel.DESA,
+  TierLevel.KELOMPOK,
+];
+const VALID_TARGET_SCOPES: readonly RollingTargetScope[] = [
+  RollingTargetScope.WILAYAH_UMUM,
+  RollingTargetScope.KELAS,
+  RollingTargetScope.GENERASI,
+];
+const VALID_REPEAT_MODES = ['NONE', 'WEEKLY', 'MONTHLY'] as const;
 
 const ScheduleChangeNotificationModal = dynamic(
   () => import('./ScheduleChangeNotificationModal'),
@@ -224,6 +281,196 @@ export default function ScheduleFormModal({
   const sheetRef = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(false);
 
+  const toast = useToast();
+  const activeRoleCtx = useActiveRole();
+  const storageUserId = activeRoleCtx?.userId || currentUserId || undefined;
+  const canUseDraft = !isEditMode && !isDuplicateMode;
+  const draftScope = isProposalMode
+    ? 'schedule_create:proposal'
+    : 'schedule_create:manage';
+
+  const [hasHydratedDraft, setHasHydratedDraft] = useState(false);
+  const [restoredDraftAt, setRestoredDraftAt] = useState<number | null>(null);
+  const [lastDraftSavedAt, setLastDraftSavedAt] = useState<number | null>(null);
+  const freshBaselineRef = useRef<string>('');
+
+  const buildSnapshotString = useCallback(
+    (vals: {
+      title: string;
+      scheduleType: ScheduleType;
+      tierLevel: TierLevel;
+      organizationId: string;
+      targetScope: RollingTargetScope;
+      selectedClassIds: string[];
+      selectedGenerationIds: string[];
+      selectedMaterialIds: string[];
+      dateStr: string;
+      startTimeStr: string;
+      endTimeStr: string;
+      repeatMode: 'NONE' | 'WEEKLY' | 'MONTHLY';
+      repeatDays: number[];
+      recurringWeeks: number;
+      monthlyWeeks: MonthlyWeekOrdinal[];
+      recurringMonths: number;
+      venuePlaceName: string;
+      venueType: string;
+      selectedTeacherIds: string[];
+      primaryTeacherId: string;
+      substituteTeacherId: string;
+      notes: string;
+    }) => JSON.stringify(vals),
+    []
+  );
+
+  const isFormDirty = useMemo(() => {
+    if (!isOpen || !canUseDraft || !hasHydratedDraft || !freshBaselineRef.current) {
+      return false;
+    }
+    const currentSnapshot = buildSnapshotString({
+      title,
+      scheduleType,
+      tierLevel,
+      organizationId,
+      targetScope,
+      selectedClassIds,
+      selectedGenerationIds,
+      selectedMaterialIds,
+      dateStr,
+      startTimeStr,
+      endTimeStr,
+      repeatMode,
+      repeatDays,
+      recurringWeeks,
+      monthlyWeeks,
+      recurringMonths,
+      venuePlaceName,
+      venueType,
+      selectedTeacherIds,
+      primaryTeacherId,
+      substituteTeacherId,
+      notes,
+    });
+    return currentSnapshot !== freshBaselineRef.current;
+  }, [
+    isOpen,
+    canUseDraft,
+    hasHydratedDraft,
+    buildSnapshotString,
+    title,
+    scheduleType,
+    tierLevel,
+    organizationId,
+    targetScope,
+    selectedClassIds,
+    selectedGenerationIds,
+    selectedMaterialIds,
+    dateStr,
+    startTimeStr,
+    endTimeStr,
+    repeatMode,
+    repeatDays,
+    recurringWeeks,
+    monthlyWeeks,
+    recurringMonths,
+    venuePlaceName,
+    venueType,
+    selectedTeacherIds,
+    primaryTeacherId,
+    substituteTeacherId,
+    notes,
+  ]);
+
+  const persistDraftNow = useCallback(
+    (silent = true) => {
+      if (!canUseDraft) return false;
+      const nowTs = Date.now();
+      const res = writeDraft<ScheduleCreateDraft>(
+        draftScope,
+        {
+          title,
+          scheduleType,
+          tierLevel,
+          organizationId,
+          targetScope,
+          selectedClassIds,
+          selectedGenerationIds,
+          selectedMaterialIds,
+          dateStr,
+          startTimeStr,
+          endTimeStr,
+          repeatMode,
+          repeatDays,
+          recurringWeeks,
+          monthlyWeeks,
+          recurringMonths,
+          venuePlaceName,
+          venueType,
+          selectedTeacherIds,
+          primaryTeacherId,
+          substituteTeacherId,
+          notes,
+          savedAt: nowTs,
+        },
+        storageUserId
+      );
+      if (res.ok) {
+        setLastDraftSavedAt(nowTs);
+        if (!silent) {
+          toast.success('Draft jadwal baru disimpan sementara (berlaku 24 jam).');
+        }
+      }
+      return res.ok;
+    },
+    [
+      canUseDraft,
+      draftScope,
+      title,
+      scheduleType,
+      tierLevel,
+      organizationId,
+      targetScope,
+      selectedClassIds,
+      selectedGenerationIds,
+      selectedMaterialIds,
+      dateStr,
+      startTimeStr,
+      endTimeStr,
+      repeatMode,
+      repeatDays,
+      recurringWeeks,
+      monthlyWeeks,
+      recurringMonths,
+      venuePlaceName,
+      venueType,
+      selectedTeacherIds,
+      primaryTeacherId,
+      substituteTeacherId,
+      notes,
+      storageUserId,
+      toast,
+    ]
+  );
+
+  const exitGuard = useUnsavedNavigationGuard({
+    when: isOpen && canUseDraft && isFormDirty && !isPending,
+    onSaveDraft: () => {
+      persistDraftNow(false);
+    },
+    onDiscard: () => {
+      removeDraft(draftScope, storageUserId);
+      setRestoredDraftAt(null);
+      setLastDraftSavedAt(null);
+      toast.info('Draft jadwal baru dihapus.');
+    },
+  });
+
+  const handleAttemptClose = useCallback(() => {
+    if (isPending) return;
+    exitGuard.requestExit(() => {
+      onClose();
+    });
+  }, [isPending, exitGuard, onClose]);
+
   useEffect(() => {
     setMounted(true);
   }, []);
@@ -231,9 +478,9 @@ export default function ScheduleFormModal({
   useBodyModalLock(isOpen && mounted);
 
   useFocusTrap(
-    isOpen && mounted && !notificationModalData,
+    isOpen && mounted && !notificationModalData && !exitGuard.isExitModalOpen,
     sheetRef,
-    isPending ? undefined : onClose
+    isPending ? undefined : handleAttemptClose
   );
 
   // Tier yang tersedia berdasarkan cakupan organisasi aktual pengguna
@@ -508,14 +755,9 @@ export default function ScheduleFormModal({
       setMonthlyWeeks([getDefaultMonthlyOrdinalForDateStr(resolvedInitDateStr)]);
       setRecurringMonths(6);
     } else {
-      setTitle('');
-      setScheduleType(ScheduleType.REGULAR_ROUTINE);
-
       const initialTier = availableTiers.includes(userTierLevel as TierLevel)
         ? (userTierLevel as TierLevel)
         : availableTiers[availableTiers.length - 1] || TierLevel.KELOMPOK;
-      setTierLevel(initialTier);
-
       const matchingOrgs = scopedOrganizations.filter(
         (o) => o.type === initialTier
       );
@@ -526,30 +768,12 @@ export default function ScheduleFormModal({
           : matchingOrgs.length > 0
             ? matchingOrgs[0].id
             : currentUserOrgId || scopedOrganizations[0]?.id || '';
-      setOrganizationId(initialOrgId);
-
-      setTargetScope(RollingTargetScope.WILAYAH_UMUM);
-      setSelectedClassIds([]);
-      setSelectedGenerationIds([]);
-      setSelectedMaterialIds([]);
 
       const baseDate = defaultDate || new Date();
       const baseWibStr = formatWibDateInput(baseDate);
       const calBase = parseCalendarDateInTz(baseWibStr, WIB_TIMEZONE);
-      setDateStr(baseWibStr);
-      setStartTimeStr('19:30');
-      setEndTimeStr('21:00');
-      setRepeatMode('NONE');
-      setRepeatDays([calBase.dayOfWeek]);
-      setRecurringWeeks(4);
-      setMonthlyWeeks([getDefaultMonthlyOrdinalForDateStr(baseWibStr)]);
-      setRecurringMonths(6);
-      setVenuePlaceName('');
-      setVenueType('MASJID');
+      const defaultMonthly = [getDefaultMonthlyOrdinalForDateStr(baseWibStr)];
 
-      // Default Ustadz pengampu:
-      // - Mode Pengajuan Pengajar: otomatis diri sendiri bila terdaftar
-      // - Mode Manager: pilih otomatis hanya jika unit hanya punya 1 pengajar
       const allowedSet = computeAllowedOrgSet(initialOrgId, scopedOrganizations);
       const orgTeachers = allowedSet
         ? availableTeachers.filter(
@@ -557,25 +781,188 @@ export default function ScheduleFormModal({
           )
         : availableTeachers;
 
-      if (
+      const defaultTeacherIds =
         isProposalMode &&
         currentUserId &&
         availableTeachers.some((t) => t.id === currentUserId)
-      ) {
-        setSelectedTeacherIds([currentUserId]);
-        setPrimaryTeacherId(currentUserId);
-      } else if (!isProposalMode && orgTeachers.length === 1) {
-        setSelectedTeacherIds([orgTeachers[0].id]);
-        setPrimaryTeacherId(orgTeachers[0].id);
-      } else {
-        setSelectedTeacherIds([]);
-        setPrimaryTeacherId('');
-      }
-      setSubstituteTeacherId('');
+          ? [currentUserId]
+          : !isProposalMode && orgTeachers.length === 1
+            ? [orgTeachers[0].id]
+            : [];
+      const defaultPrimaryTeacherId = defaultTeacherIds[0] || '';
 
-      setStatus(ScheduleStatus.SCHEDULED);
-      setNotes('');
-      setShowNotesField(false);
+      const freshDefaults = {
+        title: '',
+        scheduleType: ScheduleType.REGULAR_ROUTINE,
+        tierLevel: initialTier,
+        organizationId: initialOrgId,
+        targetScope: RollingTargetScope.WILAYAH_UMUM,
+        selectedClassIds: [] as string[],
+        selectedGenerationIds: [] as string[],
+        selectedMaterialIds: [] as string[],
+        dateStr: baseWibStr,
+        startTimeStr: '19:30',
+        endTimeStr: '21:00',
+        repeatMode: 'NONE' as const,
+        repeatDays: [calBase.dayOfWeek],
+        recurringWeeks: 4,
+        monthlyWeeks: defaultMonthly,
+        recurringMonths: 6,
+        venuePlaceName: '',
+        venueType: 'MASJID',
+        selectedTeacherIds: defaultTeacherIds,
+        primaryTeacherId: defaultPrimaryTeacherId,
+        substituteTeacherId: '',
+        notes: '',
+      };
+
+      freshBaselineRef.current = buildSnapshotString(freshDefaults);
+
+      const savedDraft = readDraft<ScheduleCreateDraft>(
+        draftScope,
+        storageUserId,
+        undefined,
+        DRAFT_TTL_MS.SCHEDULE_CREATE
+      );
+
+      if (savedDraft) {
+        const restoredTier = isOneOf(savedDraft.tierLevel, VALID_TIER_LEVELS) &&
+          availableTiers.includes(savedDraft.tierLevel)
+          ? savedDraft.tierLevel
+          : initialTier;
+        const allowedOrgIds = scopedOrganizations.map((o) => o.id);
+        const restoredOrgId = isValidIdInList(savedDraft.organizationId, allowedOrgIds)
+          ? savedDraft.organizationId
+          : initialOrgId;
+        const allowedClassIds = availableClasses.map((c) => c.id);
+        const allowedGenIds = availableGenerations.map((g) => g.id);
+        const allowedMatIds = availableMaterials.map((m) => m.id);
+        const allowedTeacherIds = availableTeachers.map((t) => t.id);
+
+        const restoredTeachers = filterValidIds(
+          savedDraft.selectedTeacherIds,
+          allowedTeacherIds
+        );
+        const finalTeachers =
+          restoredTeachers.length > 0 ? restoredTeachers : defaultTeacherIds;
+        const restoredPrimary = isValidIdInList(
+          savedDraft.primaryTeacherId,
+          finalTeachers
+        )
+          ? savedDraft.primaryTeacherId
+          : finalTeachers[0] || '';
+        const restoredSub =
+          !isProposalMode &&
+          isValidIdInList(savedDraft.substituteTeacherId, allowedTeacherIds) &&
+          !finalTeachers.includes(savedDraft.substituteTeacherId)
+            ? savedDraft.substituteTeacherId
+            : '';
+
+        const restoredNotes =
+          typeof savedDraft.notes === 'string' ? savedDraft.notes : '';
+        const restoredScheduleType =
+          isOneOf(savedDraft.scheduleType, VALID_SCHEDULE_TYPES) &&
+          !(isProposalMode && savedDraft.scheduleType === ScheduleType.EVENT_AKBAR)
+            ? savedDraft.scheduleType
+            : ScheduleType.REGULAR_ROUTINE;
+
+        setTitle(typeof savedDraft.title === 'string' ? savedDraft.title : '');
+        setScheduleType(restoredScheduleType);
+        setTierLevel(restoredTier);
+        setOrganizationId(restoredOrgId);
+        setTargetScope(
+          isOneOf(savedDraft.targetScope, VALID_TARGET_SCOPES)
+            ? savedDraft.targetScope
+            : RollingTargetScope.WILAYAH_UMUM
+        );
+        setSelectedClassIds(filterValidIds(savedDraft.selectedClassIds, allowedClassIds));
+        setSelectedGenerationIds(
+          filterValidIds(savedDraft.selectedGenerationIds, allowedGenIds)
+        );
+        setSelectedMaterialIds(filterValidIds(savedDraft.selectedMaterialIds, allowedMatIds));
+        setDateStr(
+          typeof savedDraft.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(savedDraft.dateStr)
+            ? savedDraft.dateStr
+            : baseWibStr
+        );
+        setStartTimeStr(
+          typeof savedDraft.startTimeStr === 'string' ? savedDraft.startTimeStr : '19:30'
+        );
+        setEndTimeStr(
+          typeof savedDraft.endTimeStr === 'string' ? savedDraft.endTimeStr : '21:00'
+        );
+        setRepeatMode(
+          isOneOf(savedDraft.repeatMode, VALID_REPEAT_MODES)
+            ? savedDraft.repeatMode
+            : 'NONE'
+        );
+        setRepeatDays(
+          Array.isArray(savedDraft.repeatDays) && savedDraft.repeatDays.length > 0
+            ? savedDraft.repeatDays.filter((d) => typeof d === 'number' && d >= 0 && d <= 6)
+            : [calBase.dayOfWeek]
+        );
+        setRecurringWeeks(
+          typeof savedDraft.recurringWeeks === 'number' ? savedDraft.recurringWeeks : 4
+        );
+        setMonthlyWeeks(
+          Array.isArray(savedDraft.monthlyWeeks) && savedDraft.monthlyWeeks.length > 0
+            ? savedDraft.monthlyWeeks
+            : defaultMonthly
+        );
+        setRecurringMonths(
+          typeof savedDraft.recurringMonths === 'number' ? savedDraft.recurringMonths : 6
+        );
+        setVenuePlaceName(
+          typeof savedDraft.venuePlaceName === 'string' ? savedDraft.venuePlaceName : ''
+        );
+        setVenueType(
+          typeof savedDraft.venueType === 'string' ? savedDraft.venueType : 'MASJID'
+        );
+        setSelectedTeacherIds(finalTeachers);
+        setPrimaryTeacherId(restoredPrimary);
+        setSubstituteTeacherId(restoredSub);
+        setStatus(ScheduleStatus.SCHEDULED);
+        setNotes(restoredNotes);
+        setShowNotesField(Boolean(restoredNotes.trim()));
+        const ts = typeof savedDraft.savedAt === 'number' ? savedDraft.savedAt : Date.now();
+        setRestoredDraftAt(ts);
+        setLastDraftSavedAt(ts);
+      } else {
+        setTitle(freshDefaults.title);
+        setScheduleType(freshDefaults.scheduleType);
+        setTierLevel(freshDefaults.tierLevel);
+        setOrganizationId(freshDefaults.organizationId);
+        setTargetScope(freshDefaults.targetScope);
+        setSelectedClassIds([]);
+        setSelectedGenerationIds([]);
+        setSelectedMaterialIds([]);
+        setDateStr(freshDefaults.dateStr);
+        setStartTimeStr(freshDefaults.startTimeStr);
+        setEndTimeStr(freshDefaults.endTimeStr);
+        setRepeatMode('NONE');
+        setRepeatDays(freshDefaults.repeatDays);
+        setRecurringWeeks(4);
+        setMonthlyWeeks(defaultMonthly);
+        setRecurringMonths(6);
+        setVenuePlaceName('');
+        setVenueType('MASJID');
+        setSelectedTeacherIds(defaultTeacherIds);
+        setPrimaryTeacherId(defaultPrimaryTeacherId);
+        setSubstituteTeacherId('');
+        setStatus(ScheduleStatus.SCHEDULED);
+        setNotes('');
+        setShowNotesField(false);
+        setRestoredDraftAt(null);
+        setLastDraftSavedAt(null);
+      }
+      setHasHydratedDraft(true);
+    }
+
+    if (sourceItem) {
+      freshBaselineRef.current = '';
+      setHasHydratedDraft(false);
+      setRestoredDraftAt(null);
+      setLastDraftSavedAt(null);
     }
 
     setErrorMessage(null);
@@ -591,7 +978,38 @@ export default function ScheduleFormModal({
     currentUserId,
     scopedOrganizations,
     availableTeachers,
+    availableClasses,
+    availableGenerations,
+    availableMaterials,
     availableTiers,
+    draftScope,
+    storageUserId,
+    buildSnapshotString,
+  ]);
+
+  // Auto-save debounced (~300ms) saat user mengisi form Buat Jadwal Baru
+  useEffect(() => {
+    if (!isOpen || !canUseDraft || !hasHydratedDraft || isPending) return;
+    if (!isFormDirty) {
+      removeDraft(draftScope, storageUserId);
+      setLastDraftSavedAt(null);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      persistDraftNow(true);
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [
+    isOpen,
+    canUseDraft,
+    hasHydratedDraft,
+    isPending,
+    isFormDirty,
+    draftScope,
+    storageUserId,
+    persistDraftNow,
   ]);
 
   const pruneClassesForOrg = (nextOrgId: string) => {
@@ -848,6 +1266,10 @@ export default function ScheduleFormModal({
         if (res.error) {
           setErrorMessage(res.error);
         } else {
+          if (canUseDraft) {
+            removeDraft(draftScope, storageUserId);
+            exitGuard.allowImmediateNavigation();
+          }
           onSuccess();
           onClose();
         }
@@ -871,64 +1293,122 @@ export default function ScheduleFormModal({
   const isConfirmingConflict = activeConflicts.length > 0;
 
   return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="schedule-modal-title"
-      className="!mt-0 fixed inset-0 z-[75] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 animate-in fade-in duration-200"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isPending) onClose();
-      }}
-    >
+    <>
       <div
-        ref={sheetRef}
-        tabIndex={-1}
-        className="w-full max-w-2xl lg:max-w-3xl bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200/90 flex flex-col max-h-[92dvh] sm:max-h-[88dvh] overflow-hidden outline-none animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="schedule-modal-title"
+        className="!mt-0 fixed inset-0 z-[75] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 animate-in fade-in duration-200"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !isPending) handleAttemptClose();
+        }}
       >
-        {/* Header Ringkas */}
-        <div className="px-4 sm:px-6 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0 bg-white">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2
-                id="schedule-modal-title"
-                className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate"
-              >
-                {modalTitle}
-              </h2>
-              {isProposalMode && (
-                <span
-                  className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${accent.badgeClass}`}
+        <div
+          ref={sheetRef}
+          tabIndex={-1}
+          className="w-full max-w-2xl lg:max-w-3xl bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200/90 flex flex-col max-h-[92dvh] sm:max-h-[88dvh] overflow-hidden outline-none animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+        >
+          {/* Header Ringkas */}
+          <div className="px-4 sm:px-6 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0 bg-white">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2
+                  id="schedule-modal-title"
+                  className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate"
                 >
-                  Menunggu PJ
-                </span>
-              )}
-              {isDuplicateMode && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                  <Copy className="w-3 h-3" />
-                  Salinan
-                </span>
+                  {modalTitle}
+                </h2>
+                {isProposalMode && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${accent.badgeClass}`}
+                  >
+                    Menunggu PJ
+                  </span>
+                )}
+                {isDuplicateMode && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                    <Copy className="w-3 h-3" />
+                    Salinan
+                  </span>
+                )}
+                {canUseDraft && isFormDirty && lastDraftSavedAt && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-teal-50 text-teal-800 border border-teal-200">
+                    <BookmarkCheck className="w-3 h-3 text-teal-600" />
+                    Draft • {formatDraftSavedTime(lastDraftSavedAt)}
+                  </span>
+                )}
+              </div>
+              {hasSingleOrgSummary && selectedOrgObj && (
+                <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1 truncate">
+                  <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>
+                    {getTierDisplayLabel(selectedOrgObj.type)} · {selectedOrgObj.name}
+                  </span>
+                </p>
               )}
             </div>
-            {hasSingleOrgSummary && selectedOrgObj && (
-              <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1 truncate">
-                <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>
-                  {getTierDisplayLabel(selectedOrgObj.type)} · {selectedOrgObj.name}
-                </span>
-              </p>
-            )}
+
+            <button
+              type="button"
+              onClick={handleAttemptClose}
+              disabled={isPending}
+              aria-label="Tutup modal jadwal"
+              className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isPending}
-            aria-label="Tutup modal jadwal"
-            className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+          {canUseDraft && restoredDraftAt && (
+            <div className="px-4 sm:px-6 py-2.5 bg-amber-50/90 border-b border-amber-200/80 flex items-center justify-between gap-2 text-xs text-amber-950 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <RotateCcw className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="font-medium truncate">
+                  Draft jadwal sebelumnya dipulihkan
+                  {formatDraftSavedTime(restoredDraftAt)
+                    ? ` (pukul ${formatDraftSavedTime(restoredDraftAt)})`
+                    : ''}
+                  .
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  removeDraft(draftScope, storageUserId);
+                  setRestoredDraftAt(null);
+                  setLastDraftSavedAt(null);
+                  const parsedFresh = JSON.parse(freshBaselineRef.current || '{}');
+                  setTitle(parsedFresh.title ?? '');
+                  setScheduleType(parsedFresh.scheduleType ?? ScheduleType.REGULAR_ROUTINE);
+                  setTierLevel(parsedFresh.tierLevel ?? TierLevel.KELOMPOK);
+                  setOrganizationId(parsedFresh.organizationId ?? '');
+                  setTargetScope(parsedFresh.targetScope ?? RollingTargetScope.WILAYAH_UMUM);
+                  setSelectedClassIds([]);
+                  setSelectedGenerationIds([]);
+                  setSelectedMaterialIds([]);
+                  setDateStr(parsedFresh.dateStr ?? formatWibDateInput(new Date()));
+                  setStartTimeStr(parsedFresh.startTimeStr ?? '19:30');
+                  setEndTimeStr(parsedFresh.endTimeStr ?? '21:00');
+                  setRepeatMode('NONE');
+                  setRepeatDays(parsedFresh.repeatDays ?? [0]);
+                  setRecurringWeeks(4);
+                  setMonthlyWeeks(parsedFresh.monthlyWeeks ?? [1]);
+                  setRecurringMonths(6);
+                  setVenuePlaceName('');
+                  setVenueType('MASJID');
+                  setSelectedTeacherIds(parsedFresh.selectedTeacherIds ?? []);
+                  setPrimaryTeacherId(parsedFresh.primaryTeacherId ?? '');
+                  setSubstituteTeacherId('');
+                  setNotes('');
+                  setShowNotesField(false);
+                  toast.info('Draft jadwal dihapus, isian dikembalikan ke awal.');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs cursor-pointer shrink-0"
+              >
+                Hapus Draft
+              </button>
+            </div>
+          )}
 
         {/* Body Single-Surface (4 kelompok dengan hairline divide-y) */}
         <form
@@ -1495,12 +1975,27 @@ export default function ScheduleFormModal({
             <div className="flex items-center justify-end gap-2.5 flex-1 sm:flex-initial">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleAttemptClose}
                 disabled={isPending}
                 className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-all cursor-pointer active:scale-95 disabled:opacity-50"
               >
                 Batal
               </button>
+              {canUseDraft && isFormDirty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    persistDraftNow(false);
+                    exitGuard.allowImmediateNavigation();
+                    onClose();
+                  }}
+                  disabled={isPending}
+                  className="hidden sm:inline-flex min-h-[44px] px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs sm:text-sm font-bold items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <BookmarkCheck className="w-4 h-4" />
+                  <span>Simpan Draft</span>
+                </button>
+              )}
               <button
                 type="submit"
                 form="schedule-form"
@@ -1543,23 +2038,36 @@ export default function ScheduleFormModal({
         </div>
       </div>
 
-      {notificationModalData && (
-        <ScheduleChangeNotificationModal
-          isOpen={Boolean(notificationModalData)}
-          data={notificationModalData}
-          onClose={() => {
-            setNotificationModalData(null);
-            onSuccess();
-            onClose();
-          }}
-          onSuccess={() => {
-            setNotificationModalData(null);
-            onSuccess();
-            onClose();
-          }}
-        />
-      )}
-    </div>,
+        {notificationModalData && (
+          <ScheduleChangeNotificationModal
+            isOpen={Boolean(notificationModalData)}
+            data={notificationModalData}
+            onClose={() => {
+              setNotificationModalData(null);
+              onSuccess();
+              onClose();
+            }}
+            onSuccess={() => {
+              setNotificationModalData(null);
+              onSuccess();
+              onClose();
+            }}
+          />
+        )}
+      </div>
+
+      <DraftExitConfirmModal
+        isOpen={exitGuard.isExitModalOpen}
+        title="Simpan jadwal baru sebagai draft?"
+        description="Isian jadwal pengajian belum disimpan ke kalender. Anda bisa menyimpannya sementara selama 24 jam atau menghapusnya."
+        saveDraftHint="Simpan sementara isian jadwal di perangkat ini (maks. 24 jam)"
+        discardHint="Hapus isian & draft jadwal baru yang belum disimpan"
+        continueLabel="Teruskan Mengedit"
+        onSaveDraft={exitGuard.confirmSaveDraft}
+        onDiscard={exitGuard.confirmDiscard}
+        onContinueEditing={exitGuard.cancelExit}
+      />
+    </>,
     document.body
   );
 }
