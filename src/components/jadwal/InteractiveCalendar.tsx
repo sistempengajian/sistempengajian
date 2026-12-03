@@ -16,6 +16,8 @@ import {
   CalendarCheck,
   QrCode,
   X,
+  AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { TierLevel, ScheduleStatus } from '@prisma/client';
 import { deleteSchedule, updateScheduleStatus } from '@/app/(protected)/jadwal/actions';
@@ -24,28 +26,40 @@ import type { ScheduleNotificationData } from './ScheduleChangeNotificationModal
 import JadwalFilterSheet from './JadwalFilterSheet';
 import SessionListSheet from './SessionListSheet';
 import {
+  AGENDA_TIME_FILTER_OPTIONS,
   CALENDAR_ACCENT_MAP,
   EMPTY_JADWAL_FILTERS,
   JadwalFilterState,
   ROLE_SCOPE_FILTER_OPTIONS,
   STATUS_FILTER_OPTIONS,
   TIER_FILTER_OPTIONS,
+  type AgendaTimeFilterValue,
   applyScheduleFilters,
   countActiveFilters,
+  filterAndSortAgendaSchedules,
+  getStartOfTodayWibMs,
 } from './jadwalFilterUtils';
 import { getRoleRollingTheme, getRoleTheme, type RoleTheme } from '@/lib/theme';
 import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
 import { filterValidIds, isOneOf } from '@/lib/filter-storage';
+import { formatWibDateInput } from '@/lib/schedule-wib';
+import {
+  mergeScheduleItemsById,
+  parseYearMonth,
+  shiftYearMonth,
+} from '@/app/(protected)/jadwal/lib/jadwal-window-utils';
 
 interface JadwalPersistedFilters extends Record<string, unknown> {
   yearMonth: string;
   selectedDay: number;
   viewMode: 'calendar' | 'agenda';
+  agendaTimeFilter: AgendaTimeFilterValue;
   searchQuery: string;
   appliedFilters: JadwalFilterState;
 }
 
 const VALID_JADWAL_VIEW_MODES = ['calendar', 'agenda'] as const;
+const VALID_AGENDA_TIME_VALUES = AGENDA_TIME_FILTER_OPTIONS.map((o) => o.value);
 const VALID_TIER_VALUES = TIER_FILTER_OPTIONS.map((o) => o.value);
 const VALID_STATUS_VALUES = STATUS_FILTER_OPTIONS.map((o) => o.value);
 const VALID_ROLE_SCOPE_VALUES = ROLE_SCOPE_FILTER_OPTIONS.map((o) => o.value);
@@ -55,6 +69,10 @@ const ScheduleFormModal = dynamic(() => import('./ScheduleFormModal'), {
 });
 const ScheduleChangeNotificationModal = dynamic(
   () => import('./ScheduleChangeNotificationModal'),
+  { ssr: false }
+);
+const ReportScheduleIssueModal = dynamic(
+  () => import('./ReportScheduleIssueModal'),
   { ssr: false }
 );
 import { useToast } from '@/components/ui/Toast';
@@ -106,6 +124,8 @@ export interface ScopedOrganization {
 
 interface InteractiveCalendarProps {
   schedules: ScheduleItem[];
+  initialLoadedMonths?: string[];
+  initialCenterMonth?: string;
   availableTeachers?: AvailableTeacher[];
   availableClasses?: AvailableClass[];
   availableMaterials?: AvailableMaterial[];
@@ -119,6 +139,7 @@ interface InteractiveCalendarProps {
   roleCodes?: string[];
   activeRole?: 'manage' | 'teacher' | 'parent' | 'student';
   theme?: RoleTheme;
+  pendingIssuesTotalCount?: number;
 }
 
 const AGENDA_DATE_FORMATTER = new Intl.DateTimeFormat('id-ID', {
@@ -126,6 +147,7 @@ const AGENDA_DATE_FORMATTER = new Intl.DateTimeFormat('id-ID', {
   day: 'numeric',
   month: 'long',
   year: 'numeric',
+  timeZone: 'Asia/Jakarta',
 });
 
 interface FloatingCreateScheduleFabProps {
@@ -191,6 +213,8 @@ const FloatingCreateScheduleFab = React.memo(function FloatingCreateScheduleFab(
 
 export default function InteractiveCalendar({
   schedules = [],
+  initialLoadedMonths = [],
+  initialCenterMonth,
   availableTeachers = [],
   availableClasses = [],
   availableMaterials = [],
@@ -204,13 +228,34 @@ export default function InteractiveCalendar({
   roleCodes = [],
   activeRole,
   theme,
+  pendingIssuesTotalCount = 0,
 }: InteractiveCalendarProps) {
   const router = useRouter();
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(() => {
+    const parsed = parseYearMonth(initialCenterMonth);
+    if (parsed) {
+      return new Date(parsed.year, parsed.month - 1, 1);
+    }
+    return new Date();
+  });
   const [selectedDay, setSelectedDay] = useState<number>(new Date().getDate());
   const [viewMode, setViewMode] = useState<'calendar' | 'agenda'>('calendar');
+  const [agendaTimeFilter, setAgendaTimeFilter] = useState<AgendaTimeFilterValue>('UPCOMING');
   const [isFilterSheetOpen, setIsFilterSheetOpen] = useState(false);
   const [isSessionSheetExpanded, setIsSessionSheetExpanded] = useState(false);
+
+  // Client Month-Window Cache + Cursor Agenda State
+  const [scheduleItems, setScheduleItems] = useState<ScheduleItem[]>(schedules);
+  const loadedMonthsRef = useRef<Set<string>>(new Set(initialLoadedMonths));
+  const inFlightMonthsRef = useRef<Set<string>>(new Set());
+  const [isLoadingMonthWindow, setIsLoadingMonthWindow] = useState(false);
+  const navDirectionRef = useRef<-1 | 1>(1);
+  const agendaSentinelRef = useRef<HTMLDivElement>(null);
+  const [hasMorePastAgenda, setHasMorePastAgenda] = useState(true);
+  const [hasMoreUpcomingAgenda, setHasMoreUpcomingAgenda] = useState(true);
+  const [isLoadingMoreAgenda, setIsLoadingMoreAgenda] = useState(false);
+  const inFlightAgendaRef = useRef(false);
+  const hasAutoFetchedPastRef = useRef(false);
 
   const resolvedTheme = theme || getRoleTheme(roleCodes);
   const accent = CALENDAR_ACCENT_MAP[resolvedTheme.roleKey] || CALENDAR_ACCENT_MAP.PENGAJAR;
@@ -224,6 +269,7 @@ export default function InteractiveCalendar({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [scheduleToEdit, setScheduleToEdit] = useState<ScheduleItem | null>(null);
   const [scheduleToDuplicate, setScheduleToDuplicate] = useState<ScheduleItem | null>(null);
+  const [issueScheduleTarget, setIssueScheduleTarget] = useState<ScheduleItem | null>(null);
   const [notificationModalData, setNotificationModalData] =
     useState<ScheduleNotificationData | null>(null);
   const topActionsRef = useRef<HTMLDivElement>(null);
@@ -252,23 +298,22 @@ export default function InteractiveCalendar({
   const isCurrentMonthThisMonth =
     today.getFullYear() === year && today.getMonth() === month;
 
-  const hasHomeroomSchedules = useMemo(() => {
+  const showRoleScopeFilter = useMemo(() => {
     if (!currentUserId) return false;
-    return schedules.some((sch) => {
+    if (activeRole === 'teacher') return true;
+    if (activeRole === 'student' || activeRole === 'parent') return false;
+    return scheduleItems.some((sch) => {
       const isUserTeaching = sch.teachers?.some((t) => t.teacher?.id === currentUserId);
       const isUserHomeroom =
-        !isUserTeaching &&
-        Boolean(
-          sch.class?.homeroomTeacherId === currentUserId ||
-            sch.targetClasses?.some((tc) => tc.class.homeroomTeacherId === currentUserId)
-        );
-      return isUserHomeroom;
+        sch.class?.homeroomTeacherId === currentUserId ||
+        sch.targetClasses?.some((tc) => tc.class.homeroomTeacherId === currentUserId);
+      return Boolean(isUserTeaching || isUserHomeroom);
     });
-  }, [schedules, currentUserId]);
+  }, [scheduleItems, currentUserId, activeRole]);
 
   const activeFilterCount = useMemo(
-    () => countActiveFilters(appliedFilters, hasHomeroomSchedules),
-    [appliedFilters, hasHomeroomSchedules]
+    () => countActiveFilters(appliedFilters, showRoleScopeFilter),
+    [appliedFilters, showRoleScopeFilter]
   );
 
   const persistedYearMonth = `${year}-${String(month + 1).padStart(2, '0')}`;
@@ -279,6 +324,7 @@ export default function InteractiveCalendar({
       yearMonth: persistedYearMonth,
       selectedDay,
       viewMode,
+      agendaTimeFilter,
       searchQuery,
       appliedFilters,
     },
@@ -309,15 +355,17 @@ export default function InteractiveCalendar({
         setViewMode(saved.viewMode);
       }
 
+      if (isOneOf(saved.agendaTimeFilter, VALID_AGENDA_TIME_VALUES)) {
+        setAgendaTimeFilter(saved.agendaTimeFilter);
+      }
+
       if (typeof saved.searchQuery === 'string') {
         setSearchQuery(saved.searchQuery);
       }
 
       if (saved.appliedFilters && typeof saved.appliedFilters === 'object') {
         const raw = saved.appliedFilters as Partial<JadwalFilterState>;
-        const allowedRoleScopes = hasHomeroomSchedules
-          ? VALID_ROLE_SCOPE_VALUES
-          : VALID_ROLE_SCOPE_VALUES.filter((v) => v !== 'HOMEROOM');
+        const allowedRoleScopes = showRoleScopeFilter ? VALID_ROLE_SCOPE_VALUES : [];
         setAppliedFilters({
           tiers: filterValidIds(raw.tiers, VALID_TIER_VALUES) as TierLevel[],
           statuses: filterValidIds(raw.statuses, VALID_STATUS_VALUES) as JadwalFilterState['statuses'],
@@ -334,13 +382,13 @@ export default function InteractiveCalendar({
   const filteredSchedules = useMemo(
     () =>
       applyScheduleFilters(
-        schedules,
+        scheduleItems,
         searchQuery,
         appliedFilters,
         currentUserId,
-        hasHomeroomSchedules
+        showRoleScopeFilter
       ),
-    [schedules, searchQuery, appliedFilters, currentUserId, hasHomeroomSchedules]
+    [scheduleItems, searchQuery, appliedFilters, currentUserId, showRoleScopeFilter]
   );
 
   const scheduleMap = useMemo(() => {
@@ -358,15 +406,25 @@ export default function InteractiveCalendar({
   const selectedDateKey = `${year}-${month + 1}-${selectedDay}`;
   const selectedDaySchedules = scheduleMap.get(selectedDateKey) || [];
 
-  const agendaGrouped = useMemo(() => {
-    const sorted = [...filteredSchedules].sort(
-      (a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime()
-    );
+  const agendaFilteredSchedules = useMemo(
+    () => filterAndSortAgendaSchedules(filteredSchedules, agendaTimeFilter),
+    [filteredSchedules, agendaTimeFilter]
+  );
 
+  const agendaCounts = useMemo(
+    () => ({
+      UPCOMING: filterAndSortAgendaSchedules(filteredSchedules, 'UPCOMING').length,
+      PAST: filterAndSortAgendaSchedules(filteredSchedules, 'PAST').length,
+      ALL: filteredSchedules.length,
+    }),
+    [filteredSchedules]
+  );
+
+  const agendaGrouped = useMemo(() => {
     const groups: { dateKey: string; dateObj: Date; items: ScheduleItem[] }[] = [];
-    sorted.forEach((sch) => {
+    agendaFilteredSchedules.forEach((sch) => {
       const d = new Date(sch.startTime);
-      const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+      const key = formatWibDateInput(d);
       let group = groups.find((g) => g.dateKey === key);
       if (!group) {
         group = { dateKey: key, dateObj: d, items: [] };
@@ -375,25 +433,242 @@ export default function InteractiveCalendar({
       group.items.push(sch);
     });
     return groups;
-  }, [filteredSchedules]);
+  }, [agendaFilteredSchedules]);
+
+  const fetchMonthsFromServer = useCallback(
+    async (
+      monthsToFetch: string[],
+      opts?: { background?: boolean; force?: boolean }
+    ) => {
+      const candidates = Array.from(new Set(monthsToFetch)).filter((ym) => {
+        if (!parseYearMonth(ym)) return false;
+        if (inFlightMonthsRef.current.has(ym)) return false;
+        if (!opts?.force && loadedMonthsRef.current.has(ym)) return false;
+        return true;
+      });
+      if (candidates.length === 0) return;
+
+      for (const ym of candidates) {
+        inFlightMonthsRef.current.add(ym);
+      }
+      if (!opts?.background) {
+        setIsLoadingMonthWindow(true);
+      }
+
+      try {
+        const res = await fetch(
+          `/api/jadwal/sessions?role=${encodeURIComponent(
+            activeRole || 'manage'
+          )}&months=${encodeURIComponent(candidates.join(','))}`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.ok) {
+          for (const ym of data.loadedMonths || candidates) {
+            loadedMonthsRef.current.add(ym);
+          }
+          setScheduleItems((prev) =>
+            mergeScheduleItemsById(prev, data.schedules || [])
+          );
+        }
+      } catch (err) {
+        console.error('Gagal memuat bulan jadwal:', err);
+      } finally {
+        for (const ym of candidates) {
+          inFlightMonthsRef.current.delete(ym);
+        }
+        if (!opts?.background) {
+          setIsLoadingMonthWindow(false);
+        }
+      }
+    },
+    [activeRole]
+  );
+
+  // Sinkronkan ketika SSR props (`router.refresh()`) mengirim data baru
+  useEffect(() => {
+    const initialSet = new Set(initialLoadedMonths);
+    loadedMonthsRef.current = initialSet;
+    setScheduleItems(schedules);
+    if (!initialSet.has(persistedYearMonth)) {
+      void fetchMonthsFromServer([persistedYearMonth], { force: true });
+    }
+  }, [schedules, initialLoadedMonths]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Pastikan bulan aktif ter-load + silent prefetch bulan berikutnya sesuai arah navigasi + sinkron ?month=
+  useEffect(() => {
+    void fetchMonthsFromServer([persistedYearMonth]);
+    const neighborYm = shiftYearMonth(persistedYearMonth, navDirectionRef.current);
+    if (!loadedMonthsRef.current.has(neighborYm)) {
+      void fetchMonthsFromServer([neighborYm], { background: true });
+    }
+
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      const currentMonthParam = url.searchParams.get('month');
+      if (
+        persistedYearMonth !== initialCenterMonth ||
+        (currentMonthParam && currentMonthParam !== persistedYearMonth)
+      ) {
+        url.searchParams.set('month', persistedYearMonth);
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    }
+  }, [persistedYearMonth, initialCenterMonth, fetchMonthsFromServer]);
+
+  const loadMoreAgendaBatch = useCallback(
+    async (direction: 'PAST' | 'UPCOMING') => {
+      if (inFlightAgendaRef.current) return;
+      inFlightAgendaRef.current = true;
+      setIsLoadingMoreAgenda(true);
+
+      try {
+        const startTodayWibMs = getStartOfTodayWibMs();
+        let cursorStartTime: string | null = null;
+        let cursorId: string | null = null;
+
+        if (direction === 'PAST') {
+          const pastSorted = scheduleItems
+            .filter(
+              (s) => new Date(s.endTime || s.startTime).getTime() < startTodayWibMs
+            )
+            .sort((a, b) => {
+              const diff =
+                new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
+              return diff !== 0 ? diff : a.id.localeCompare(b.id);
+            });
+          const oldest = pastSorted[0];
+          if (oldest) {
+            cursorStartTime = new Date(oldest.startTime).toISOString();
+            cursorId = oldest.id;
+          }
+        } else {
+          const upcomingSorted = scheduleItems
+            .filter(
+              (s) => new Date(s.endTime || s.startTime).getTime() >= startTodayWibMs
+            )
+            .sort((a, b) => {
+              const diff =
+                new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
+              return diff !== 0 ? diff : a.id.localeCompare(b.id);
+            });
+          const latest = upcomingSorted[upcomingSorted.length - 1];
+          if (latest) {
+            cursorStartTime = new Date(latest.startTime).toISOString();
+            cursorId = latest.id;
+          }
+        }
+
+        const qs = new URLSearchParams({
+          role: activeRole || 'manage',
+          timeRange: direction,
+          limit: '20',
+        });
+        if (cursorStartTime && cursorId) {
+          qs.set('cursorStartTime', cursorStartTime);
+          qs.set('cursorId', cursorId);
+        }
+
+        const res = await fetch(`/api/jadwal/agenda?${qs.toString()}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.ok) {
+          setScheduleItems((prev) =>
+            mergeScheduleItemsById(prev, data.items || [])
+          );
+          if (direction === 'PAST') {
+            setHasMorePastAgenda(Boolean(data.hasMore));
+          } else {
+            setHasMoreUpcomingAgenda(Boolean(data.hasMore));
+          }
+        }
+      } catch (err) {
+        console.error('Gagal memuat batch agenda:', err);
+      } finally {
+        inFlightAgendaRef.current = false;
+        setIsLoadingMoreAgenda(false);
+      }
+    },
+    [activeRole, scheduleItems]
+  );
+
+  // Otomatis muat sesi lampau pertama saat user membuka tab Lampau / Semua
+  useEffect(() => {
+    if (viewMode !== 'agenda') return;
+    if (
+      (agendaTimeFilter === 'PAST' || agendaTimeFilter === 'ALL') &&
+      !hasAutoFetchedPastRef.current &&
+      hasMorePastAgenda
+    ) {
+      hasAutoFetchedPastRef.current = true;
+      void loadMoreAgendaBatch('PAST');
+    }
+  }, [viewMode, agendaTimeFilter, hasMorePastAgenda, loadMoreAgendaBatch]);
+
+  // Infinite scroll otomatis di bagian bawah daftar Agenda
+  useEffect(() => {
+    if (viewMode !== 'agenda') return;
+    const sentinel = agendaSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    const canFetchMore =
+      agendaTimeFilter === 'PAST'
+        ? hasMorePastAgenda
+        : agendaTimeFilter === 'UPCOMING'
+          ? hasMoreUpcomingAgenda
+          : hasMorePastAgenda || hasMoreUpcomingAgenda;
+
+    if (!canFetchMore) return;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting || inFlightAgendaRef.current) return;
+        if (agendaTimeFilter === 'PAST' && hasMorePastAgenda) {
+          void loadMoreAgendaBatch('PAST');
+        } else if (agendaTimeFilter === 'UPCOMING' && hasMoreUpcomingAgenda) {
+          void loadMoreAgendaBatch('UPCOMING');
+        } else if (agendaTimeFilter === 'ALL') {
+          if (hasMoreUpcomingAgenda) {
+            void loadMoreAgendaBatch('UPCOMING');
+          } else if (hasMorePastAgenda) {
+            void loadMoreAgendaBatch('PAST');
+          }
+        }
+      },
+      { rootMargin: '240px 0px' }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    viewMode,
+    agendaTimeFilter,
+    hasMorePastAgenda,
+    hasMoreUpcomingAgenda,
+    loadMoreAgendaBatch,
+  ]);
 
   const handlePrevMonth = () => {
+    navDirectionRef.current = -1;
     setCurrentDate(new Date(year, month - 1, 1));
     setSelectedDay(1);
   };
 
   const handleNextMonth = () => {
+    navDirectionRef.current = 1;
     setCurrentDate(new Date(year, month + 1, 1));
     setSelectedDay(1);
   };
 
   const handleJumpToToday = () => {
+    navDirectionRef.current = 1;
     const now = new Date();
     setCurrentDate(new Date(now.getFullYear(), now.getMonth(), 1));
     setSelectedDay(now.getDate());
   };
 
   const handleShiftSelectedDay = (deltaDays: -1 | 1) => {
+    navDirectionRef.current = deltaDays;
     const nextDate = new Date(year, month, selectedDay + deltaDays);
     setCurrentDate(new Date(nextDate.getFullYear(), nextDate.getMonth(), 1));
     setSelectedDay(nextDate.getDate());
@@ -432,6 +707,10 @@ export default function InteractiveCalendar({
 
   const handleOpenFilterModal = useCallback(() => {
     setIsFilterSheetOpen(true);
+  }, []);
+
+  const handleOpenReportIssueModal = useCallback((schedule: ScheduleItem) => {
+    setIssueScheduleTarget(schedule);
   }, []);
 
   const handleDeleteSchedule = useCallback(
@@ -532,8 +811,8 @@ export default function InteractiveCalendar({
               }}
               aria-pressed={viewMode === 'agenda'}
               aria-label={
-                filteredSchedules.length > 0
-                  ? `Tampilan Agenda (${filteredSchedules.length} sesi)`
+                agendaFilteredSchedules.length > 0
+                  ? `Tampilan Agenda (${agendaFilteredSchedules.length} sesi)`
                   : 'Tampilan Agenda'
               }
               title="Agenda"
@@ -545,7 +824,7 @@ export default function InteractiveCalendar({
             >
               <List className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">Agenda</span>
-              {filteredSchedules.length > 0 && (
+              {agendaFilteredSchedules.length > 0 && (
                 <>
                   <span
                     aria-hidden="true"
@@ -556,7 +835,7 @@ export default function InteractiveCalendar({
                   <span
                     className={`hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none shrink-0 ${accent.countBadge}`}
                   >
-                    {filteredSchedules.length}
+                    {agendaFilteredSchedules.length}
                   </span>
                 </>
               )}
@@ -630,6 +909,23 @@ export default function InteractiveCalendar({
                   <span className="truncate">Monitor Presensi</span>
                 </Link>
                 <Link
+                  href="/jadwal/kendala"
+                  prefetch={true}
+                  className={`min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold border transition-all active:scale-95 cursor-pointer shrink-0 ${
+                    pendingIssuesTotalCount > 0
+                      ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200/90'
+                      : accent.softPill
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                  <span className="truncate">Kendala</span>
+                  {pendingIssuesTotalCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none bg-amber-200/80 text-amber-950 shrink-0">
+                      {pendingIssuesTotalCount}
+                    </span>
+                  )}
+                </Link>
+                <Link
                   href="/jadwal/rolling-pengajian"
                   prefetch={true}
                   className={`min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 bg-gradient-to-r ${rollingTheme.buttonGradient} text-white rounded-xl text-xs font-bold transition-all active:scale-95 shadow-sm ${rollingTheme.buttonShadow} border ${rollingTheme.buttonBorder} cursor-pointer shrink-0`}
@@ -662,6 +958,12 @@ export default function InteractiveCalendar({
               <h3 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight truncate">
                 {monthNames[month]} {year}
               </h3>
+              {isLoadingMonthWindow && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Memuat...</span>
+                </span>
+              )}
               {!isCurrentMonthThisMonth && (
                 <button
                   type="button"
@@ -827,7 +1129,8 @@ export default function InteractiveCalendar({
           onEditSchedule={handleOpenEditModal}
           onDuplicateSchedule={handleOpenDuplicateModal}
           onDeleteSchedule={handleDeleteSchedule}
-          hasOverlayAbove={isFilterSheetOpen || isModalOpen}
+          onReportIssue={handleOpenReportIssueModal}
+          hasOverlayAbove={isFilterSheetOpen || isModalOpen || Boolean(issueScheduleTarget)}
         />
       </div>
       )}
@@ -835,11 +1138,53 @@ export default function InteractiveCalendar({
       {/* VIEW 2: AGENDA SESI */}
       {viewMode === 'agenda' && (
         <div className="space-y-3.5">
+          {/* Segmented Filter Waktu Agenda (Default: Akan Datang) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/85 backdrop-blur-md border border-white/90 p-1.5 shadow-[0_8px_22px_-8px_rgba(15,23,42,0.08)]">
+            <div
+              role="group"
+              aria-label="Filter rentang waktu agenda"
+              className="grid grid-cols-3 sm:inline-flex items-center gap-1 w-full sm:w-auto"
+            >
+              {AGENDA_TIME_FILTER_OPTIONS.map((opt) => {
+                const isSelected = agendaTimeFilter === opt.value;
+                const count = agendaCounts[opt.value];
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setAgendaTimeFilter(opt.value)}
+                    aria-pressed={isSelected}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 ${
+                      isSelected
+                        ? `border shadow-2xs ${accent.softPill}`
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none ${
+                        isSelected
+                          ? accent.countBadge
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="hidden sm:block text-xs font-medium text-slate-500 px-2">
+              {agendaTimeFilter === 'UPCOMING'
+                ? 'Menampilkan sesi mulai hari ini ke depan'
+                : agendaTimeFilter === 'PAST'
+                  ? 'Diurutkan dari sesi terbaru yang berlalu'
+                  : 'Menampilkan seluruh sesi tersaring'}
+            </p>
+          </div>
+
           {agendaGrouped.map((group) => {
-            const isToday =
-              today.getFullYear() === group.dateObj.getFullYear() &&
-              today.getMonth() === group.dateObj.getMonth() &&
-              today.getDate() === group.dateObj.getDate();
+            const isToday = group.dateKey === formatWibDateInput(today);
 
             return (
               <div
@@ -856,7 +1201,7 @@ export default function InteractiveCalendar({
                           : 'bg-slate-100 border-slate-200 text-slate-700'
                       }`}
                     >
-                      {group.dateObj.getDate()}
+                      {Number(group.dateKey.split('-')[2] || group.dateObj.getDate())}
                     </div>
                     <h4 className="font-bold text-xs sm:text-sm text-slate-900">
                       {AGENDA_DATE_FORMATTER.format(group.dateObj)}
@@ -887,6 +1232,7 @@ export default function InteractiveCalendar({
                       onEdit={handleOpenEditModal}
                       onDuplicate={handleOpenDuplicateModal}
                       onDelete={handleDeleteSchedule}
+                      onReportIssue={handleOpenReportIssueModal}
                     />
                   ))}
                 </div>
@@ -894,27 +1240,82 @@ export default function InteractiveCalendar({
             );
           })}
 
-          {agendaGrouped.length === 0 && (
+          {agendaGrouped.length === 0 && !isLoadingMoreAgenda && (
             <div className="text-center py-12 px-4 text-xs text-slate-500 bg-white/85 backdrop-blur-md rounded-3xl border border-dashed border-slate-200/80 flex flex-col items-center justify-center gap-2">
               <CalendarCheck className="w-8 h-8 text-slate-400" />
               <span className="font-bold text-sm text-slate-700">
-                Tidak ada jadwal sesi pengajian ditemukan
+                {agendaTimeFilter === 'UPCOMING'
+                  ? 'Tidak ada jadwal sesi pengajian akan datang'
+                  : agendaTimeFilter === 'PAST'
+                    ? 'Tidak ada jadwal sesi lampau pada rentang yang dimuat'
+                    : 'Tidak ada jadwal sesi pengajian ditemukan'}
               </span>
               <span className="text-xs text-slate-500 max-w-sm">
-                Coba sesuaikan filter pencarian atau {canManage ? 'buat jadwal sesi pengajian baru' : 'ajukan jadwal sesi pengajian baru'}.
+                Coba sesuaikan filter pencarian{agendaTimeFilter === 'UPCOMING' ? ', lihat sesi lampau,' : ''} atau{' '}
+                {canManage ? 'buat jadwal sesi pengajian baru' : 'ajukan jadwal sesi pengajian baru'}.
               </span>
-              {(canManage || canPropose) && (
-                <button
-                  type="button"
-                  onClick={() => handleOpenCreateModal()}
-                  className={`mt-2 min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 ${accent.buttonPrimary} text-white rounded-xl text-xs font-bold border transition-all cursor-pointer active:scale-95 shadow-xs`}
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{canManage ? 'Buat Jadwal Baru' : 'Ajukan Jadwal'}</span>
-                </button>
-              )}
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                {agendaTimeFilter === 'UPCOMING' && (
+                  <button
+                    type="button"
+                    onClick={() => setAgendaTimeFilter('PAST')}
+                    className={`min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer active:scale-95 ${accent.softPill}`}
+                  >
+                    <span>Lihat Sesi Lampau</span>
+                  </button>
+                )}
+                {(canManage || canPropose) && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCreateModal()}
+                    className={`min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 ${accent.buttonPrimary} text-white rounded-xl text-xs font-bold border transition-all cursor-pointer active:scale-95 shadow-xs`}
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{canManage ? 'Buat Jadwal Baru' : 'Ajukan Jadwal'}</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
+
+          {/* Sentinel Auto-Load Infinite Scroll Cursor Agenda */}
+          <div ref={agendaSentinelRef} className="pt-1 flex justify-center">
+            {isLoadingMoreAgenda ? (
+              <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/90 border border-slate-200/80 text-xs font-semibold text-slate-600 shadow-2xs">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />
+                <span>Memuat sesi pengajian lainnya...</span>
+              </div>
+            ) : ((agendaTimeFilter === 'PAST' && hasMorePastAgenda) ||
+                (agendaTimeFilter === 'UPCOMING' && hasMoreUpcomingAgenda) ||
+                (agendaTimeFilter === 'ALL' &&
+                  (hasMorePastAgenda || hasMoreUpcomingAgenda))) ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (agendaTimeFilter === 'PAST') {
+                    void loadMoreAgendaBatch('PAST');
+                  } else if (agendaTimeFilter === 'UPCOMING') {
+                    void loadMoreAgendaBatch('UPCOMING');
+                  } else if (hasMoreUpcomingAgenda) {
+                    void loadMoreAgendaBatch('UPCOMING');
+                  } else {
+                    void loadMoreAgendaBatch('PAST');
+                  }
+                }}
+                className={`min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer active:scale-95 ${accent.softPill}`}
+              >
+                <span>
+                  {agendaTimeFilter === 'PAST'
+                    ? 'Muat Sesi Lampau Lebih Banyak'
+                    : 'Muat Sesi Berikutnya'}
+                </span>
+              </button>
+            ) : agendaGrouped.length > 0 ? (
+              <span className="text-xs font-medium text-slate-400 py-1">
+                Seluruh sesi pada kategori ini telah ditampilkan
+              </span>
+            ) : null}
+          </div>
         </div>
       )}
 
@@ -922,7 +1323,7 @@ export default function InteractiveCalendar({
       {(canManage || canPropose) && (
         <FloatingCreateScheduleFab
           anchorRef={topActionsRef}
-          hidden={isSessionSheetExpanded || isFilterSheetOpen || isModalOpen}
+          hidden={isSessionSheetExpanded || isFilterSheetOpen || isModalOpen || Boolean(issueScheduleTarget)}
           canManage={canManage}
           buttonClassName={accent.buttonPrimary}
           onClick={handleOpenCreateDefault}
@@ -933,11 +1334,11 @@ export default function InteractiveCalendar({
       <JadwalFilterSheet
         isOpen={isFilterSheetOpen}
         onClose={() => setIsFilterSheetOpen(false)}
-        schedules={schedules}
+        schedules={scheduleItems}
         searchQuery={searchQuery}
         appliedFilters={appliedFilters}
         onApplyFilters={setAppliedFilters}
-        hasHomeroomSchedules={hasHomeroomSchedules}
+        hasHomeroomSchedules={showRoleScopeFilter}
         currentUserId={currentUserId}
         accent={accent}
       />
@@ -980,6 +1381,25 @@ export default function InteractiveCalendar({
           }}
           onSuccess={() => {
             setNotificationModalData(null);
+            router.refresh();
+          }}
+        />
+      )}
+
+      {issueScheduleTarget && (
+        <ReportScheduleIssueModal
+          isOpen={Boolean(issueScheduleTarget)}
+          schedule={{
+            id: issueScheduleTarget.id,
+            title: issueScheduleTarget.title,
+            startTime: issueScheduleTarget.startTime,
+            endTime: issueScheduleTarget.endTime,
+            venuePlaceName: issueScheduleTarget.venuePlaceName,
+          }}
+          activeRoleHint={activeRole}
+          onClose={() => setIssueScheduleTarget(null)}
+          onSubmitted={() => {
+            setIssueScheduleTarget(null);
             router.refresh();
           }}
         />

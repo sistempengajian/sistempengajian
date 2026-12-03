@@ -44,6 +44,7 @@ interface SessionListSheetProps {
   onEditSchedule: (schedule: ScheduleItem) => void;
   onDuplicateSchedule?: (schedule: ScheduleItem) => void;
   onDeleteSchedule: (scheduleId: string) => void;
+  onReportIssue?: (schedule: ScheduleItem) => void;
   hasOverlayAbove?: boolean;
 }
 
@@ -102,6 +103,7 @@ export default function SessionListSheet({
   onEditSchedule,
   onDuplicateSchedule,
   onDeleteSchedule,
+  onReportIssue,
   hasOverlayAbove = false,
 }: SessionListSheetProps) {
   const [mounted, setMounted] = useState(false);
@@ -669,6 +671,7 @@ export default function SessionListSheet({
           onEdit={onEditSchedule}
           onDuplicate={onDuplicateSchedule}
           onDelete={onDeleteSchedule}
+          onReportIssue={onReportIssue}
         />
       ))}
 

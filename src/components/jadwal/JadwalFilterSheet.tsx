@@ -394,7 +394,7 @@ export default function JadwalFilterSheet({
               <div className="border-t border-slate-100" />
               <FilterGroupSection
                 title="Peran Sesi"
-                subtitle="Saring sesi mengajar atau kelas binaan Anda"
+                subtitle="Saring sesi mengajar, kelas binaan, atau pengajar pengganti (badal)"
                 options={ROLE_SCOPE_FILTER_OPTIONS}
                 selectedValues={draftFilters.roleScopes}
                 onToggle={(val) =>

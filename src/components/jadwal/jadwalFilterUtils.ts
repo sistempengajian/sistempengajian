@@ -2,9 +2,11 @@ import { ScheduleStatus, TierLevel } from '@prisma/client';
 import type { RoleTheme } from '@/lib/theme';
 import type { ScheduleItem } from './ScheduleCard';
 import { matchesNameQuery } from '@/lib/student-name';
+import { formatWibDateInput, parseWibDateTime } from '@/lib/schedule-wib';
 
 export type StatusFilterValue = 'PENDING' | ScheduleStatus;
-export type RoleScopeFilterValue = 'TEACHING' | 'HOMEROOM';
+export type RoleScopeFilterValue = 'TEACHING' | 'HOMEROOM' | 'SUBSTITUTE';
+export type AgendaTimeFilterValue = 'UPCOMING' | 'PAST' | 'ALL';
 
 export interface JadwalFilterState {
   tiers: TierLevel[];
@@ -39,7 +41,14 @@ export const STATUS_FILTER_OPTIONS: readonly FilterChipOption<StatusFilterValue>
 
 export const ROLE_SCOPE_FILTER_OPTIONS: readonly FilterChipOption<RoleScopeFilterValue>[] = [
   { value: 'TEACHING', label: 'Sesi Mengajar' },
-  { value: 'HOMEROOM', label: 'Sesi Kelas Binaan' },
+  { value: 'HOMEROOM', label: 'Kelas Binaan' },
+  { value: 'SUBSTITUTE', label: 'Pengajar Pengganti' },
+];
+
+export const AGENDA_TIME_FILTER_OPTIONS: readonly FilterChipOption<AgendaTimeFilterValue>[] = [
+  { value: 'UPCOMING', label: 'Akan Datang' },
+  { value: 'PAST', label: 'Lampau' },
+  { value: 'ALL', label: 'Semua' },
 ];
 
 export interface CalendarAccentTokens {
@@ -214,20 +223,22 @@ export function applyScheduleFilters(
     }
 
     if (hasHomeroomSchedules && filters.roleScopes.length > 0 && currentUserId) {
-      const isUserTeaching = Boolean(
-        sch.teachers?.some((t) => t.teacher?.id === currentUserId)
+      const isUserRegularTeaching = Boolean(
+        sch.teachers?.some((t) => t.teacher?.id === currentUserId && !t.isSubstitute)
       );
-      const isUserHomeroom =
-        !isUserTeaching &&
-        Boolean(
-          sch.class?.homeroomTeacherId === currentUserId ||
-            sch.targetClasses?.some((tc) => tc.class.homeroomTeacherId === currentUserId)
-        );
+      const isUserSubstitute = Boolean(
+        sch.teachers?.some((t) => t.teacher?.id === currentUserId && t.isSubstitute)
+      );
+      const isUserHomeroom = Boolean(
+        sch.class?.homeroomTeacherId === currentUserId ||
+          sch.targetClasses?.some((tc) => tc.class.homeroomTeacherId === currentUserId)
+      );
 
       const matchesRoleScope = filters.roleScopes.some(
         (scope) =>
-          (scope === 'TEACHING' && isUserTeaching) ||
-          (scope === 'HOMEROOM' && isUserHomeroom)
+          (scope === 'TEACHING' && isUserRegularTeaching) ||
+          (scope === 'HOMEROOM' && isUserHomeroom) ||
+          (scope === 'SUBSTITUTE' && isUserSubstitute)
       );
       if (!matchesRoleScope) {
         return false;
@@ -235,5 +246,39 @@ export function applyScheduleFilters(
     }
 
     return true;
+  });
+}
+
+/**
+ * Mengembalikan timestamp UTC awal hari ini pada zona WIB (00:00 WIB).
+ */
+export function getStartOfTodayWibMs(nowMs = Date.now()): number {
+  const todayWibStr = formatWibDateInput(new Date(nowMs));
+  return parseWibDateTime(todayWibStr, '00:00').getTime();
+}
+
+/**
+ * Menyaring dan mengurutkan daftar sesi Agenda berdasarkan rentang waktu WIB:
+ * - `UPCOMING`: sesi berakhir/mulai mulai 00:00 WIB hari ini ke depan (urut ascending)
+ * - `PAST`: sesi sebelum 00:00 WIB hari ini (urut descending, terbaru di atas)
+ * - `ALL`: seluruh sesi (urut ascending)
+ */
+export function filterAndSortAgendaSchedules(
+  schedules: ScheduleItem[],
+  timeFilter: AgendaTimeFilterValue,
+  nowMs = Date.now()
+): ScheduleItem[] {
+  const startOfTodayWibMs = getStartOfTodayWibMs(nowMs);
+
+  const filtered = schedules.filter((sch) => {
+    if (timeFilter === 'ALL') return true;
+    const endMs = new Date(sch.endTime || sch.startTime).getTime();
+    if (!Number.isFinite(endMs)) return timeFilter === 'UPCOMING';
+    return timeFilter === 'UPCOMING' ? endMs >= startOfTodayWibMs : endMs < startOfTodayWibMs;
+  });
+
+  return [...filtered].sort((a, b) => {
+    const diff = new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
+    return timeFilter === 'PAST' ? -diff : diff;
   });
 }

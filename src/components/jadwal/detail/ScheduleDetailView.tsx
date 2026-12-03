@@ -28,6 +28,7 @@ import {
   BookOpen,
   Info,
   Copy,
+  AlertTriangle,
 } from 'lucide-react';
 import { ScheduleStatus, TierLevel } from '@prisma/client';
 import {
@@ -40,6 +41,7 @@ import {
   broadcastScheduleReminderAction,
 } from '@/app/(protected)/jadwal/actions';
 import { getBaseDisplayName } from '@/lib/student-name';
+import { isScheduleWithinIssueReportWindow } from '@/lib/kendala-utils';
 import type { ScheduleNotificationData } from '../ScheduleChangeNotificationModal';
 import type {
   AvailableTeacher,
@@ -94,6 +96,10 @@ const ScheduleFormModal = dynamic(() => import('../ScheduleFormModal'), {
 });
 const ScheduleChangeNotificationModal = dynamic(
   () => import('../ScheduleChangeNotificationModal'),
+  { ssr: false }
+);
+const ReportScheduleIssueModal = dynamic(
+  () => import('../ReportScheduleIssueModal'),
   { ssr: false }
 );
 
@@ -357,6 +363,7 @@ export default function ScheduleDetailView({
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectionReason, setRejectionReason] = useState('');
   const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
+  const [isReportIssueModalOpen, setIsReportIssueModalOpen] = useState(false);
   const [broadcastStatus, setBroadcastStatus] = useState<{
     success?: boolean;
     message?: string;
@@ -382,6 +389,7 @@ export default function ScheduleDetailView({
     setIsDuplicateModalOpen(false);
     setIsBadalModalOpen(false);
     setIsBroadcastModalOpen(false);
+    setIsReportIssueModalOpen(false);
     setRejectModalOpen(false);
   }, [currentActiveRole]);
 
@@ -874,13 +882,19 @@ export default function ScheduleDetailView({
   const showBroadcastBtn =
     !isPersonal && !isScheduleCompleted && effectiveCanBroadcast;
   const effectiveCanDuplicate = effectiveCanManage || effectiveCanEdit;
+  const canReportIssue =
+    !isManageRoleTab &&
+    !previewModeLabel &&
+    isScheduleWithinIssueReportWindow(schedule.endTime, schedule.approvalStatus);
   const hasOverflowActions =
     showBroadcastBtn ||
     effectiveCanEdit ||
     effectiveCanDuplicate ||
     effectiveCanDelegateBadal ||
     canShowBadalMagicLink ||
-    effectiveCanDelete;
+    effectiveCanDelete ||
+    canReportIssue ||
+    effectiveCanManage;
 
   const fullTitle =
     isCombined && !schedule.title.toLowerCase().includes('gabungan')
@@ -1191,6 +1205,36 @@ export default function ScheduleDetailView({
                       <XCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                       <span>Cabut Delegasi Badal</span>
                     </button>
+                  )}
+
+                  {canReportIssue && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsActionMenuOpen(false);
+                        setIsReportIssueModalOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-amber-800 hover:bg-amber-50 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Laporkan Kendala</span>
+                    </button>
+                  )}
+
+                  {effectiveCanManage && (
+                    <Link
+                      href="/jadwal/kendala"
+                      role="menuitem"
+                      onClick={() => setIsActionMenuOpen(false)}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>Inbox Kendala PJ</span>
+                      </span>
+                      <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
+                    </Link>
                   )}
 
                   {effectiveCanDelete && (
@@ -1859,6 +1903,22 @@ export default function ScheduleDetailView({
             setNotificationModalData(null);
             router.refresh();
           }}
+        />
+      )}
+
+      {isReportIssueModalOpen && (
+        <ReportScheduleIssueModal
+          isOpen={isReportIssueModalOpen}
+          schedule={{
+            id: schedule.id,
+            title: fullTitle,
+            startTime: schedule.startTime,
+            endTime: schedule.endTime,
+            venuePlaceName: schedule.venuePlaceName,
+          }}
+          activeRoleHint={currentActiveRole}
+          onClose={() => setIsReportIssueModalOpen(false)}
+          onSubmitted={() => router.refresh()}
         />
       )}
 

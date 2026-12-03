@@ -20,8 +20,18 @@ import {
   Copy,
   ChevronRight,
   X,
+  FileText,
+  HeartPulse,
+  HelpCircle,
+  AlertTriangle,
 } from 'lucide-react';
-import { ScheduleStatus, ScheduleType, TierLevel } from '@prisma/client';
+import {
+  AttendanceStatus,
+  ScheduleStatus,
+  ScheduleType,
+  StudentAbsenceType,
+  TierLevel,
+} from '@prisma/client';
 import { updateScheduleStatus } from '@/app/(protected)/jadwal/actions';
 import ScheduleChangeNotificationModal, {
   ScheduleNotificationData,
@@ -29,6 +39,12 @@ import ScheduleChangeNotificationModal, {
 import { useToast } from '@/components/ui/Toast';
 import type { RoleTheme } from '@/lib/theme';
 import { getBaseDisplayName, getDisplayName } from '@/lib/student-name';
+import { isScheduleWithinIssueReportWindow } from '@/lib/kendala-utils';
+import {
+  CARD_ATTENDANCE_BADGE_META,
+  resolveParentCardAttendance,
+  resolveStudentCardAttendance,
+} from './scheduleAttendanceUtils';
 
 export interface TeacherRelation {
   teacher: {
@@ -110,6 +126,15 @@ export interface ScheduleItem {
     displayName?: string | null;
   }[];
   connectedClasses?: string[];
+  personalAttendanceStatus?: AttendanceStatus | null;
+  pendingAbsenceType?: StudentAbsenceType | null;
+  childrenAttendance?: {
+    studentId: string;
+    status: AttendanceStatus | null;
+    pendingAbsenceType?: StudentAbsenceType | null;
+  }[];
+  pendingIssueCount?: number;
+  hasOwnPendingIssue?: boolean;
 }
 
 interface ScheduleCardProps {
@@ -123,6 +148,7 @@ interface ScheduleCardProps {
   onEdit: (schedule: ScheduleItem) => void;
   onDuplicate?: (schedule: ScheduleItem) => void;
   onDelete: (scheduleId: string) => void;
+  onReportIssue?: (schedule: ScheduleItem) => void;
 }
 
 const ROLE_ICON_COLOR_MAP: Record<RoleTheme['roleKey'], string> = {
@@ -172,6 +198,7 @@ function ScheduleCard({
   onEdit,
   onDuplicate,
   onDelete,
+  onReportIssue,
 }: ScheduleCardProps) {
   const [, startTransition] = useTransition();
   const [showStatusMenu, setShowStatusMenu] = useState(false);
@@ -246,18 +273,68 @@ function ScheduleCard({
   const canDuplicate = Boolean(onDuplicate && (canManage || canPropose));
   const isApproved = schedule.approvalStatus === 'APPROVED' || !schedule.approvalStatus;
   const canChangeStatus = canManage && isApproved;
-  const showMoreMenu = canChangeStatus || canDuplicate;
+  const canReportIssue =
+    Boolean(onReportIssue) &&
+    activeRole !== 'manage' &&
+    isScheduleWithinIssueReportWindow(schedule.endTime, schedule.approvalStatus);
+  const showMoreMenu = canChangeStatus || canDuplicate || canReportIssue;
 
   // Kontekstual QR action:
   // - Orang Tua: disembunyikan (fokus Detail / menu Presensi Anak)
   // - Santri: hanya tampil saat sesi sedang berlangsung (ACTIVE atau sesi QR terbuka)
   // - Pengajar / PJ: tampil pada semua sesi disetujui yang tidak diliburkan
   const isLiveSession = hasActiveSession || schedule.status === 'ACTIVE';
-  const showQrAction =
+  const showTeacherQrAction =
     isApproved &&
     schedule.status !== 'CANCELLED' &&
     activeRole !== 'parent' &&
-    (activeRole !== 'student' || isLiveSession);
+    activeRole !== 'student';
+
+  const studentAttendanceRes =
+    activeRole === 'student'
+      ? resolveStudentCardAttendance({
+          scheduleStatus: schedule.status,
+          approvalStatus: schedule.approvalStatus,
+          endTime: schedule.endTime,
+          hasActiveSession,
+          studentStatus: schedule.personalAttendanceStatus ?? null,
+          pendingAbsenceType: schedule.pendingAbsenceType ?? null,
+        })
+      : null;
+
+  const parentAttendanceRes =
+    activeRole === 'parent'
+      ? resolveParentCardAttendance({
+          scheduleStatus: schedule.status,
+          approvalStatus: schedule.approvalStatus,
+          endTime: schedule.endTime,
+          hasActiveSession,
+          childrenEntries:
+            schedule.childrenAttendance && schedule.childrenAttendance.length > 0
+              ? schedule.childrenAttendance
+              : connectedStudents.map((s) => ({
+                  studentId: s.id,
+                  status: null,
+                  pendingAbsenceType: null,
+                })),
+        })
+      : null;
+
+  const renderAttendanceStatusIcon = (status: AttendanceStatus) => {
+    switch (status) {
+      case AttendanceStatus.HADIR:
+        return <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />;
+      case AttendanceStatus.TERLAMBAT:
+        return <Clock className="w-3.5 h-3.5 shrink-0" />;
+      case AttendanceStatus.IZIN:
+        return <FileText className="w-3.5 h-3.5 shrink-0" />;
+      case AttendanceStatus.SAKIT:
+        return <HeartPulse className="w-3.5 h-3.5 shrink-0" />;
+      case AttendanceStatus.ALPA:
+      default:
+        return <XCircle className="w-3.5 h-3.5 shrink-0" />;
+    }
+  };
 
   const tierBadge = TIER_BADGE_MAP[schedule.tierLevel] || TIER_BADGE_MAP.KELOMPOK;
 
@@ -371,15 +448,41 @@ function ScheduleCard({
                 <div className="space-y-1.5 max-h-48 overflow-y-auto">
                   {connectedStudents.map((student) => {
                     const studentLabel = getDisplayName(student);
+                    const resolvedChildStatus =
+                      parentAttendanceRes?.perChildStatus[student.id];
+                    const childBadgeMeta =
+                      resolvedChildStatus &&
+                      resolvedChildStatus !== 'BELUM_ABSEN' &&
+                      resolvedChildStatus !== 'PENDING_IZIN' &&
+                      resolvedChildStatus !== 'NONE'
+                        ? CARD_ATTENDANCE_BADGE_META[resolvedChildStatus]
+                        : null;
                     return (
                       <div
                         key={student.id}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 text-slate-800 font-medium"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-50 text-slate-800 font-medium"
                       >
-                        <div className="w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 font-extrabold text-[11px] flex items-center justify-center shrink-0 border border-indigo-200">
-                          {studentLabel.charAt(0).toUpperCase()}
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 font-extrabold text-[11px] flex items-center justify-center shrink-0 border border-indigo-200">
+                            {studentLabel.charAt(0).toUpperCase()}
+                          </div>
+                          <span className="truncate text-xs font-semibold">{studentLabel}</span>
                         </div>
-                        <span className="truncate text-xs font-semibold">{studentLabel}</span>
+                        {childBadgeMeta ? (
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border shrink-0 ${childBadgeMeta.badgeClass}`}
+                          >
+                            {childBadgeMeta.label}
+                          </span>
+                        ) : resolvedChildStatus === 'BELUM_ABSEN' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200/80 shrink-0">
+                            Belum Absen
+                          </span>
+                        ) : resolvedChildStatus === 'PENDING_IZIN' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200/80 shrink-0">
+                            Izin Menunggu
+                          </span>
+                        ) : null}
                       </div>
                     );
                   })}
@@ -417,6 +520,22 @@ function ScheduleCard({
             >
               <XCircle className="w-3 h-3 text-rose-600" />
               Ditolak
+            </span>
+          )}
+          {(schedule.pendingIssueCount ?? 0) > 0 && canManage && (
+            <Link
+              href="/jadwal/kendala"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100/90 hover:bg-amber-200/80 text-amber-900 border border-amber-300 transition-colors"
+              title="Buka Inbox Laporan Kendala PJ"
+            >
+              <AlertTriangle className="w-3 h-3 text-amber-700" />
+              <span>{schedule.pendingIssueCount} Kendala</span>
+            </Link>
+          )}
+          {schedule.hasOwnPendingIssue && !canManage && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200/80">
+              <AlertTriangle className="w-3 h-3 text-amber-600" />
+              <span>Kendala Terkirim</span>
             </span>
           )}
         </div>
@@ -458,7 +577,29 @@ function ScheduleCard({
                 </button>
 
                 {showStatusMenu && (
-                  <div className="absolute right-0 top-full mt-1 z-20 w-48 p-1 bg-white rounded-xl shadow-lg border border-slate-200 text-xs space-y-0.5 animate-in fade-in">
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full mt-1 z-20 w-52 p-1 bg-white rounded-xl shadow-lg border border-slate-200 text-xs space-y-0.5 animate-in fade-in"
+                  >
+                    {canReportIssue && onReportIssue && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowStatusMenu(false);
+                          onReportIssue(schedule);
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg font-semibold text-amber-800 hover:bg-amber-50 flex items-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>Laporkan Kendala</span>
+                      </button>
+                    )}
+
+                    {canReportIssue && (canDuplicate || canChangeStatus) && (
+                      <div className="my-1 border-t border-slate-100" />
+                    )}
+
                     {canDuplicate && onDuplicate && (
                       <button
                         type="button"
@@ -748,8 +889,101 @@ function ScheduleCard({
           )}
         </div>
 
-        {/* Tombol QR Kontekstual */}
-        {showQrAction && (
+        {/* Slot Kanan Bawah: Tombol QR Kontekstual (Pengajar/PJ) atau Status Presensi/Scan QR (Santri/Orang Tua) */}
+        {activeRole === 'student' && studentAttendanceRes ? (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {studentAttendanceRes.showPendingAbsenceIndicator && (
+              <Link
+                href={`/jadwal/${schedule.id}`}
+                title={studentAttendanceRes.pendingAbsenceLabel || 'Izin Menunggu Persetujuan'}
+                aria-label={studentAttendanceRes.pendingAbsenceLabel || 'Izin Menunggu Persetujuan'}
+                className="min-h-[36px] min-w-[36px] sm:min-w-0 inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 hover:bg-amber-100/80 text-amber-800 border border-amber-200/80 transition-colors"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                <span className="hidden sm:inline">
+                  {studentAttendanceRes.pendingAbsenceLabel || 'Izin (Menunggu)'}
+                </span>
+              </Link>
+            )}
+
+            {studentAttendanceRes.showScanQr ? (
+              <Link
+                href={`/presensi?scheduleId=${schedule.id}`}
+                className="min-h-[38px] shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-95 bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xs animate-pulse"
+                title="Scan QR Presensi Sesi Ini"
+                aria-label="Scan QR Presensi Sesi Ini"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Scan QR</span>
+              </Link>
+            ) : studentAttendanceRes.badgeStatus ? (
+              <Link
+                href={`/jadwal/${schedule.id}`}
+                className={`min-h-[36px] shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all hover:brightness-95 ${
+                  CARD_ATTENDANCE_BADGE_META[studentAttendanceRes.badgeStatus].badgeClass
+                }`}
+                title={`Status Kehadiran: ${
+                  CARD_ATTENDANCE_BADGE_META[studentAttendanceRes.badgeStatus].label
+                }`}
+                aria-label={`Status Kehadiran: ${
+                  CARD_ATTENDANCE_BADGE_META[studentAttendanceRes.badgeStatus].label
+                }`}
+              >
+                {renderAttendanceStatusIcon(studentAttendanceRes.badgeStatus)}
+                <span>{CARD_ATTENDANCE_BADGE_META[studentAttendanceRes.badgeStatus].label}</span>
+              </Link>
+            ) : null}
+          </div>
+        ) : activeRole === 'parent' && parentAttendanceRes && parentAttendanceRes.kind !== 'NONE' ? (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {parentAttendanceRes.kind === 'SINGLE_STATUS' && (
+              <Link
+                href={`/jadwal/${schedule.id}`}
+                className={`min-h-[36px] shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all hover:brightness-95 ${
+                  CARD_ATTENDANCE_BADGE_META[parentAttendanceRes.status].badgeClass
+                }`}
+                title={`Status Kehadiran Ananda: ${
+                  CARD_ATTENDANCE_BADGE_META[parentAttendanceRes.status].label
+                }`}
+              >
+                {renderAttendanceStatusIcon(parentAttendanceRes.status)}
+                <span>{CARD_ATTENDANCE_BADGE_META[parentAttendanceRes.status].label}</span>
+              </Link>
+            )}
+            {parentAttendanceRes.kind === 'WAITING_SCAN' && (
+              <Link
+                href={`/jadwal/${schedule.id}`}
+                className="min-h-[36px] shrink-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200/70 text-slate-700 border border-slate-200/80 transition-colors"
+                title="Sesi sedang berlangsung, ananda belum tercatat hadir"
+              >
+                <HelpCircle className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                <span>Belum Absen</span>
+              </Link>
+            )}
+            {parentAttendanceRes.kind === 'PENDING_IZIN' && (
+              <Link
+                href={`/jadwal/${schedule.id}`}
+                title={parentAttendanceRes.pendingAbsenceLabel}
+                aria-label={parentAttendanceRes.pendingAbsenceLabel}
+                className="min-h-[36px] min-w-[36px] sm:min-w-0 inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 hover:bg-amber-100/80 text-amber-800 border border-amber-200/80 transition-colors"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                <span className="hidden sm:inline">{parentAttendanceRes.pendingAbsenceLabel}</span>
+              </Link>
+            )}
+            {parentAttendanceRes.kind === 'MULTI_SUMMARY' && (
+              <button
+                type="button"
+                onClick={() => setIsTooltipOpen(true)}
+                className="min-h-[36px] shrink-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200/80 transition-colors cursor-pointer"
+                title="Klik untuk melihat status kehadiran tiap ananda"
+              >
+                <Users className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
+                <span>{parentAttendanceRes.summaryLabel}</span>
+              </button>
+            )}
+          </div>
+        ) : showTeacherQrAction ? (
           <Link
             href={`/presensi?scheduleId=${schedule.id}`}
             className={`min-h-[38px] shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-95 ${
@@ -761,15 +995,9 @@ function ScheduleCard({
             aria-label="Buka Presensi QR Sesi Ini"
           >
             <QrCode className="w-3.5 h-3.5" />
-            <span>
-              {activeRole === 'student'
-                ? 'Scan QR'
-                : hasActiveSession
-                  ? 'QR Aktif'
-                  : 'Absensi'}
-            </span>
+            <span>{hasActiveSession ? 'QR Aktif' : 'Absensi'}</span>
           </Link>
-        )}
+        ) : null}
       </div>
 
       {notificationModalData && (
