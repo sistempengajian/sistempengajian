@@ -19,6 +19,7 @@ import GenerationMetricsOverview from './GenerationMetricsOverview';
 import GenerationCard from './GenerationCard';
 import DeleteGenerationModal from './DeleteGenerationModal';
 import PageContainer from '@/components/ui/PageContainer';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
 
 interface GenerationManagementViewProps {
   initialData: GenerationsOverviewData;
@@ -32,6 +33,14 @@ export default function GenerationManagementView({
   );
   const [metrics, setMetrics] = useState(initialData.metrics);
   const [searchQuery, setSearchQuery] = useState('');
+
+  usePersistedSessionFilters<{ searchQuery: string }>({
+    scopeKey: 'generasi',
+    currentState: { searchQuery },
+    onRestore: (saved) => {
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+    },
+  });
 
   const [generationToDelete, setGenerationToDelete] =
     useState<GenerationWithStats | null>(null);

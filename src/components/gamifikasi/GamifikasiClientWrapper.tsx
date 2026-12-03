@@ -20,6 +20,8 @@ import {
 import UserProfileSummary from './UserProfileSummary';
 import MissionTrackerCard from './MissionTrackerCard';
 import TrophyCabinet from './TrophyCabinet';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf } from '@/lib/filter-storage';
 
 interface GamifikasiClientWrapperProps {
   initialData: StudentGamificationDashboardData;
@@ -32,6 +34,16 @@ export default function GamifikasiClientWrapper({
 }: GamifikasiClientWrapperProps) {
   const [data, setData] = useState<StudentGamificationDashboardData>(initialData);
   const [activeTab, setActiveTab] = useState<GamifikasiTab>('MISSIONS');
+
+  usePersistedSessionFilters<{ activeTab: GamifikasiTab }>({
+    scopeKey: 'gamifikasi',
+    currentState: { activeTab },
+    onRestore: (saved) => {
+      if (isOneOf(saved.activeTab, ['MISSIONS', 'TROPHIES'] as const)) {
+        setActiveTab(saved.activeTab);
+      }
+    },
+  });
 
   const handleMissionClaimed = (missionId: string, rewardXp: number, newTotalPoints?: number) => {
     setData((prev) => {

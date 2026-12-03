@@ -24,6 +24,17 @@ import ClassCard from './ClassCard';
 import ClassTableView from './ClassTableView';
 import DeleteClassModal from './DeleteClassModal';
 import PageContainer from '@/components/ui/PageContainer';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
+
+interface ClassPersistedFilters extends Record<string, unknown> {
+  searchQuery: string;
+  selectedGenerationId: string;
+  selectedTierLevel: string;
+  selectedAcademicYear: string;
+}
+
+const VALID_CLASS_TIERS = ['ALL', 'KELOMPOK', 'DESA', 'DAERAH'] as const;
 
 interface ClassManagementViewProps {
   initialData: ClassesOverviewData;
@@ -140,6 +151,66 @@ export default function ClassManagementView({ initialData }: ClassManagementView
     setSelectedAcademicYear('ALL');
     navigateWithFilters({ search: '', generationId: 'ALL', tierLevel: 'ALL', academicYear: 'ALL', page: 1 });
   };
+
+  usePersistedSessionFilters<ClassPersistedFilters>({
+    scopeKey: 'kelas:manage',
+    currentState: {
+      searchQuery,
+      selectedGenerationId,
+      selectedTierLevel,
+      selectedAcademicYear,
+    },
+    onRestore: (saved) => {
+      const hasUrlFilter = Boolean(
+        searchParams?.get('search') ||
+          searchParams?.get('generationId') ||
+          searchParams?.get('tierLevel') ||
+          searchParams?.get('academicYear')
+      );
+      if (hasUrlFilter) return;
+
+      const allowedGenIds = filterOptions.generations.map((g) => g.id);
+      const nextSearch = typeof saved.searchQuery === 'string' ? saved.searchQuery : '';
+      const nextGen =
+        saved.selectedGenerationId === 'ALL' ||
+        isValidIdInList(saved.selectedGenerationId, allowedGenIds)
+          ? saved.selectedGenerationId
+          : 'ALL';
+      const nextTier = isOneOf(saved.selectedTierLevel, VALID_CLASS_TIERS)
+        ? saved.selectedTierLevel
+        : 'ALL';
+      const nextYear =
+        saved.selectedAcademicYear === 'ALL' ||
+        isValidIdInList(saved.selectedAcademicYear, filterOptions.academicYears)
+          ? saved.selectedAcademicYear
+          : 'ALL';
+
+      if (
+        !nextSearch.trim() &&
+        nextGen === 'ALL' &&
+        nextTier === 'ALL' &&
+        nextYear === 'ALL'
+      ) {
+        return;
+      }
+
+      setSearchQuery(nextSearch);
+      setSelectedGenerationId(nextGen);
+      setSelectedTierLevel(nextTier);
+      setSelectedAcademicYear(nextYear);
+
+      const params = new URLSearchParams();
+      params.set('role', 'manage');
+      if (nextSearch.trim()) params.set('search', nextSearch.trim());
+      if (nextGen !== 'ALL') params.set('generationId', nextGen);
+      if (nextTier !== 'ALL') params.set('tierLevel', nextTier);
+      if (nextYear !== 'ALL') params.set('academicYear', nextYear);
+
+      startTransition(() => {
+        router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+      });
+    },
+  });
 
   // ─── Load More (fetch next server page, append to existing list) ─────────────
   const hasMore = pagination.page < pagination.totalPages;

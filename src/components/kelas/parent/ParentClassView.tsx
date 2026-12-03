@@ -31,6 +31,11 @@ import { ParentClassData } from '../types';
 import { getBaseDisplayName, getDisplayName } from '@/lib/student-name';
 import CustomSelect from '@/components/ui/CustomSelect';
 import { formatWhatsAppUrl, displayPhoneNumber } from '@/lib/whatsapp';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
+
+const VALID_PARENT_CLASS_PERIODS = ['THIS_MONTH', 'THIS_WEEK', 'LAST_MONTH', 'ALL'] as const;
+const VALID_PARENT_CLASS_SCOPES = ['ALL', 'UPCOMING', 'PAST'] as const;
 
 interface ParentClassViewProps {
   data: ParentClassData;
@@ -98,6 +103,34 @@ export default function ParentClassView({ data }: ParentClassViewProps) {
 
   const [periodFilter, setPeriodFilter] = useState<'THIS_MONTH' | 'THIS_WEEK' | 'LAST_MONTH' | 'ALL'>('THIS_MONTH');
   const [scopeFilter, setScopeFilter] = useState<'ALL' | 'UPCOMING' | 'PAST'>('ALL');
+
+  usePersistedSessionFilters<{
+    childId: string;
+    periodFilter: 'THIS_MONTH' | 'THIS_WEEK' | 'LAST_MONTH' | 'ALL';
+    scopeFilter: 'ALL' | 'UPCOMING' | 'PAST';
+  }>({
+    scopeKey: 'kelas:parent',
+    currentState: {
+      childId: currentChildId,
+      periodFilter,
+      scopeFilter,
+    },
+    onRestore: (saved) => {
+      const hasUrlChild =
+        typeof window !== 'undefined' &&
+        (new URLSearchParams(window.location.search).has('childId') ||
+          new URLSearchParams(window.location.search).has('studentId'));
+      if (!hasUrlChild && isValidIdInList(saved.childId, children.map((c) => c.id))) {
+        setCurrentChildId(saved.childId);
+      }
+      if (isOneOf(saved.periodFilter, VALID_PARENT_CLASS_PERIODS)) {
+        setPeriodFilter(saved.periodFilter);
+      }
+      if (isOneOf(saved.scopeFilter, VALID_PARENT_CLASS_SCOPES)) {
+        setScopeFilter(saved.scopeFilter);
+      }
+    },
+  });
 
   const now = useMemo(() => new Date(), []);
 

@@ -23,6 +23,18 @@ import LinkParentChildModal from './LinkParentChildModal';
 import DeleteUserModal from './DeleteUserModal';
 import { fetchUsersOverviewAction } from '@/app/(protected)/users/actions';
 import PageContainer from '@/components/ui/PageContainer';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
+
+interface UsersPersistedFilters extends Record<string, unknown> {
+  activeRoleTab: string;
+  searchQuery: string;
+  selectedOrgId: string;
+  selectedGenId: string;
+  selectedStatus: string;
+}
+
+const VALID_USER_STATUSES = ['ALL', 'ACTIVE', 'INACTIVE', 'SUSPENDED'] as const;
 
 interface UserManagementViewProps {
   initialData: UsersOverviewData;
@@ -153,6 +165,53 @@ export default function UserManagementView({
     selectedGenId,
     selectedStatus,
   ]);
+
+  usePersistedSessionFilters<UsersPersistedFilters>({
+    scopeKey: 'users',
+    currentState: {
+      activeRoleTab,
+      searchQuery,
+      selectedOrgId,
+      selectedGenId,
+      selectedStatus,
+    },
+    onRestore: (saved) => {
+      const hasUrlFilter = Boolean(
+        searchParams?.get('role') ||
+          searchParams?.get('search') ||
+          searchParams?.get('organizationId') ||
+          searchParams?.get('generationId') ||
+          searchParams?.get('status')
+      );
+      if (hasUrlFilter) return;
+
+      const allowedRoleTabs = ['ALL', ...(manageableRoles || [])];
+      if (typeof saved.activeRoleTab === 'string' && allowedRoleTabs.includes(saved.activeRoleTab)) {
+        setActiveRoleTab(saved.activeRoleTab);
+      }
+      if (typeof saved.searchQuery === 'string' && saved.searchQuery !== '') {
+        setSearchQuery(saved.searchQuery);
+        setDebouncedSearchQuery(saved.searchQuery);
+      }
+      const allowedOrgIds = referenceData.organizations.map((o) => o.id);
+      if (
+        saved.selectedOrgId === '' ||
+        isValidIdInList(saved.selectedOrgId, allowedOrgIds)
+      ) {
+        setSelectedOrgId(saved.selectedOrgId);
+      }
+      const allowedGenIds = referenceData.generations.map((g) => g.id);
+      if (
+        saved.selectedGenId === '' ||
+        isValidIdInList(saved.selectedGenId, allowedGenIds)
+      ) {
+        setSelectedGenId(saved.selectedGenId);
+      }
+      if (isOneOf(saved.selectedStatus, VALID_USER_STATUSES)) {
+        setSelectedStatus(saved.selectedStatus);
+      }
+    },
+  });
 
   // Load More Users (Infinite Scroll)
   const handleLoadMore = useCallback(async () => {

@@ -23,6 +23,11 @@ import OrganizationCard from './OrganizationCard';
 import OrganizationTreeView from './OrganizationTreeView';
 import DeleteOrganizationModal from './DeleteOrganizationModal';
 import PageContainer from '@/components/ui/PageContainer';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf } from '@/lib/filter-storage';
+
+const VALID_ORG_TABS = ['ALL', 'DAERAH', 'DESA', 'KELOMPOK'] as const;
+const VALID_ORG_VIEW_MODES = ['GRID', 'TREE'] as const;
 
 interface OrganizationManagementViewProps {
   initialData: OrganizationsOverviewData;
@@ -40,6 +45,20 @@ export default function OrganizationManagementView({
   const [activeTab, setActiveTab] = useState<'ALL' | OrganizationType>('ALL');
   const [viewMode, setViewMode] = useState<'GRID' | 'TREE'>('GRID');
   const [searchQuery, setSearchQuery] = useState('');
+
+  usePersistedSessionFilters<{
+    activeTab: 'ALL' | OrganizationType;
+    viewMode: 'GRID' | 'TREE';
+    searchQuery: string;
+  }>({
+    scopeKey: 'organisasi',
+    currentState: { activeTab, viewMode, searchQuery },
+    onRestore: (saved) => {
+      if (isOneOf(saved.activeTab, VALID_ORG_TABS)) setActiveTab(saved.activeTab);
+      if (isOneOf(saved.viewMode, VALID_ORG_VIEW_MODES)) setViewMode(saved.viewMode);
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+    },
+  });
 
   const [orgToDelete, setOrgToDelete] = useState<OrganizationWithStats | null>(null);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);

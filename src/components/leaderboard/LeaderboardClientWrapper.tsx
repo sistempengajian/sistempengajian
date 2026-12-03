@@ -24,6 +24,20 @@ import LeaderboardPodium from '@/components/gamifikasi/LeaderboardPodium';
 import LeaderboardList from '@/components/gamifikasi/LeaderboardList';
 import CustomSelect from '@/components/ui/CustomSelect';
 import { getDisplayName } from '@/lib/student-name';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
+
+const VALID_LEADERBOARD_TIERS: readonly LeaderboardRegionTier[] = [
+  'KELOMPOK',
+  'DESA',
+  'DAERAH',
+];
+const VALID_LEADERBOARD_PERIODS: readonly GamifikasiPeriod[] = [
+  'THIS_WEEK',
+  'THIS_MONTH',
+  'THIS_SEMESTER',
+  'ALL_TIME',
+];
 
 interface LeaderboardClientWrapperProps {
   initialData: LeaderboardDashboardData;
@@ -44,6 +58,65 @@ export default function LeaderboardClientWrapper({
   const [selectedPeriod, setSelectedPeriod] = useState<GamifikasiPeriod>(
     initialData.selectedPeriod
   );
+
+  usePersistedSessionFilters<{
+    activeTier: LeaderboardRegionTier;
+    selectedOrgId: string;
+    selectedPeriod: GamifikasiPeriod;
+  }>({
+    scopeKey: 'leaderboard',
+    currentState: { activeTier, selectedOrgId, selectedPeriod },
+    onRestore: (saved) => {
+      const nextTier = isOneOf(saved.activeTier, VALID_LEADERBOARD_TIERS)
+        ? saved.activeTier
+        : activeTier;
+      const nextPeriod = isOneOf(saved.selectedPeriod, VALID_LEADERBOARD_PERIODS)
+        ? saved.selectedPeriod
+        : selectedPeriod;
+
+      const tierOrgs =
+        nextTier === 'KELOMPOK'
+          ? data.availableKelompok
+          : nextTier === 'DESA'
+            ? data.availableDesa
+            : data.availableDaerah;
+      const allowedOrgIds = tierOrgs.map((o) => o.id);
+
+      let nextOrgId = selectedOrgId;
+      if (isValidIdInList(saved.selectedOrgId, allowedOrgIds)) {
+        nextOrgId = saved.selectedOrgId;
+      } else if (nextTier !== activeTier) {
+        if (nextTier === 'DAERAH') {
+          nextOrgId = data.userDefaultDaerahId || data.availableDaerah[0]?.id || '';
+        } else if (nextTier === 'DESA') {
+          nextOrgId = data.userDefaultDesaId || data.availableDesa[0]?.id || '';
+        } else {
+          nextOrgId = data.userDefaultKelompokId || data.availableKelompok[0]?.id || '';
+        }
+      }
+
+      if (
+        nextTier === activeTier &&
+        nextOrgId === selectedOrgId &&
+        nextPeriod === selectedPeriod
+      ) {
+        return;
+      }
+
+      setActiveTier(nextTier);
+      setSelectedOrgId(nextOrgId);
+      setSelectedPeriod(nextPeriod);
+
+      startTransition(async () => {
+        const updated = await getLeaderboardData({
+          regionTier: nextTier,
+          organizationId: nextOrgId,
+          period: nextPeriod,
+        });
+        setData(updated);
+      });
+    },
+  });
 
   // Handle Tab Switch for Regional Tier with automatic user default resolution
   const handleTierChange = (newTier: LeaderboardRegionTier) => {

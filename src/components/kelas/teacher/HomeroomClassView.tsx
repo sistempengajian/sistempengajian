@@ -28,6 +28,20 @@ import { formatWhatsAppUrl, displayPhoneNumber } from '@/lib/whatsapp';
 import { formatParentSalutation } from '@/lib/whatsapp/utils';
 import { getBaseDisplayName, getDisplayName, matchesNameQuery } from '@/lib/student-name';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf } from '@/lib/filter-storage';
+
+interface HomeroomPersistedFilters extends Record<string, unknown> {
+  selectedClassId: string;
+  searchQuery: string;
+  activeTab: 'santri' | 'jadwal' | 'tugas';
+  periodFilter: 'THIS_MONTH' | 'THIS_WEEK' | 'LAST_MONTH' | 'ALL';
+  scopeFilter: 'ALL' | 'UPCOMING' | 'PAST';
+}
+
+const VALID_HOMEROOM_TABS = ['santri', 'jadwal', 'tugas'] as const;
+const VALID_CLASS_PERIODS = ['THIS_MONTH', 'THIS_WEEK', 'LAST_MONTH', 'ALL'] as const;
+const VALID_CLASS_SCOPES = ['ALL', 'UPCOMING', 'PAST'] as const;
 
 interface HomeroomClassViewProps {
   data: HomeroomTeacherClassData;
@@ -43,6 +57,36 @@ export default function HomeroomClassView({ data, initialTab = 'santri' }: Homer
   const [scopeFilter, setScopeFilter] = useState<'ALL' | 'UPCOMING' | 'PAST'>('ALL');
 
   const activeClass = assignedClasses[selectedClassIndex] || assignedClasses[0] || null;
+
+  usePersistedSessionFilters<HomeroomPersistedFilters>({
+    scopeKey: 'kelas:teacher',
+    currentState: {
+      selectedClassId: activeClass?.id || '',
+      searchQuery,
+      activeTab,
+      periodFilter,
+      scopeFilter,
+    },
+    onRestore: (saved) => {
+      const hasUrlTab =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).has('tab');
+      if (typeof saved.selectedClassId === 'string' && saved.selectedClassId) {
+        const idx = assignedClasses.findIndex((c) => c.id === saved.selectedClassId);
+        if (idx >= 0) setSelectedClassIndex(idx);
+      }
+      if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+      if (!hasUrlTab && isOneOf(saved.activeTab, VALID_HOMEROOM_TABS)) {
+        setActiveTab(saved.activeTab);
+      }
+      if (isOneOf(saved.periodFilter, VALID_CLASS_PERIODS)) {
+        setPeriodFilter(saved.periodFilter);
+      }
+      if (isOneOf(saved.scopeFilter, VALID_CLASS_SCOPES)) {
+        setScopeFilter(saved.scopeFilter);
+      }
+    },
+  });
 
   const now = useMemo(() => new Date(), []);
 

@@ -30,6 +30,12 @@ import { StudentClassData } from '../types';
 import CustomSelect from '@/components/ui/CustomSelect';
 import { getBaseDisplayName, getDisplayName } from '@/lib/student-name';
 import { formatWhatsAppUrl, displayPhoneNumber } from '@/lib/whatsapp';
+import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { isOneOf } from '@/lib/filter-storage';
+
+const VALID_STUDENT_CLASS_TABS = ['jadwal', 'tugas', 'teman'] as const;
+const VALID_STUDENT_CLASS_PERIODS = ['THIS_MONTH', 'THIS_WEEK', 'LAST_MONTH', 'ALL'] as const;
+const VALID_STUDENT_CLASS_SCOPES = ['ALL', 'UPCOMING', 'PAST'] as const;
 
 interface StudentClassViewProps {
   data: StudentClassData;
@@ -40,6 +46,29 @@ export default function StudentClassView({ data, initialTab = 'jadwal' }: Studen
   const [activeTab, setActiveTab] = useState<'jadwal' | 'tugas' | 'teman'>(initialTab);
   const [periodFilter, setPeriodFilter] = useState<'THIS_MONTH' | 'THIS_WEEK' | 'LAST_MONTH' | 'ALL'>('THIS_MONTH');
   const [scopeFilter, setScopeFilter] = useState<'ALL' | 'UPCOMING' | 'PAST'>('ALL');
+
+  usePersistedSessionFilters<{
+    activeTab: 'jadwal' | 'tugas' | 'teman';
+    periodFilter: 'THIS_MONTH' | 'THIS_WEEK' | 'LAST_MONTH' | 'ALL';
+    scopeFilter: 'ALL' | 'UPCOMING' | 'PAST';
+  }>({
+    scopeKey: 'kelas:student',
+    currentState: { activeTab, periodFilter, scopeFilter },
+    onRestore: (saved) => {
+      const hasUrlTab =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).has('tab');
+      if (!hasUrlTab && isOneOf(saved.activeTab, VALID_STUDENT_CLASS_TABS)) {
+        setActiveTab(saved.activeTab);
+      }
+      if (isOneOf(saved.periodFilter, VALID_STUDENT_CLASS_PERIODS)) {
+        setPeriodFilter(saved.periodFilter);
+      }
+      if (isOneOf(saved.scopeFilter, VALID_STUDENT_CLASS_SCOPES)) {
+        setScopeFilter(saved.scopeFilter);
+      }
+    },
+  });
   const { student, classData, homeroomTeacher, classmates, schedules, assignments, attendanceSummary } = data;
 
   const now = useMemo(() => new Date(), []);
