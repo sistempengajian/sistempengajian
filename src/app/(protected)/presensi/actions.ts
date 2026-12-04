@@ -31,6 +31,13 @@ import { uploadTaskImage } from '@/lib/storage/mediaUploader';
 import { formatWibTime, getWibTodayRange } from '@/lib/utils';
 import { recordUiTelemetryServer } from '@/lib/telemetry';
 import { getBaseDisplayName } from '@/lib/student-name';
+import {
+  applyBulkGenerationFilter,
+  computeNetPointsDelta,
+  isChecklistTierRestrictedForActor,
+  ModuleProgressStatus,
+  resolveChecklistProgressPayload,
+} from '@/lib/modul-grading-helpers';
 
 const sessionIdSchema = z.string().uuid('ID sesi presensi tidak valid.');
 const scheduleIdSchema = z.string().uuid('ID jadwal tidak valid.');
@@ -64,6 +71,35 @@ const saveBulkComprehensiveEvaluationSchema = z.object({
   targetCapaianUpdates: z.array(targetCapaianInputSchema).optional(),
   applyToAllGenerations: z.boolean().optional(),
 });
+
+const moduleStudentEvaluationPatchSchema = z.object({
+  adabScore: z.number().min(50).max(100),
+  keaktifanScore: z.number().min(50).max(100),
+  teacherPrivateNote: z.string().max(2000).optional().nullable(),
+});
+
+const saveModuleSingleEvaluationSchema = z
+  .object({
+    scheduleId: z.string().uuid('ID jadwal tidak valid.'),
+    studentId: z.string().uuid('ID santri tidak valid.'),
+    targetCapaianUpdate: targetCapaianInputSchema.optional(),
+    studentEvaluationUpdate: moduleStudentEvaluationPatchSchema.optional(),
+  })
+  .refine((val) => Boolean(val.targetCapaianUpdate || val.studentEvaluationUpdate), {
+    message: 'Pilih minimal satu penilaian capaian atau evaluasi adab sesi untuk disimpan.',
+  });
+
+const saveModuleBulkEvaluationSchema = z
+  .object({
+    scheduleId: z.string().uuid('ID jadwal tidak valid.'),
+    studentIds: z.array(z.string().uuid('ID santri tidak valid.')).min(1, 'Pilih minimal satu santri.'),
+    targetCapaianUpdate: targetCapaianInputSchema.optional(),
+    studentEvaluationUpdate: moduleStudentEvaluationPatchSchema.optional(),
+    applyToAllGenerations: z.boolean().optional(),
+  })
+  .refine((val) => Boolean(val.targetCapaianUpdate || val.studentEvaluationUpdate), {
+    message: 'Pilih minimal satu penilaian capaian atau evaluasi adab sesi untuk disimpan.',
+  });
 
 const recordManualAttendanceSchema = z.object({
   sessionId: z.string().uuid('ID sesi presensi tidak valid.'),
@@ -285,6 +321,7 @@ export async function checkTeacherScheduleAuthorization(
       where: { id: userId },
       select: {
         id: true,
+        status: true,
         organizationId: true,
         roles: { select: { role: true } },
       },
@@ -299,7 +336,7 @@ export async function checkTeacherScheduleAuthorization(
     }),
   ]);
 
-  if (!user || !schedule) return { isAuthorized: false };
+  if (!user || user.status !== 'ACTIVE' || !schedule) return { isAuthorized: false };
 
   const roleCodes = user.roles.map((r) => r.role as UserRole);
   const isManager = roleCodes.some((rc) =>
@@ -1579,6 +1616,7 @@ function revalidateEvaluationPaths(scheduleId: string) {
   revalidatePath('/kelas');
   revalidatePath('/analisis');
   revalidatePath(`/jadwal/${scheduleId}`);
+  revalidatePath(`/jadwal/${scheduleId}/modul`);
 }
 
 async function resolveScheduleEligibleStudentIds(
@@ -1701,10 +1739,164 @@ async function resolveScheduleEligibleStudentIds(
 
 interface AuthorizedItemMeta {
   id: string;
+  materialId: string;
   completionTierLevel: string;
   itemTitle: string;
   pointsWeight: number;
   targetGenerationId: string | null;
+}
+
+async function resolveChecklistItemMetaMap(
+  itemIds: string[],
+  scheduleId: string
+): Promise<Map<string, AuthorizedItemMeta>> {
+  const itemMetaMap = new Map<string, AuthorizedItemMeta>();
+  if (itemIds.length === 0) {
+    return itemMetaMap;
+  }
+
+  const scheduleCtx = await prisma.schedule.findUnique({
+    where: { id: scheduleId },
+    select: {
+      tierLevel: true,
+      organizationId: true,
+      organization: { select: { parentId: true } },
+    },
+  });
+
+  const relevantOrgIds: string[] = [];
+  if (scheduleCtx?.organizationId) relevantOrgIds.push(scheduleCtx.organizationId);
+  if (scheduleCtx?.organization?.parentId) relevantOrgIds.push(scheduleCtx.organization.parentId);
+
+  const itemsMeta = await prisma.materialChecklistItem.findMany({
+    where: { id: { in: itemIds } },
+    select: {
+      id: true,
+      materialId: true,
+      organizationId: true,
+      tierLevel: true,
+      completionTierLevel: true,
+      itemTitle: true,
+      pointsWeight: true,
+      material: {
+        select: {
+          organizationId: true,
+          targetGenerationId: true,
+          customizations:
+            relevantOrgIds.length > 0
+              ? {
+                  where: { organizationId: { in: relevantOrgIds } },
+                  select: {
+                    tierLevel: true,
+                    organizationId: true,
+                    excludedItemIds: true,
+                    itemOverrides: true,
+                  },
+                }
+              : false,
+        },
+      },
+    },
+  });
+
+  for (const item of itemsMeta) {
+    const isItemInOrgScope =
+      !item.organizationId ||
+      item.tierLevel === 'DAERAH' ||
+      (item.material?.organizationId && item.organizationId === item.material.organizationId) ||
+      relevantOrgIds.includes(item.organizationId);
+    if (!isItemInOrgScope) continue;
+
+    const custs = Array.isArray(item.material?.customizations) ? item.material.customizations : [];
+    const kelompokCust =
+      scheduleCtx?.tierLevel === 'KELOMPOK'
+        ? custs.find((c) => c.tierLevel === 'KELOMPOK' && c.organizationId === scheduleCtx.organizationId)
+        : undefined;
+    const desaCust =
+      scheduleCtx?.tierLevel === 'KELOMPOK' || scheduleCtx?.tierLevel === 'DESA'
+        ? custs.find(
+            (c) =>
+              c.tierLevel === 'DESA' &&
+              (scheduleCtx.tierLevel === 'DESA'
+                ? c.organizationId === scheduleCtx.organizationId
+                : c.organizationId === scheduleCtx.organization?.parentId)
+          )
+        : undefined;
+
+    const isExcluded =
+      Boolean(kelompokCust?.excludedItemIds?.includes(item.id)) ||
+      Boolean(desaCust?.excludedItemIds?.includes(item.id));
+    if (isExcluded) continue;
+
+    const desaOverride = (desaCust?.itemOverrides as Record<string, any>)?.[item.id];
+    const kelompokOverride = (kelompokCust?.itemOverrides as Record<string, any>)?.[item.id];
+    const effectiveWeight =
+      typeof kelompokOverride?.pointsWeight === 'number'
+        ? kelompokOverride.pointsWeight
+        : typeof desaOverride?.pointsWeight === 'number'
+        ? desaOverride.pointsWeight
+        : item.pointsWeight;
+    const effectiveTier =
+      kelompokOverride?.completionTierLevel || desaOverride?.completionTierLevel || item.completionTierLevel;
+
+    itemMetaMap.set(item.id, {
+      id: item.id,
+      materialId: item.materialId,
+      completionTierLevel: effectiveTier,
+      itemTitle: kelompokOverride?.itemTitle || desaOverride?.itemTitle || item.itemTitle,
+      pointsWeight: effectiveWeight ?? 10,
+      targetGenerationId: item.material?.targetGenerationId || null,
+    });
+  }
+
+  return itemMetaMap;
+}
+
+async function assertChecklistItemBelongsToScheduleScope(
+  itemMeta: AuthorizedItemMeta,
+  scheduleId: string
+): Promise<void> {
+  const schedule = await prisma.schedule.findUnique({
+    where: { id: scheduleId },
+    select: {
+      startTime: true,
+      organizationId: true,
+      plannedChecklistItemIds: true,
+      scheduleMaterials: { select: { materialId: true } },
+    },
+  });
+  if (!schedule) {
+    throw new Error('Jadwal tidak ditemukan.');
+  }
+
+  if (
+    schedule.plannedChecklistItemIds.includes(itemMeta.id) ||
+    schedule.scheduleMaterials.some((sm) => sm.materialId === itemMeta.materialId)
+  ) {
+    return;
+  }
+
+  const sessionWibDate = new Date(
+    schedule.startTime.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' })
+  );
+  const activeMonthlyTarget = await prisma.materialMonthlyTarget.findFirst({
+    where: {
+      materialId: itemMeta.materialId,
+      year: sessionWibDate.getFullYear(),
+      month: sessionWibDate.getMonth() + 1,
+      isActive: true,
+      OR: [
+        { organizationId: null },
+        { tierLevel: 'DAERAH' },
+        ...(schedule.organizationId ? [{ organizationId: schedule.organizationId }] : []),
+      ],
+    },
+    select: { id: true },
+  });
+
+  if (!activeMonthlyTarget) {
+    throw new Error('Target capaian ini tidak termasuk dalam cakupan materi jadwal pengajian ini.');
+  }
 }
 
 async function prepareAuthorizedEvaluationUpdates({
@@ -1726,84 +1918,14 @@ async function prepareAuthorizedEvaluationUpdates({
   itemMetaMap: Map<string, AuthorizedItemMeta>;
 }> {
   const allowedUpdates: TargetCapaianInput[] = [];
-  const itemMetaMap = new Map<string, AuthorizedItemMeta>();
-
   if (!updates || updates.length === 0) {
-    return { allowedUpdates, itemMetaMap };
+    return { allowedUpdates, itemMetaMap: new Map<string, AuthorizedItemMeta>() };
   }
 
-  const scheduleCtx = await prisma.schedule.findUnique({
-    where: { id: scheduleId },
-    select: {
-      tierLevel: true,
-      organizationId: true,
-      organization: { select: { parentId: true } },
-    },
-  });
-
-  const relevantOrgIds: string[] = [];
-  if (scheduleCtx?.organizationId) relevantOrgIds.push(scheduleCtx.organizationId);
-  if (scheduleCtx?.organization?.parentId) relevantOrgIds.push(scheduleCtx.organization.parentId);
-
-  const itemIds = updates.map((u) => u.checklistItemId);
-  const itemsMeta = await prisma.materialChecklistItem.findMany({
-    where: { id: { in: itemIds } },
-    select: {
-      id: true,
-      completionTierLevel: true,
-      itemTitle: true,
-      pointsWeight: true,
-      material: {
-        select: {
-          targetGenerationId: true,
-          customizations:
-            relevantOrgIds.length > 0
-              ? {
-                  where: { organizationId: { in: relevantOrgIds } },
-                  select: { tierLevel: true, organizationId: true, itemOverrides: true },
-                }
-              : false,
-        },
-      },
-    },
-  });
-
-  for (const item of itemsMeta) {
-    const custs = Array.isArray(item.material?.customizations) ? item.material.customizations : [];
-    const kelompokCust =
-      scheduleCtx?.tierLevel === 'KELOMPOK'
-        ? custs.find((c) => c.tierLevel === 'KELOMPOK' && c.organizationId === scheduleCtx.organizationId)
-        : undefined;
-    const desaCust =
-      scheduleCtx?.tierLevel === 'KELOMPOK' || scheduleCtx?.tierLevel === 'DESA'
-        ? custs.find(
-            (c) =>
-              c.tierLevel === 'DESA' &&
-              (scheduleCtx.tierLevel === 'DESA'
-                ? c.organizationId === scheduleCtx.organizationId
-                : c.organizationId === scheduleCtx.organization?.parentId)
-          )
-        : undefined;
-
-    const desaOverride = (desaCust?.itemOverrides as Record<string, any>)?.[item.id];
-    const kelompokOverride = (kelompokCust?.itemOverrides as Record<string, any>)?.[item.id];
-    const effectiveWeight =
-      typeof kelompokOverride?.pointsWeight === 'number'
-        ? kelompokOverride.pointsWeight
-        : typeof desaOverride?.pointsWeight === 'number'
-        ? desaOverride.pointsWeight
-        : item.pointsWeight;
-    const effectiveTier =
-      kelompokOverride?.completionTierLevel || desaOverride?.completionTierLevel || item.completionTierLevel;
-
-    itemMetaMap.set(item.id, {
-      id: item.id,
-      completionTierLevel: effectiveTier,
-      itemTitle: kelompokOverride?.itemTitle || desaOverride?.itemTitle || item.itemTitle,
-      pointsWeight: effectiveWeight ?? 10,
-      targetGenerationId: item.material?.targetGenerationId || null,
-    });
-  }
+  const itemMetaMap = await resolveChecklistItemMetaMap(
+    updates.map((u) => u.checklistItemId),
+    scheduleId
+  );
 
   const actorTag =
     authUserId !== effectiveUserId ? `${effectiveUserId} (actor ${authUserId})` : effectiveUserId;
@@ -2318,6 +2440,521 @@ export async function saveBulkComprehensiveEvaluation({
   return {
     success: true,
     count: uniqueStudentIds.length,
+    totalPointsDistributed,
+  };
+}
+
+function resolveRequestedCapaianStatus(update: TargetCapaianInput): ModuleProgressStatus {
+  if (update.status) {
+    return update.status;
+  }
+  if (update.isCompleted) {
+    return 'COMPLETED';
+  }
+  if (Boolean(update.teacherFeedback && update.teacherFeedback.trim() !== '')) {
+    return 'IN_PROGRESS';
+  }
+  return 'NOT_STARTED';
+}
+
+function toPrismaProgressStatus(status: ModuleProgressStatus): ChecklistProgressStatus {
+  if (status === 'COMPLETED') return ChecklistProgressStatus.COMPLETED;
+  if (status === 'IN_PROGRESS') return ChecklistProgressStatus.IN_PROGRESS;
+  return ChecklistProgressStatus.NOT_STARTED;
+}
+
+/**
+ * Menyimpan penilaian instan 1 santri × 1 capaian (dan/atau Adab & Catatan Sesi)
+ * dari Halaman Full-Screen Modul Ajar.
+ */
+export async function saveModuleSingleEvaluation(input: {
+  scheduleId: string;
+  studentId: string;
+  targetCapaianUpdate?: TargetCapaianInput;
+  studentEvaluationUpdate?: {
+    adabScore: number;
+    keaktifanScore: number;
+    teacherPrivateNote?: string | null;
+  };
+}) {
+  const validation = saveModuleSingleEvaluationSchema.safeParse(input);
+  if (!validation.success) {
+    throw new Error(formatZodError(validation.error));
+  }
+
+  const { scheduleId, studentId, targetCapaianUpdate, studentEvaluationUpdate } = validation.data;
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
+  if (!authUser || !userProfile || !effectiveUserId || userProfile.status !== 'ACTIVE') {
+    throw new Error('Tidak terautentikasi atau akun tidak aktif.');
+  }
+
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, scheduleId);
+  if (!authCheck.isAuthorized) {
+    throw new Error('Anda tidak memiliki otorisasi pengajar untuk menilai sesi jadwal ini.');
+  }
+
+  const eligibility = await resolveScheduleEligibleStudentIds([studentId], scheduleId);
+  if (!eligibility.valid) {
+    throw new Error('Santri tidak valid atau tidak termasuk cakupan jadwal pengajian ini.');
+  }
+
+  const roleCodes = userProfile.roles.map((r) => r.role) || [];
+  const canCompleteDaerah = roleCodes.includes('PJ_DAERAH') || roleCodes.includes('ADMIN_MASTER');
+  const canCompleteDesa = roleCodes.includes('PJ_DESA') || canCompleteDaerah;
+
+  let itemMeta: AuthorizedItemMeta | undefined;
+  if (targetCapaianUpdate) {
+    const itemMetaMap = await resolveChecklistItemMetaMap(
+      [targetCapaianUpdate.checklistItemId],
+      scheduleId
+    );
+    itemMeta = itemMetaMap.get(targetCapaianUpdate.checklistItemId);
+    if (!itemMeta) {
+      throw new Error('Target capaian tidak ditemukan atau tidak tersedia untuk kelas ini.');
+    }
+    await assertChecklistItemBelongsToScheduleScope(itemMeta, scheduleId);
+  }
+
+  const { netPointsDelta, updatedProgress, updatedStudentEvaluation } = await prisma.$transaction(
+    async (tx) => {
+      const now = new Date();
+      let evalSnapshot:
+        | {
+            studentId: string;
+            adabScore: number;
+            keaktifanScore: number;
+            teacherPrivateNote: string | null;
+          }
+        | undefined;
+
+      if (studentEvaluationUpdate) {
+        const cleanNote = studentEvaluationUpdate.teacherPrivateNote?.trim() || null;
+        const existingEval = await tx.studentEvaluation.findFirst({
+          where: { scheduleId, studentId },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true },
+        });
+
+        const savedEval = existingEval
+          ? await tx.studentEvaluation.update({
+              where: { id: existingEval.id },
+              data: {
+                adabScore: studentEvaluationUpdate.adabScore,
+                keaktifanScore: studentEvaluationUpdate.keaktifanScore,
+                teacherPrivateNote: cleanNote,
+              },
+              select: {
+                studentId: true,
+                adabScore: true,
+                keaktifanScore: true,
+                teacherPrivateNote: true,
+              },
+            })
+          : await tx.studentEvaluation.create({
+              data: {
+                scheduleId,
+                studentId,
+                adabScore: studentEvaluationUpdate.adabScore,
+                keaktifanScore: studentEvaluationUpdate.keaktifanScore,
+                teacherPrivateNote: cleanNote,
+              },
+              select: {
+                studentId: true,
+                adabScore: true,
+                keaktifanScore: true,
+                teacherPrivateNote: true,
+              },
+            });
+        evalSnapshot = savedEval;
+      }
+
+      let pointsDelta = 0;
+      let progressSnapshot:
+        | {
+            checklistItemId: string;
+            status: ModuleProgressStatus;
+            isCompleted: boolean;
+            score: number | null;
+            teacherFeedback: string | null;
+          }
+        | undefined;
+
+      if (itemMeta && targetCapaianUpdate) {
+        const prevProgress = await tx.materialChecklistProgress.findUnique({
+          where: {
+            checklistItemId_studentId: {
+              checklistItemId: itemMeta.id,
+              studentId,
+            },
+          },
+          select: { isCompleted: true },
+        });
+
+        const normalized = resolveChecklistProgressPayload({
+          status: resolveRequestedCapaianStatus(targetCapaianUpdate),
+          score: targetCapaianUpdate.score,
+          teacherFeedback: targetCapaianUpdate.teacherFeedback,
+          itemTitle: itemMeta.itemTitle,
+          completionTierLevel: itemMeta.completionTierLevel,
+          canCompleteDaerah,
+          canCompleteDesa,
+          wasAlreadyCompleted: Boolean(prevProgress?.isCompleted),
+        });
+
+        pointsDelta = computeNetPointsDelta({
+          wasCompleted: Boolean(prevProgress?.isCompleted),
+          nextCompleted: normalized.isCompleted,
+          pointsWeight: itemMeta.pointsWeight,
+        });
+
+        const prismaStatus = toPrismaProgressStatus(normalized.progressStatus);
+        await tx.materialChecklistProgress.upsert({
+          where: {
+            checklistItemId_studentId: {
+              checklistItemId: itemMeta.id,
+              studentId,
+            },
+          },
+          update: {
+            scheduleId,
+            score: normalized.score,
+            isCompleted: normalized.isCompleted,
+            status: prismaStatus,
+            teacherFeedback: normalized.teacherFeedback,
+            evaluatedAt: now,
+          },
+          create: {
+            checklistItemId: itemMeta.id,
+            studentId,
+            scheduleId,
+            score: normalized.score,
+            isCompleted: normalized.isCompleted,
+            status: prismaStatus,
+            teacherFeedback: normalized.teacherFeedback,
+            evaluatedAt: now,
+          },
+        });
+
+        if (pointsDelta !== 0) {
+          const currentGam = await tx.userGamification.findUnique({
+            where: { userId: studentId },
+            select: { totalPoints: true },
+          });
+          const nextTotalPoints = Math.max(0, (currentGam?.totalPoints ?? 0) + pointsDelta);
+          const { level: nextLevel } = calculateLevelInfo(nextTotalPoints);
+
+          if (currentGam) {
+            await tx.userGamification.update({
+              where: { userId: studentId },
+              data: { totalPoints: nextTotalPoints, level: nextLevel, updatedAt: now },
+            });
+          } else if (nextTotalPoints > 0) {
+            await tx.userGamification.create({
+              data: {
+                userId: studentId,
+                totalPoints: nextTotalPoints,
+                currentStreakDays: 1,
+                highestStreakDays: 1,
+                level: nextLevel,
+              },
+            });
+          }
+        }
+
+        progressSnapshot = {
+          checklistItemId: itemMeta.id,
+          status: normalized.progressStatus,
+          isCompleted: normalized.isCompleted,
+          score: normalized.score,
+          teacherFeedback: normalized.teacherFeedback,
+        };
+      }
+
+      return {
+        netPointsDelta: pointsDelta,
+        updatedProgress: progressSnapshot,
+        updatedStudentEvaluation: evalSnapshot,
+      };
+    },
+    { timeout: 10000 }
+  );
+
+  await invalidateUserProfileCache(studentId);
+  revalidateEvaluationPaths(scheduleId);
+
+  return {
+    success: true as const,
+    pointsGained: netPointsDelta,
+    updatedProgress,
+    updatedStudentEvaluation,
+  };
+}
+
+/**
+ * Menyimpan penilaian bersamaan (mode `Nilai Banyak` atau `Adab Sesi`) dari Halaman Modul Ajar.
+ * Memperbarui capaian (termasuk koreksi skor tanpa menggandakan poin) dan hanya menyentuh
+ * `StudentEvaluation` jika `studentEvaluationUpdate` dikirim secara eksplisit.
+ */
+export async function saveModuleBulkEvaluation(input: {
+  scheduleId: string;
+  studentIds: string[];
+  targetCapaianUpdate?: TargetCapaianInput;
+  studentEvaluationUpdate?: {
+    adabScore: number;
+    keaktifanScore: number;
+    teacherPrivateNote?: string | null;
+  };
+  applyToAllGenerations?: boolean;
+}) {
+  const validation = saveModuleBulkEvaluationSchema.safeParse(input);
+  if (!validation.success) {
+    throw new Error(formatZodError(validation.error));
+  }
+
+  const {
+    scheduleId,
+    studentIds,
+    targetCapaianUpdate,
+    studentEvaluationUpdate,
+    applyToAllGenerations = false,
+  } = validation.data;
+
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
+  if (!authUser || !userProfile || !effectiveUserId || userProfile.status !== 'ACTIVE') {
+    throw new Error('Tidak terautentikasi atau akun tidak aktif.');
+  }
+
+  const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, scheduleId);
+  if (!authCheck.isAuthorized) {
+    throw new Error('Anda tidak memiliki otorisasi pengajar untuk menilai sesi jadwal ini.');
+  }
+
+  const uniqueStudentIds = Array.from(new Set(studentIds));
+  const eligibility = await resolveScheduleEligibleStudentIds(uniqueStudentIds, scheduleId);
+  if (!eligibility.valid) {
+    throw new Error('Akses ditolak: Terdapat santri tidak aktif atau di luar cakupan jadwal ini.');
+  }
+
+  const roleCodes = userProfile.roles.map((r) => r.role) || [];
+  const canCompleteDaerah = roleCodes.includes('PJ_DAERAH') || roleCodes.includes('ADMIN_MASTER');
+  const canCompleteDesa = roleCodes.includes('PJ_DESA') || canCompleteDaerah;
+
+  let itemMeta: AuthorizedItemMeta | undefined;
+  let normalizedChecklist: ReturnType<typeof resolveChecklistProgressPayload> | undefined;
+  let effectiveStudentIds = uniqueStudentIds;
+  let isTierRestricted = false;
+
+  if (targetCapaianUpdate) {
+    const itemMetaMap = await resolveChecklistItemMetaMap(
+      [targetCapaianUpdate.checklistItemId],
+      scheduleId
+    );
+    itemMeta = itemMetaMap.get(targetCapaianUpdate.checklistItemId);
+    if (!itemMeta) {
+      throw new Error('Target capaian tidak ditemukan atau tidak tersedia untuk kelas ini.');
+    }
+    await assertChecklistItemBelongsToScheduleScope(itemMeta, scheduleId);
+
+    isTierRestricted = isChecklistTierRestrictedForActor({
+      completionTierLevel: itemMeta.completionTierLevel,
+      canCompleteDaerah,
+      canCompleteDesa,
+    });
+
+    normalizedChecklist = resolveChecklistProgressPayload({
+      status: resolveRequestedCapaianStatus(targetCapaianUpdate),
+      score: targetCapaianUpdate.score,
+      teacherFeedback: targetCapaianUpdate.teacherFeedback,
+      itemTitle: itemMeta.itemTitle,
+      completionTierLevel: itemMeta.completionTierLevel,
+      canCompleteDaerah,
+      canCompleteDesa,
+    });
+
+    effectiveStudentIds = uniqueStudentIds.filter((sId) =>
+      applyBulkGenerationFilter({
+        applyToAllGenerations,
+        materialGenerationId: itemMeta!.targetGenerationId,
+        studentGenerationId: eligibility.studentGenMap.get(sId) ?? null,
+      })
+    );
+
+    if (effectiveStudentIds.length === 0) {
+      throw new Error('Tidak ada santri terpilih yang termasuk sasaran jenjang capaian ini.');
+    }
+
+    if (isTierRestricted) {
+      const protectedCompletedCount = await prisma.materialChecklistProgress.count({
+        where: {
+          studentId: { in: effectiveStudentIds },
+          checklistItemId: itemMeta.id,
+          isCompleted: true,
+        },
+      });
+      if (protectedCompletedCount > 0) {
+        throw new Error(
+          `${protectedCompletedCount} santri sudah disahkan tuntas pada capaian berjenjang "${itemMeta.itemTitle}" dan tidak dapat diubah oleh peran Anda.`
+        );
+      }
+    }
+  }
+
+  const existingEvalMap = new Map<string, string>();
+  if (studentEvaluationUpdate) {
+    const existingEvals = await prisma.studentEvaluation.findMany({
+      where: { scheduleId, studentId: { in: effectiveStudentIds } },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, studentId: true },
+    });
+    existingEvals.forEach((ev) => existingEvalMap.set(ev.studentId, ev.id));
+  }
+
+  let totalPointsDistributed = 0;
+  const cleanEvalNote = studentEvaluationUpdate?.teacherPrivateNote?.trim() || null;
+  const CHUNK_SIZE = 25;
+
+  for (let i = 0; i < effectiveStudentIds.length; i += CHUNK_SIZE) {
+    const chunkIds = effectiveStudentIds.slice(i, i + CHUNK_SIZE);
+
+    const chunkPoints = await prisma.$transaction(
+      async (tx) => {
+        const now = new Date();
+        let chunkDeltaSum = 0;
+
+        if (studentEvaluationUpdate) {
+          for (const sId of chunkIds) {
+            const existingEvalId = existingEvalMap.get(sId);
+            if (existingEvalId) {
+              await tx.studentEvaluation.update({
+                where: { id: existingEvalId },
+                data: {
+                  adabScore: studentEvaluationUpdate.adabScore,
+                  keaktifanScore: studentEvaluationUpdate.keaktifanScore,
+                  teacherPrivateNote: cleanEvalNote,
+                },
+              });
+            } else {
+              await tx.studentEvaluation.create({
+                data: {
+                  scheduleId,
+                  studentId: sId,
+                  adabScore: studentEvaluationUpdate.adabScore,
+                  keaktifanScore: studentEvaluationUpdate.keaktifanScore,
+                  teacherPrivateNote: cleanEvalNote,
+                },
+              });
+            }
+          }
+        }
+
+        if (itemMeta && normalizedChecklist) {
+          const prevList = await tx.materialChecklistProgress.findMany({
+            where: {
+              studentId: { in: chunkIds },
+              checklistItemId: itemMeta.id,
+              isCompleted: true,
+            },
+            select: { studentId: true },
+          });
+          const prevCompletedSet = new Set(prevList.map((p) => p.studentId));
+          const pointsByStudent = new Map<string, number>();
+
+          const prismaStatus = toPrismaProgressStatus(normalizedChecklist.progressStatus);
+          for (const sId of chunkIds) {
+            const wasComp = prevCompletedSet.has(sId);
+            if (wasComp && isTierRestricted) {
+              throw new Error(
+                `Capaian "${itemMeta.itemTitle}" sudah disahkan oleh tingkatan berwenang dan tidak dapat diubah.`
+              );
+            }
+
+            const delta = computeNetPointsDelta({
+              wasCompleted: wasComp,
+              nextCompleted: normalizedChecklist.isCompleted,
+              pointsWeight: itemMeta.pointsWeight,
+            });
+            if (delta !== 0) {
+              pointsByStudent.set(sId, delta);
+              chunkDeltaSum += delta;
+            }
+
+            await tx.materialChecklistProgress.upsert({
+              where: {
+                checklistItemId_studentId: {
+                  checklistItemId: itemMeta.id,
+                  studentId: sId,
+                },
+              },
+              update: {
+                scheduleId,
+                score: normalizedChecklist.score,
+                isCompleted: normalizedChecklist.isCompleted,
+                status: prismaStatus,
+                teacherFeedback: normalizedChecklist.teacherFeedback,
+                evaluatedAt: now,
+              },
+              create: {
+                checklistItemId: itemMeta.id,
+                studentId: sId,
+                scheduleId,
+                score: normalizedChecklist.score,
+                isCompleted: normalizedChecklist.isCompleted,
+                status: prismaStatus,
+                teacherFeedback: normalizedChecklist.teacherFeedback,
+                evaluatedAt: now,
+              },
+            });
+          }
+
+          if (pointsByStudent.size > 0) {
+            const studentsWithDelta = Array.from(pointsByStudent.keys());
+            const existingGams = await tx.userGamification.findMany({
+              where: { userId: { in: studentsWithDelta } },
+              select: { userId: true, totalPoints: true },
+            });
+            const gamMap = new Map(existingGams.map((g) => [g.userId, g.totalPoints]));
+
+            for (const sId of studentsWithDelta) {
+              const delta = pointsByStudent.get(sId) ?? 0;
+              const existingTotal = gamMap.get(sId);
+              const nextTotal = Math.max(0, (existingTotal ?? 0) + delta);
+              const { level: nextLevel } = calculateLevelInfo(nextTotal);
+
+              if (existingTotal !== undefined) {
+                await tx.userGamification.update({
+                  where: { userId: sId },
+                  data: { totalPoints: nextTotal, level: nextLevel, updatedAt: now },
+                });
+              } else if (nextTotal > 0) {
+                await tx.userGamification.create({
+                  data: {
+                    userId: sId,
+                    totalPoints: nextTotal,
+                    currentStreakDays: 1,
+                    highestStreakDays: 1,
+                    level: nextLevel,
+                  },
+                });
+              }
+            }
+          }
+        }
+
+        return chunkDeltaSum;
+      },
+      { timeout: 15000 }
+    );
+
+    totalPointsDistributed += chunkPoints;
+  }
+
+  await invalidateUserProfileCache(...effectiveStudentIds);
+  revalidateEvaluationPaths(scheduleId);
+
+  return {
+    success: true as const,
+    updatedStudentIds: effectiveStudentIds,
+    skippedOutOfGenCount: uniqueStudentIds.length - effectiveStudentIds.length,
     totalPointsDistributed,
   };
 }
@@ -3023,8 +3660,8 @@ export async function updateTeachingSummaryNotes({
   }
 
   const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
-  if (!authUser || !userProfile || !effectiveUserId) {
-    throw new Error('Tidak terautentikasi');
+  if (!authUser || !userProfile || !effectiveUserId || userProfile.status !== 'ACTIVE') {
+    throw new Error('Tidak terautentikasi atau akun tidak aktif.');
   }
 
   const authCheck = await checkTeacherScheduleAuthorization(effectiveUserId, scheduleId);
@@ -3045,6 +3682,7 @@ export async function updateTeachingSummaryNotes({
 
   revalidatePath('/presensi');
   revalidatePath(`/jadwal/${scheduleId}`);
+  revalidatePath(`/jadwal/${scheduleId}/modul`);
 
   return { success: true, teachingSummaryNotes: schedule.teachingSummaryNotes };
 }
