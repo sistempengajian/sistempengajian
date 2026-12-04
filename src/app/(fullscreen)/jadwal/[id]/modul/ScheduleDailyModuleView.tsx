@@ -10,6 +10,7 @@ import {
   Check,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
   ClipboardCheck,
   ExternalLink,
   FileText,
@@ -474,21 +475,21 @@ export default function ScheduleDailyModuleView({
     }
   };
 
-  const showNotesStrip = Boolean(teacherBroadcastNote || teachingSummaryNotes.trim() || canEvaluate);
+  const showNotesStrip = Boolean(teacherBroadcastNote || teachingSummaryNotes.trim());
 
   return (
-    <div className="min-h-screen bg-slate-50/75 text-slate-900 pb-8">
-      {/* Header Minimalis Pengganti Navbar & AppHeader (Tetap 2 Kontrol Kanan) */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-[0_6px_20px_-12px_rgba(15,23,42,0.12)]">
-        <div className="max-w-6xl mx-auto px-2.5 sm:px-4 h-14 flex items-center justify-between gap-2.5">
+    <div className="min-h-screen bg-slate-100/80 text-slate-900 pb-8">
+      {/* Header Minimalis Pengganti Navbar & AppHeader (Ikon Kembali + Maks 2 Kontrol Kanan) */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/85 shadow-[0_6px_20px_-14px_rgba(15,23,42,0.14)]">
+        <div className="max-w-6xl mx-auto px-2.5 sm:px-4 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
             <Link
               href={`/jadwal/${scheduleId}`}
-              className="h-9 px-2.5 sm:px-3 rounded-full bg-slate-100/95 hover:bg-slate-200/85 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 active:scale-95"
+              className="w-9 h-9 rounded-full bg-slate-100/95 hover:bg-slate-200/90 text-slate-700 inline-flex items-center justify-center transition-colors shrink-0 active:scale-95"
               title="Kembali ke Rincian Jadwal"
+              aria-label="Kembali ke Rincian Jadwal"
             >
-              <ArrowLeft className="w-4 h-4 shrink-0" />
-              <span>Kembali</span>
+              <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
             </Link>
 
             <div className="min-w-0 flex-1">
@@ -501,26 +502,27 @@ export default function ScheduleDailyModuleView({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               type="button"
               onClick={handleRefresh}
               disabled={isRefreshing}
               aria-label="Segarkan data modul"
               title="Segarkan progres terbaru"
-              className="w-9 h-9 rounded-full border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-600 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60 active:scale-95"
+              className="w-9 h-9 rounded-full hover:bg-slate-100 text-slate-500 hover:text-slate-800 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60 active:scale-95"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+                className={`w-4 h-4 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`}
               />
             </button>
 
             <Link
               href={`/presensi?scheduleId=${scheduleId}`}
-              className="h-9 px-3 rounded-full bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs active:scale-95"
+              className="h-9 px-3 sm:px-3.5 rounded-full bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs active:scale-95"
               title="Buka lembar presensi & jurnal penilaian lengkap"
             >
-              <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+              <ClipboardCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Jurnal</span>
             </Link>
           </div>
@@ -529,161 +531,234 @@ export default function ScheduleDailyModuleView({
 
       {/* Konten Utama (Luas, Ringkas, Clean, Padding Tipis) */}
       <main className="max-w-6xl mx-auto px-2.5 sm:px-4 pt-3 sm:pt-4 space-y-3">
-        {/* Toolbar Ringkas Filter + Aksi Adab Sesi + Legend */}
-        {cards.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-              <div
-                role="group"
-                aria-label="Filter status santri"
-                className="inline-flex items-center p-0.5 rounded-full bg-white border border-slate-200/90 shadow-2xs"
-              >
-                <button
-                  type="button"
-                  onClick={() => setCapsuleFilter('ALL')}
-                  className={`min-h-[30px] px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                    capsuleFilter === 'ALL'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+        {/* Toolbar Terpadu: Baris 1 Filter Status & Jenjang, Baris 2 Adab/Estafet & Legend di Mobile (Sejajar di Desktop) */}
+        {(cards.length > 0 || canEvaluate) && (
+          <div
+            role="toolbar"
+            aria-label="Kontrol dan filter capaian modul"
+            className="rounded-2xl bg-white border border-slate-200/90 shadow-[0_4px_14px_-6px_rgba(15,23,42,0.08)] p-2 sm:px-3 sm:py-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+          >
+            {cards.length > 0 && (
+              <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0">
+                <div
+                  role="group"
+                  aria-label="Filter status santri"
+                  className="inline-flex items-center p-0.5 rounded-full bg-slate-100/90 border border-slate-200/70 shrink-0"
                 >
-                  Semua
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCapsuleFilter('UNACHIEVED')}
-                  className={`min-h-[30px] px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                    capsuleFilter === 'UNACHIEVED'
-                      ? 'bg-slate-700 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Belum
-                </button>
-                {hasAttendanceSession && (
                   <button
                     type="button"
-                    onClick={() => setCapsuleFilter('PRESENT_ONLY')}
-                    className={`min-h-[30px] px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                      capsuleFilter === 'PRESENT_ONLY'
-                        ? 'bg-teal-600 text-white'
+                    aria-pressed={capsuleFilter === 'ALL'}
+                    onClick={() => setCapsuleFilter('ALL')}
+                    className={`min-h-[28px] sm:min-h-[30px] px-2.5 sm:px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      capsuleFilter === 'ALL'
+                        ? 'bg-slate-900 text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Hadir
+                    Semua
                   </button>
-                )}
-              </div>
-
-              {generationOptions.length > 1 && (
-                <div className="flex items-center gap-1 overflow-x-auto tab-scrollbar">
                   <button
                     type="button"
-                    onClick={() => setSelectedGenerationId('ALL')}
-                    className={`min-h-[30px] shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
-                      selectedGenerationId === 'ALL'
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    aria-pressed={capsuleFilter === 'UNACHIEVED'}
+                    onClick={() => setCapsuleFilter('UNACHIEVED')}
+                    className={`min-h-[28px] sm:min-h-[30px] px-2.5 sm:px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      capsuleFilter === 'UNACHIEVED'
+                        ? 'bg-slate-700 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Semua Jenjang
+                    Belum
                   </button>
-                  {generationOptions.map((gen) => (
+                  {hasAttendanceSession && (
                     <button
-                      key={gen.id}
                       type="button"
-                      onClick={() => setSelectedGenerationId(gen.id)}
-                      className={`min-h-[30px] shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
-                        selectedGenerationId === gen.id
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      aria-pressed={capsuleFilter === 'PRESENT_ONLY'}
+                      onClick={() => setCapsuleFilter('PRESENT_ONLY')}
+                      className={`min-h-[28px] sm:min-h-[30px] px-2.5 sm:px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        capsuleFilter === 'PRESENT_ONLY'
+                          ? 'bg-teal-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      {gen.name}
+                      Hadir
                     </button>
-                  ))}
+                  )}
+                </div>
+
+                {generationOptions.length > 1 && (
+                  <>
+                    {/* Mobile: Dropdown Ringkas Pilih Jenjang agar 1 baris rapi tanpa wrap */}
+                    <div className="relative sm:hidden min-w-0 max-w-[155px]">
+                      <select
+                        value={selectedGenerationId}
+                        onChange={(e) => setSelectedGenerationId(e.target.value)}
+                        aria-label="Filter jenjang santri"
+                        className={`w-full min-h-[32px] appearance-none rounded-full border pl-2.5 pr-7 py-1 text-xs font-semibold truncate transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                          selectedGenerationId !== 'ALL'
+                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200/90'
+                            : 'bg-slate-100/90 text-slate-700 border-slate-200/80'
+                        }`}
+                      >
+                        <option value="ALL">Semua Jenjang</option>
+                        {generationOptions.map((gen) => (
+                          <option key={gen.id} value={gen.id}>
+                            {gen.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        aria-hidden="true"
+                        className={`w-3.5 h-3.5 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 ${
+                          selectedGenerationId !== 'ALL' ? 'text-indigo-600' : 'text-slate-500'
+                        }`}
+                      />
+                    </div>
+
+                    {/* Desktop/Tablet: Pill Jenjang 1-Klik */}
+                    <div
+                      role="group"
+                      aria-label="Filter jenjang santri"
+                      className="hidden sm:flex items-center gap-1 flex-wrap"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={selectedGenerationId === 'ALL'}
+                        onClick={() => setSelectedGenerationId('ALL')}
+                        className={`min-h-[30px] shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                          selectedGenerationId === 'ALL'
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-slate-50 text-slate-600 border-slate-200/90 hover:bg-slate-100'
+                        }`}
+                      >
+                        Semua Jenjang
+                      </button>
+                      {generationOptions.map((gen) => (
+                        <button
+                          key={gen.id}
+                          type="button"
+                          aria-pressed={selectedGenerationId === gen.id}
+                          onClick={() => setSelectedGenerationId(gen.id)}
+                          className={`min-h-[30px] shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                            selectedGenerationId === gen.id
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-slate-50 text-slate-600 border-slate-200/90 hover:bg-slate-100'
+                          }`}
+                        >
+                          {gen.name}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div
+              className={`flex flex-wrap items-center justify-between sm:justify-end gap-x-2 gap-y-1.5 ${
+                cards.length > 0 ? 'pt-2 border-t border-slate-100 sm:pt-0 sm:border-t-0' : ''
+              }`}
+            >
+              {canEvaluate && (
+                <div
+                  role="group"
+                  aria-label="Aksi sesi"
+                  className="flex items-center gap-1.5 shrink-0 sm:order-3"
+                >
+                  {cohortStudents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdabModalError(null);
+                        setIsAdabModalOpen(true);
+                      }}
+                      className="min-h-[30px] px-2.5 sm:px-3 py-1 rounded-full bg-indigo-50/90 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer active:scale-95"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Adab Sesi</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHandoverModalError(null);
+                      setIsHandoverModalOpen(true);
+                    }}
+                    title={
+                      teachingSummaryNotes.trim()
+                        ? 'Ubah catatan estafet mengajar'
+                        : 'Tulis catatan estafet mengajar'
+                    }
+                    className={`min-h-[30px] px-2.5 sm:px-3 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer active:scale-95 ${
+                      teachingSummaryNotes.trim()
+                        ? 'bg-amber-50 hover:bg-amber-100/90 text-amber-900 border-amber-300/90'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200/95'
+                    }`}
+                  >
+                    <NotebookPen className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+                    <span>Estafet</span>
+                    {teachingSummaryNotes.trim() && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
                 </div>
               )}
 
-              {canEvaluate && cohortStudents.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAdabModalError(null);
-                    setIsAdabModalOpen(true);
-                  }}
-                  className="min-h-[30px] px-3 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer active:scale-95"
-                >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span>Adab Sesi</span>
-                </button>
+              {canEvaluate && cards.length > 0 && (
+                <span
+                  role="separator"
+                  aria-orientation="vertical"
+                  className="hidden sm:inline-block w-px h-4 bg-slate-200 sm:order-2"
+                />
               )}
-            </div>
 
-            <div className="flex items-center gap-2.5 text-[11px] sm:text-xs text-slate-500 px-1 shrink-0">
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-slate-200 border border-slate-300 inline-block" />
-                <span>Belum</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-300 border border-amber-400 inline-block" />
-                <span>Proses</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" />
-                <span>Tuntas</span>
-              </span>
+              {cards.length > 0 && (
+                <div className="flex items-center gap-2 sm:gap-2.5 text-[11px] sm:text-xs text-slate-500 shrink-0 ml-auto sm:ml-0 sm:order-1">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full bg-slate-200 border border-slate-300 inline-block" />
+                    <span>Belum</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full bg-amber-300 border border-amber-400 inline-block" />
+                    <span>Proses</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full bg-emerald-500 inline-block" />
+                    <span>Tuntas</span>
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        {/* Strip Ringkas Catatan Persiapan & Estafet Mengajar */}
+        {/* Strip Info Tenang Catatan Persiapan & Estafet Mengajar */}
         {showNotesStrip && (
-          <div className="rounded-xl bg-amber-50/90 border border-amber-200/80 px-3 py-2 text-xs text-amber-950 flex items-start justify-between gap-2.5">
-            <div className="flex items-start gap-2 min-w-0">
-              <FileText className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-              <div className="min-w-0 space-y-1">
-                {teacherBroadcastNote && (
-                  <p className="text-amber-900 leading-relaxed whitespace-pre-line">
-                    <strong className="text-amber-950">Catatan Persiapan:</strong>{' '}
-                    {teacherBroadcastNote}
-                  </p>
-                )}
-                {teachingSummaryNotes.trim() ? (
-                  <p className="text-teal-900 leading-relaxed whitespace-pre-line">
-                    <strong className="text-teal-950">Estafet Sesi:</strong>{' '}
-                    {teachingSummaryNotes}
-                  </p>
-                ) : (
-                  !teacherBroadcastNote &&
-                  canEvaluate && (
-                    <p className="text-amber-900/85">
-                      Catatan estafet mengajar untuk pengajar berikutnya belum diisi.
-                    </p>
-                  )
-                )}
-              </div>
+          <div className="rounded-xl bg-amber-50/90 border border-amber-200/80 px-3.5 py-2.5 text-xs text-amber-950 flex items-start gap-2.5 shadow-[0_2px_10px_-4px_rgba(180,83,9,0.10)]">
+            <FileText className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-1">
+              {teacherBroadcastNote && (
+                <p className="text-amber-900 leading-relaxed whitespace-pre-line">
+                  <strong className="text-amber-950">Catatan Persiapan:</strong>{' '}
+                  {teacherBroadcastNote}
+                </p>
+              )}
+              {teachingSummaryNotes.trim() && (
+                <p className="text-teal-900 leading-relaxed whitespace-pre-line">
+                  <strong className="text-teal-950">Estafet Sesi:</strong>{' '}
+                  {teachingSummaryNotes}
+                </p>
+              )}
             </div>
-
-            {canEvaluate && (
-              <button
-                type="button"
-                onClick={() => {
-                  setHandoverModalError(null);
-                  setIsHandoverModalOpen(true);
-                }}
-                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white/95 hover:bg-white border border-amber-200 text-amber-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
-              >
-                <NotebookPen className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span>{teachingSummaryNotes.trim() ? 'Ubah Estafet' : '+ Estafet'}</span>
-              </button>
-            )}
           </div>
         )}
 
         {/* Daftar Capaian Prioritas Hari Ini */}
         {filteredCards.length > 0 ? (
-          <div className="space-y-3">
+          <div className="space-y-3.5 sm:space-y-4">
             {filteredCards.map((card, index) => {
               const totalStudents = card.students.length;
               const achievedCount = card.students.filter((s) => s.isCompleted).length;
@@ -710,181 +785,153 @@ export default function ScheduleDailyModuleView({
                 });
 
               const isBulkModeForCard = canEvaluate && bulkCardId === card.checklistItemId;
-              const presentUnachievedVisibleIds = visibleStudents
-                .filter(
-                  (st) =>
-                    !st.isCompleted &&
-                    (st.attendanceStatus === 'HADIR' || st.attendanceStatus === 'TERLAMBAT')
-                )
-                .map((st) => st.studentId);
 
               return (
                 <article
                   key={card.checklistItemId}
-                  className={`bg-white rounded-2xl border shadow-2xs overflow-hidden transition-colors ${
+                  className={`bg-white rounded-2xl border overflow-hidden transition-all ${
                     isBulkModeForCard
-                      ? 'border-teal-500 ring-2 ring-teal-500/20'
-                      : 'border-slate-200/85'
+                      ? 'border-teal-500 ring-2 ring-teal-500/20 shadow-[0_8px_28px_-6px_rgba(13,148,136,0.16),0_2px_6px_-2px_rgba(15,23,42,0.06)]'
+                      : 'border-slate-200/90 shadow-[0_6px_22px_-6px_rgba(15,23,42,0.10),0_2px_6px_-2px_rgba(15,23,42,0.05)]'
                   }`}
                 >
-                  {/* Informasi Materi, Capaian & Deskripsi */}
-                  <div className="p-3.5 sm:p-4 space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-[11px] font-bold shrink-0 tabular-nums">
-                          #{index + 1}
-                        </span>
-                        <span className="font-semibold text-slate-700 truncate">
-                          {card.materialTitle}
-                        </span>
-                        {card.generationName && (
-                          <span className="text-slate-400 shrink-0 hidden sm:inline">
-                            · {card.generationName}
-                          </span>
+                  {/* Header Kartu Bersih (#index + Nama Materi + Jenjang saja, tanpa tombol aksi) */}
+                  <div className="px-4 py-2.5 bg-slate-50/75 border-b border-slate-200/70 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white text-[11px] font-bold shrink-0 tabular-nums">
+                        #{index + 1}
+                      </span>
+                      <span className="font-semibold text-slate-700 truncate">
+                        {card.materialTitle}
+                      </span>
+                    </div>
+
+                    {card.generationName && (
+                      <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200/90 text-slate-600 text-[11px] font-semibold shrink-0">
+                        {card.generationName}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Opsi 2: Split 2 Kolom di Desktop (1 Kolom di Mobile) */}
+                  <div className="lg:grid lg:grid-cols-12">
+                    {/* Kolom Kiri (5/12): Capaian, Deskripsi, E-Kitab, Catatan Materi, Progres */}
+                    <div className="lg:col-span-5 p-4 flex flex-col justify-between gap-3.5">
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
+                            {card.itemTitle}
+                          </h2>
+                          {card.isTierLockedForTeacher && card.tierRestrictionLabel && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold">
+                              <Lock className="w-3 h-3 shrink-0" />
+                              <span>{card.tierRestrictionLabel}</span>
+                            </span>
+                          )}
+                        </div>
+                        {(card.description || card.materialDescription) && (
+                          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+                            {card.description || card.materialDescription}
+                          </p>
+                        )}
+                        {card.materialFileUrl && (
+                          <div className="pt-0.5">
+                            <a
+                              href={card.materialFileUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50/90 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-xs font-semibold transition-colors"
+                            >
+                              <BookOpen className="w-3 h-3 shrink-0" />
+                              <span>E-Kitab</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
+                          </div>
+                        )}
+                        {card.materialNotes && (
+                          <p className="text-xs text-amber-800 bg-amber-50/80 border border-amber-200/75 rounded-lg px-2.5 py-1.5 leading-relaxed whitespace-pre-line">
+                            <strong>Catatan Materi:</strong> {card.materialNotes}
+                          </p>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {card.materialFileUrl && (
-                          <a
-                            href={card.materialFileUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 hover:underline shrink-0"
-                          >
-                            <span>E-Kitab</span>
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                          </a>
-                        )}
-                        {totalStudents > 0 && (
-                          <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md tabular-nums">
+                      {totalStudents > 0 && (
+                        <div className="flex items-center gap-2.5 pt-1">
+                          <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="text-xs font-bold text-slate-700 tabular-nums shrink-0">
                             {achievedCount}/{totalStudents}
                           </span>
-                        )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Kolom Kanan (7/12): Sub-header Santri Target + Pilih Banyak + Kapsul */}
+                    <div className="lg:col-span-7 bg-slate-50/60 border-t lg:border-t-0 lg:border-l border-slate-200/75 p-4 flex flex-col gap-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                          <span>Santri Target</span>
+                          <span className="px-1.5 py-0.5 rounded-full bg-slate-200/75 text-slate-700 text-[11px] font-bold tabular-nums">
+                            {visibleStudents.length}
+                          </span>
+                          {isBulkModeForCard && (
+                            <span className="text-teal-700 font-bold tabular-nums">
+                              · {bulkSelectedStudentIds.length} dipilih
+                            </span>
+                          )}
+                        </div>
+
                         {canEvaluate && totalStudents > 0 && (
                           <button
                             type="button"
                             onClick={() => toggleBulkCardMode(card.checklistItemId)}
-                            className={`min-h-[30px] px-2.5 py-1 rounded-full text-xs font-bold border inline-flex items-center gap-1 transition-colors cursor-pointer active:scale-95 ${
+                            className={`min-h-[30px] px-2.5 py-1 rounded-full text-xs font-bold border inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 active:scale-95 ${
                               isBulkModeForCard
                                 ? 'bg-teal-600 text-white border-teal-600'
-                                : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                                : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200/90 shadow-2xs'
                             }`}
                           >
                             <CheckSquare className="w-3.5 h-3.5 shrink-0" />
-                            <span>{isBulkModeForCard ? 'Tutup Pilih' : 'Nilai Banyak'}</span>
+                            <span>{isBulkModeForCard ? 'Selesai Pilih' : 'Pilih Banyak'}</span>
                           </button>
                         )}
                       </div>
-                    </div>
 
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
-                          {card.itemTitle}
-                        </h2>
-                        {card.isTierLockedForTeacher && card.tierRestrictionLabel && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-xs font-semibold">
-                            <Lock className="w-3 h-3 shrink-0" />
-                            <span>{card.tierRestrictionLabel}</span>
+                      {totalStudents === 0 ? (
+                        <p className="text-xs text-slate-500">
+                          Tidak ada santri aktif pada jenjang sasaran capaian ini.
+                        </p>
+                      ) : visibleStudents.length === 0 ? (
+                        <p className="text-xs text-emerald-700 font-semibold inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>
+                            {capsuleFilter === 'UNACHIEVED'
+                              ? 'Semua santri sasaran sudah mencapai target ini.'
+                              : 'Tidak ada santri hadir yang sesuai filter pada capaian ini.'}
                           </span>
-                        )}
-                      </div>
-                      {(card.description || card.materialDescription) && (
-                        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">
-                          {card.description || card.materialDescription}
                         </p>
-                      )}
-                      {card.materialNotes && (
-                        <p className="text-xs text-amber-800 bg-amber-50/75 border border-amber-200/70 rounded-lg px-2.5 py-1.5 leading-relaxed whitespace-pre-line">
-                          <strong>Catatan Materi:</strong> {card.materialNotes}
-                        </p>
-                      )}
-                    </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {visibleStudents.map((st) => {
+                            const isPresent =
+                              st.attendanceStatus === 'HADIR' ||
+                              st.attendanceStatus === 'TERLAMBAT';
+                            const isBulkSelected =
+                              isBulkModeForCard && bulkSelectedStudentIds.includes(st.studentId);
 
-                    {totalStudents > 0 && (
-                      <div className="w-full h-1 rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-emerald-500 transition-all duration-300"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Strip Pintasan Pilih Cepat saat Mode Nilai Banyak Aktif */}
-                  {isBulkModeForCard && (
-                    <div className="px-3.5 py-2 sm:px-4 bg-teal-50/85 border-t border-teal-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-teal-950 tabular-nums">
-                        Ketuk nama santri untuk memilih serentak ({bulkSelectedStudentIds.length} dipilih)
-                      </span>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {hasAttendanceSession && presentUnachievedVisibleIds.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setBulkSelectedStudentIds(presentUnachievedVisibleIds)}
-                            className="px-2.5 py-1 rounded-full bg-teal-600 hover:bg-teal-700 text-white font-semibold cursor-pointer"
-                          >
-                            Pilih Hadir &amp; Belum ({presentUnachievedVisibleIds.length})
-                          </button>
-                        )}
-                        {visibleStudents.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setBulkSelectedStudentIds(visibleStudents.map((st) => st.studentId))
-                            }
-                            className="px-2.5 py-1 rounded-full bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold cursor-pointer"
-                          >
-                            Semua Tampil ({visibleStudents.length})
-                          </button>
-                        )}
-                        {bulkSelectedStudentIds.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setBulkSelectedStudentIds([])}
-                            className="px-2.5 py-1 rounded-full bg-white hover:bg-slate-50 text-slate-500 border border-slate-200 font-semibold cursor-pointer"
-                          >
-                            Kosongkan
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Kapsul Nama Panggilan Santri Target */}
-                  <div className="px-3.5 py-3 sm:px-4 bg-slate-50/45 border-t border-slate-100">
-                    {totalStudents === 0 ? (
-                      <p className="text-xs text-slate-500">
-                        Tidak ada santri aktif pada jenjang sasaran capaian ini.
-                      </p>
-                    ) : visibleStudents.length === 0 ? (
-                      <p className="text-xs text-emerald-700 font-semibold inline-flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>
-                          {capsuleFilter === 'UNACHIEVED'
-                            ? 'Semua santri sasaran sudah mencapai target ini.'
-                            : 'Tidak ada santri hadir yang sesuai filter pada capaian ini.'}
-                        </span>
-                      </p>
-                    ) : (
-                      <div className="flex flex-wrap gap-1.5">
-                        {visibleStudents.map((st) => {
-                          const isPresent =
-                            st.attendanceStatus === 'HADIR' ||
-                            st.attendanceStatus === 'TERLAMBAT';
-                          const isBulkSelected =
-                            isBulkModeForCard && bulkSelectedStudentIds.includes(st.studentId);
-
-                          const capsuleClasses = `inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs sm:text-sm font-medium border transition-colors ${
-                            isBulkSelected
-                              ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
-                              : st.isCompleted
-                                ? 'bg-emerald-100/85 text-emerald-900 border-emerald-200/90'
-                                : st.isInProgress
-                                  ? 'bg-amber-50 text-amber-950 border-amber-300'
-                                  : 'bg-white text-slate-800 border-slate-200/90'
-                          }`;
+                            const capsuleClasses = `inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs sm:text-sm font-medium border shadow-2xs transition-colors ${
+                              isBulkSelected
+                                ? 'bg-teal-600 text-white border-teal-700'
+                                : st.isCompleted
+                                  ? 'bg-emerald-100/90 text-emerald-900 border-emerald-200/90'
+                                  : st.isInProgress
+                                    ? 'bg-amber-50 text-amber-950 border-amber-300'
+                                    : 'bg-white text-slate-800 border-slate-200/95'
+                            }`;
 
                           const innerContent = (
                             <>
@@ -955,8 +1002,9 @@ export default function ScheduleDailyModuleView({
                             </button>
                           );
                         })}
-                      </div>
-                    )}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Footer Aksi Kartu untuk Mode Nilai Banyak (Opsi 1 -> Lanjut ke Bottom Sheet) */}
@@ -994,7 +1042,7 @@ export default function ScheduleDailyModuleView({
             })}
           </div>
         ) : (
-          <div className="bg-white rounded-2xl border border-slate-200/85 p-6 sm:p-10 text-center space-y-3 shadow-2xs">
+          <div className="bg-white rounded-2xl border border-slate-200/90 p-6 sm:p-10 text-center space-y-3 shadow-[0_6px_22px_-6px_rgba(15,23,42,0.10),0_2px_6px_-2px_rgba(15,23,42,0.05)]">
             <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 border border-indigo-200/80 flex items-center justify-center mx-auto">
               <Sparkles className="w-5 h-5" />
             </div>

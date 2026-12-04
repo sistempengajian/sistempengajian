@@ -941,7 +941,7 @@ export default function ScheduleDetailView({
   return (
     <PageContainer variant="medium" className="space-y-4 animate-fade-in">
       {/* 1. Minimal Single-Line Breadcrumb Topbar */}
-      <div className="flex items-center gap-2 text-xs pr-12 sm:pr-0 min-w-0">
+      <div className="flex items-center gap-2 text-xs pr-14 sm:pr-16 xl:pr-0 min-w-0">
         <Link
           href="/jadwal"
           className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-slate-700 hover:text-slate-900 bg-white/90 backdrop-blur-md hover:bg-white border border-white/90 transition-all active:scale-95 shadow-[0_6px_16px_-6px_rgba(15,23,42,0.10)] shrink-0"
@@ -1027,7 +1027,7 @@ export default function ScheduleDetailView({
       )}
 
       {/* 2. Decluttered Hero Header Card (z-20 agar dropdown selalu di atas section di bawahnya) */}
-      <section className="relative z-20 rounded-3xl bg-white/90 backdrop-blur-md border border-white/90 p-4 sm:p-6 shadow-[0_12px_30px_-8px_rgba(15,23,42,0.08)] space-y-4">
+      <section className="relative z-20 rounded-3xl bg-white/90 backdrop-blur-md border border-white/90 p-4 sm:p-6 shadow-[0_6px_22px_-6px_rgba(15,23,42,0.10),0_2px_6px_-2px_rgba(15,23,42,0.05)] space-y-4">
         {/* Top Row: Interactive Status Pill + Scope Chip + Overflow Menu (⋯) */}
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -1412,7 +1412,7 @@ export default function ScheduleDetailView({
       </section>
 
       {/* 3. Compact 1-Row Attendance Strip */}
-      <section className="rounded-2xl bg-white/90 backdrop-blur-md border border-white/90 px-4 py-3 shadow-[0_8px_22px_-8px_rgba(15,23,42,0.06)] space-y-2">
+      <section className="rounded-2xl bg-white/90 backdrop-blur-md border border-white/90 px-4 py-3 shadow-[0_6px_22px_-6px_rgba(15,23,42,0.10),0_2px_6px_-2px_rgba(15,23,42,0.05)] space-y-2">
         {isSyncingRoleView ? (
           <div className="space-y-2 animate-pulse">
             <div className="flex items-center justify-between gap-2 text-xs">
@@ -1543,7 +1543,7 @@ export default function ScheduleDetailView({
       <div
         role="tablist"
         aria-label="Navigasi rincian jadwal"
-        className="flex items-center gap-1 p-1.5 rounded-2xl bg-white/90 backdrop-blur-md border border-white/90 shadow-[0_6px_18px_-6px_rgba(15,23,42,0.06)] overflow-x-auto tab-scrollbar"
+        className="flex items-center gap-1 p-1.5 rounded-2xl bg-white/90 backdrop-blur-md border border-white/90 shadow-[0_4px_14px_-6px_rgba(15,23,42,0.08)] overflow-x-auto tab-scrollbar"
       >
         <button
           type="button"
@@ -1622,7 +1622,7 @@ export default function ScheduleDetailView({
         )}
 
         {activeTab === 'tim' && (
-          <section className="rounded-3xl bg-white/90 backdrop-blur-md border border-white/90 shadow-[0_10px_28px_-8px_rgba(15,23,42,0.08)] divide-y divide-slate-100">
+          <section className="rounded-3xl bg-white/90 backdrop-blur-md border border-white/90 shadow-[0_6px_22px_-6px_rgba(15,23,42,0.10),0_2px_6px_-2px_rgba(15,23,42,0.05)] divide-y divide-slate-100">
             {/* Tim Pengajar & Badal */}
             <div className="p-4 sm:p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1755,7 +1755,7 @@ export default function ScheduleDetailView({
         )}
 
         {activeTab === 'info' && (
-          <section className="rounded-3xl bg-white/90 backdrop-blur-md border border-white/90 shadow-[0_10px_28px_-8px_rgba(15,23,42,0.08)] divide-y divide-slate-100 text-xs">
+          <section className="rounded-3xl bg-white/90 backdrop-blur-md border border-white/90 shadow-[0_6px_22px_-6px_rgba(15,23,42,0.10),0_2px_6px_-2px_rgba(15,23,42,0.05)] divide-y divide-slate-100 text-xs">
             <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4">
               <span className="text-slate-500 font-medium inline-flex items-center gap-1.5">
                 <Building2 className={`w-3.5 h-3.5 ${accent.iconText}`} />
