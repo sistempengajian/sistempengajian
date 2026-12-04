@@ -66,6 +66,73 @@ export interface FilteredTargetClassItem {
   totalStudents: number;
 }
 
+export type StudentSessionAttendanceStatus =
+  | 'HADIR'
+  | 'TERLAMBAT'
+  | 'SAKIT'
+  | 'IZIN'
+  | 'ALPA'
+  | 'BELUM_ABSEN';
+
+export interface ScheduleClassStudentRow {
+  studentId: string;
+  fullName: string;
+  displayName: string;
+  nickname: string | null;
+  gender: 'MALE' | 'FEMALE';
+  generationName: string | null;
+  attendanceStatus?: StudentSessionAttendanceStatus;
+  pendingAbsenceType?: 'SAKIT' | 'IZIN' | null;
+  isSelfOrChild?: boolean;
+}
+
+export interface ScheduleClassStudentsResult {
+  targetKey: string;
+  students: ScheduleClassStudentRow[];
+  canSeeAttendance: boolean;
+}
+
+export interface MaterialStudentItemStatus {
+  studentId: string;
+  fullName: string;
+  displayName: string;
+  nickname: string | null;
+  className: string | null;
+  generationId: string | null;
+  generationName: string | null;
+  attendanceStatus: StudentSessionAttendanceStatus;
+  isCompleted: boolean;
+  status: 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED';
+  score: number | null;
+  feedbackTags: string[];
+  teacherFeedback: string | null;
+}
+
+export interface MaterialStudentTargetSummary {
+  studentId: string;
+  fullName: string;
+  displayName: string;
+  nickname: string | null;
+  className: string | null;
+  generationId: string | null;
+  generationName: string | null;
+  attendanceStatus: StudentSessionAttendanceStatus;
+  completedCount: number;
+  inProgressCount: number;
+  totalCount: number;
+  percentage: number;
+  averageScore: number;
+  status: 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED';
+}
+
+export interface ScheduleMaterialStudentTargetsResult {
+  materialId: string;
+  materialTitle: string;
+  totalTargetStudents: number;
+  studentsSummary: MaterialStudentTargetSummary[];
+  checklistStudentTargets: Record<string, MaterialStudentItemStatus[]>;
+}
+
 export interface ScheduleProgressData {
   mode: 'COLLECTIVE' | 'PERSONAL';
   totalTargetStudents?: number;
@@ -91,6 +158,7 @@ export interface ScheduleRolePermissions {
     canRequestBadal: boolean;
     canBroadcast: boolean;
     canOpenPresensi: boolean;
+    canOpenLessonPlan: boolean;
   };
   teacher: {
     canEdit: boolean;
@@ -122,6 +190,7 @@ export interface DetailAccentTokens {
   primaryRing: string;
   outlinePill: string;
   accordionActive: string;
+  stickyAccent: 'emerald' | 'teal' | 'indigo' | 'sky' | 'purple';
 }
 
 export const DETAIL_ACCENT_MAP: Record<RoleTheme['roleKey'], DetailAccentTokens> = {
@@ -133,6 +202,7 @@ export const DETAIL_ACCENT_MAP: Record<RoleTheme['roleKey'], DetailAccentTokens>
     primaryRing: 'ring-emerald-400/40',
     outlinePill: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100',
     accordionActive: 'bg-white border-emerald-200/90 shadow-2xs ring-1 ring-emerald-500/10',
+    stickyAccent: 'emerald',
   },
   PENGAJAR: {
     iconText: 'text-teal-600',
@@ -142,6 +212,7 @@ export const DETAIL_ACCENT_MAP: Record<RoleTheme['roleKey'], DetailAccentTokens>
     primaryRing: 'ring-teal-400/40',
     outlinePill: 'bg-teal-50 text-teal-700 border-teal-200 hover:bg-teal-100',
     accordionActive: 'bg-white border-teal-200/90 shadow-2xs ring-1 ring-teal-500/10',
+    stickyAccent: 'teal',
   },
   ORANG_TUA: {
     iconText: 'text-indigo-600',
@@ -151,6 +222,7 @@ export const DETAIL_ACCENT_MAP: Record<RoleTheme['roleKey'], DetailAccentTokens>
     primaryRing: 'ring-indigo-400/40',
     outlinePill: 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100',
     accordionActive: 'bg-white border-indigo-200/90 shadow-2xs ring-1 ring-indigo-500/10',
+    stickyAccent: 'indigo',
   },
   PJ: {
     iconText: 'text-blue-600',
@@ -160,6 +232,7 @@ export const DETAIL_ACCENT_MAP: Record<RoleTheme['roleKey'], DetailAccentTokens>
     primaryRing: 'ring-blue-400/40',
     outlinePill: 'bg-sky-50 text-blue-700 border-blue-200 hover:bg-sky-100',
     accordionActive: 'bg-white border-blue-200/90 shadow-2xs ring-1 ring-blue-500/10',
+    stickyAccent: 'sky',
   },
   ADMIN_MASTER: {
     iconText: 'text-purple-600',
@@ -169,6 +242,7 @@ export const DETAIL_ACCENT_MAP: Record<RoleTheme['roleKey'], DetailAccentTokens>
     primaryRing: 'ring-purple-400/40',
     outlinePill: 'bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100',
     accordionActive: 'bg-white border-purple-200/90 shadow-2xs ring-1 ring-purple-500/10',
+    stickyAccent: 'purple',
   },
 };
 

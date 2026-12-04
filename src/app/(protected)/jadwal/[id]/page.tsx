@@ -10,8 +10,6 @@ import ScheduleDetailView, {
   ClassProgressBreakdown,
   FilteredTargetClassItem,
   ScheduleRolePermissions,
-  ScheduleMaterialProgress,
-  ScheduleChecklistItemProgress,
   StudentPersonalData,
   StudentPersonalMaterialProgress,
   StudentPersonalChecklistItemProgress,
@@ -37,6 +35,11 @@ import {
 } from '@/lib/studentAbsenceToken';
 import { generateSubstituteRequestToken } from '@/lib/badalToken';
 import { fetchJadwalFormData } from '../lib/jadwal-form-data';
+import {
+  computeCollectiveMaterialsProgress,
+  resolveScheduleCohortStudents,
+  resolveScheduleMaterialsForSession,
+} from '../lib/jadwal-detail-helpers';
 
 export const dynamic = 'force-dynamic';
 
@@ -431,6 +434,8 @@ export default async function ScheduleDetailPage({
       canRequestBadal: isInManagerOrgScope && !isScheduleCompleted,
       canBroadcast: isInManagerOrgScope && !isScheduleCompleted,
       canOpenPresensi: isInManagerOrgScope,
+      canOpenLessonPlan:
+        isApprovedOrDefault && !isCancelledSchedule && isInManagerOrgScope,
     },
     teacher: {
       canEdit: isTeacherPendingOwner,
@@ -465,12 +470,14 @@ export default async function ScheduleDetailPage({
     availableRoleIds.includes('student') && isStudentViewer;
   const canPotentiallyRequestBadal = isInManagerOrgScope || isTeacherAssignedOrHomeroom;
   const canPotentiallyOpenLessonPlan =
-    isApprovedOrDefault && !isCancelledSchedule && isTeacherAssignedOrHomeroom;
+    isApprovedOrDefault &&
+    !isCancelledSchedule &&
+    (isTeacherAssignedOrHomeroom || isInManagerOrgScope);
 
   if (canPotentiallyOpenLessonPlan) {
     try {
       const lessonPlanToken = generateTeacherLessonPlanToken(schedule.id, effectiveUserId, 72);
-      teacherLessonPlanUrl = `/pengajar/sesi/${lessonPlanToken}`;
+      teacherLessonPlanUrl = `/pengajar/sesi/${lessonPlanToken}?from=detail`;
     } catch (err) {
       console.error('Failed to generate teacher lesson plan magic token:', err);
     }
@@ -530,127 +537,22 @@ export default async function ScheduleDetailPage({
     });
 
   // 4. Hitung peserta santri per kelas lalu saring kelas kosong pada sesi gabungan
-  const rawTargetClasses: Array<{
-    id: string;
-    name: string;
-    tierLevel: string;
-    organizationId: string;
-    generationId: string;
-    generationName: string | null;
-  }> = [];
+  const {
+    activeTargetClasses,
+    isCombinedClassSchedule,
+    classStudentsMap,
+    students: cohortStudents,
+  } = await resolveScheduleCohortStudents(schedule);
 
-  if (schedule.targetClasses && schedule.targetClasses.length > 0) {
-    schedule.targetClasses.forEach((tc) => {
-      if (tc.class) {
-        rawTargetClasses.push({
-          id: tc.class.id,
-          name: tc.class.name,
-          tierLevel: tc.class.tierLevel,
-          organizationId: tc.class.organizationId,
-          generationId: tc.class.generationId,
-          generationName: tc.class.generation?.name || null,
-        });
-      }
-    });
-  } else if (schedule.class) {
-    rawTargetClasses.push({
-      id: schedule.class.id,
-      name: schedule.class.name,
-      tierLevel: schedule.class.tierLevel,
-      organizationId: schedule.class.organizationId,
-      generationId: schedule.class.generationId,
-      generationName: schedule.class.generation?.name || null,
-    });
-  }
-
-  // Hitung seluruh santri sasaran jadwal sebelum resolusi materi jenjang & presensi
-  let allTargetStudentIds: string[] = [];
-  const classStudentsMap = new Map<string, string[]>();
-
-  if (rawTargetClasses.length > 0) {
-    const classConditions = rawTargetClasses.map((cls) => ({
-      organizationId: cls.organizationId,
-      generationId: cls.generationId,
-    }));
-
-    const students = await prisma.user.findMany({
-      where: {
-        status: 'ACTIVE',
-        roles: { some: { role: 'SANTRI' } },
-        OR: classConditions,
-      },
-      select: {
-        id: true,
-        organizationId: true,
-        generationId: true,
-      },
-    });
-
-    rawTargetClasses.forEach((cls) => {
-      const classStudentIds = students
-        .filter(
-          (s) => s.organizationId === cls.organizationId && s.generationId === cls.generationId
-        )
-        .map((s) => s.id);
-      classStudentsMap.set(cls.id, classStudentIds);
-    });
-
-    allTargetStudentIds = Array.from(new Set(students.map((s) => s.id)));
-  } else if (schedule.targetScope === 'GENERASI' && schedule.targetGenerations?.length > 0) {
-    const genIds = schedule.targetGenerations.map((tg: any) => tg.generation.id);
-    const orgId = schedule.organizationId;
-    const orgConditions: any[] = [];
-    if (orgId) {
-      if (schedule.organization?.type === 'DESA') {
-        const childOrgs = await prisma.organization.findMany({
-          where: { parentId: orgId },
-          select: { id: true },
-        });
-        orgConditions.push({ organizationId: { in: [orgId, ...childOrgs.map((c) => c.id)] } });
-      } else {
-        orgConditions.push({ organizationId: orgId });
-      }
-    }
-
-    const students = await prisma.user.findMany({
-      where: {
-        status: 'ACTIVE',
-        generationId: { in: genIds },
-        roles: { some: { role: 'SANTRI' } },
-        ...(orgConditions.length > 0 ? { OR: orgConditions } : {}),
-      },
-      select: { id: true },
-    });
-    allTargetStudentIds = students.map((s) => s.id);
-  } else {
-    // WILAYAH_UMUM / fallback
-    const orgId = schedule.organizationId;
-    if (orgId) {
-      const orgIds = [orgId];
-      if (schedule.organization?.type === 'DESA') {
-        const childOrgs = await prisma.organization.findMany({
-          where: { parentId: orgId },
-          select: { id: true },
-        });
-        orgIds.push(...childOrgs.map((c) => c.id));
-      }
-      const students = await prisma.user.findMany({
-        where: {
-          status: 'ACTIVE',
-          organizationId: { in: orgIds },
-          roles: { some: { role: 'SANTRI' } },
-        },
-        select: { id: true },
-      });
-      allTargetStudentIds = students.map((s) => s.id);
-    }
-  }
-
-  // Untuk jadwal gabungan kelas, saring kelas yang tidak memiliki peserta santri aktif
-  const isCombinedClassSchedule = rawTargetClasses.length > 1;
-  const activeTargetClasses = isCombinedClassSchedule
-    ? rawTargetClasses.filter((cls) => (classStudentsMap.get(cls.id)?.length || 0) > 0)
-    : rawTargetClasses;
+  const allTargetStudentIds = Array.from(new Set(cohortStudents.map((s) => s.id)));
+  const studentGenerationMap = new Map<string, string | null>(
+    cohortStudents.map((s) => [s.id, s.generationId])
+  );
+  const distinctCohortGenIds = new Set(
+    cohortStudents.map((s) => s.generationId).filter(Boolean)
+  );
+  const isCombinedMultiGeneration =
+    isCombinedClassSchedule || distinctCohortGenIds.size > 1;
 
   const filteredTargetClasses: FilteredTargetClassItem[] = activeTargetClasses.map((cls) => ({
     classId: cls.id,
@@ -662,94 +564,11 @@ export default async function ScheduleDetailPage({
   }));
 
   // Resolusi target materi kurikulum bulanan sesuai bulan kalender sesi pengajian ini (zona waktu WIB)
-  const sessionWibDate = new Date(schedule.startTime.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
-  const sessionYear = sessionWibDate.getFullYear();
-  const sessionMonth = sessionWibDate.getMonth() + 1;
-
-  const scheduleGenIds = new Set<string>();
-  if (isCombinedClassSchedule) {
-    activeTargetClasses.forEach((cls) => {
-      if (cls.generationId) scheduleGenIds.add(cls.generationId);
-    });
-  } else {
-    if (schedule.targetGenerations && schedule.targetGenerations.length > 0) {
-      schedule.targetGenerations.forEach((tg) => scheduleGenIds.add(tg.generationId));
-    }
-    activeTargetClasses.forEach((cls) => {
-      if (cls.generationId) scheduleGenIds.add(cls.generationId);
-    });
-    if (schedule.class?.generationId) {
-      scheduleGenIds.add(schedule.class.generationId);
-    }
-  }
-
-  const filteredExplicitMaterials = isCombinedClassSchedule
-    ? (schedule.scheduleMaterials || []).filter((sm: any) => {
-        const matGenId = sm.material?.targetGeneration?.id || sm.material?.targetGenerationId;
-        return Boolean(matGenId && scheduleGenIds.has(matGenId));
-      })
-    : schedule.scheduleMaterials || [];
-
-  const shouldFetchMonthlyTargets = !isCombinedClassSchedule || scheduleGenIds.size > 0;
-  const monthlyTargets = shouldFetchMonthlyTargets
-    ? await prisma.materialMonthlyTarget.findMany({
-        where: {
-          ...(scheduleGenIds.size > 0 ? { generationId: { in: Array.from(scheduleGenIds) } } : {}),
-          year: sessionYear,
-          month: sessionMonth,
-          isActive: true,
-          OR: [
-            { organizationId: null },
-            { tierLevel: 'DAERAH' },
-            ...(schedule.organizationId ? [{ organizationId: schedule.organizationId }] : []),
-          ],
-        },
-        include: {
-          material: {
-            include: {
-              targetGeneration: {
-                select: { id: true, name: true, code: true },
-              },
-              checklistItems: {
-                select: {
-                  id: true,
-                  itemTitle: true,
-                  description: true,
-                  completionTierLevel: true,
-                  pointsWeight: true,
-                  orderIndex: true,
-                },
-                orderBy: { orderIndex: 'asc' },
-              },
-            },
-          },
-        },
-        orderBy: { orderIndex: 'asc' },
-      })
-    : [];
-
-  const existingMaterialIds = new Set(
-    filteredExplicitMaterials.map((sm: any) => sm.material?.id).filter(Boolean)
-  );
-
-  const monthlyTargetItems = monthlyTargets
-    .filter((mt) => !existingMaterialIds.has(mt.material.id))
-    .map((mt, idx) => ({
-      id: `monthly-${mt.id}`,
-      slotIndex: filteredExplicitMaterials.length + idx,
-      materialId: mt.materialId,
-      scheduleId: schedule.id,
-      isMonthlyTarget: true,
-      material: mt.material,
-    }));
-
-  const displayScheduleMaterials = [
-    ...filteredExplicitMaterials.map((sm) => ({
-      ...sm,
-      isMonthlyTarget: false,
-    })),
-    ...monthlyTargetItems,
-  ];
+  const displayScheduleMaterials = await resolveScheduleMaterialsForSession({
+    schedule,
+    activeTargetClasses,
+    isCombinedClassSchedule,
+  });
 
   // Ambil materi kurikulum tersaring dari jadwal (termasuk materi target bulanan aktif)
   const scheduleMaterialsList = displayScheduleMaterials
@@ -963,120 +782,13 @@ export default async function ScheduleDetailPage({
       });
     }
 
-    function computeMaterialsProgress(
-      studentIds: string[]
-    ): Record<string, ScheduleMaterialProgress> {
-      const studentSet = new Set(studentIds);
-      const N = studentIds.length;
-      const result: Record<string, ScheduleMaterialProgress> = {};
-
-      for (const mat of scheduleMaterialsList) {
-        const items = mat.checklistItems || [];
-        const totalItems = items.length;
-        const checklistItemsProgress: Record<string, ScheduleChecklistItemProgress> = {};
-
-        if (N === 0 || totalItems === 0) {
-          for (const item of items) {
-            checklistItemsProgress[item.id] = {
-              checklistItemId: item.id,
-              totalStudents: N,
-              completedCount: 0,
-              percentage: 0,
-              averageScore: 0,
-            };
-          }
-          result[mat.id] = {
-            materialId: mat.id,
-            totalItems,
-            completedItemsSum: 0,
-            totalPossibleCompletions: totalItems * N,
-            percentage: 0,
-            averageScore: 0,
-            totalStudents: N,
-            completedStudents: 0,
-            checklistItemsProgress,
-          };
-          continue;
-        }
-
-        let completedItemsSum = 0;
-        const allMaterialScores: number[] = [];
-        const studentCompletedItemCounts = new Map<string, number>();
-
-        for (const item of items) {
-          const itemRecords = allProgressRecords.filter(
-            (p) => p.checklistItemId === item.id && studentSet.has(p.studentId)
-          );
-
-          let itemCompletedCount = 0;
-          const itemScores: number[] = [];
-
-          for (const rec of itemRecords) {
-            if (rec.isCompleted) {
-              itemCompletedCount++;
-              studentCompletedItemCounts.set(
-                rec.studentId,
-                (studentCompletedItemCounts.get(rec.studentId) || 0) + 1
-              );
-              // Hanya item yang tuntas dan memiliki skor valid yang dihitung
-              if (typeof rec.score === 'number' && rec.score > 0) {
-                itemScores.push(rec.score);
-                allMaterialScores.push(rec.score);
-              }
-            }
-          }
-
-          completedItemsSum += itemCompletedCount;
-          const itemPercentage = N > 0 ? Math.round((itemCompletedCount / N) * 100) : 0;
-          const itemAvgScore =
-            itemScores.length > 0
-              ? Math.round(itemScores.reduce((a, b) => a + b, 0) / itemScores.length)
-              : 0;
-
-          checklistItemsProgress[item.id] = {
-            checklistItemId: item.id,
-            totalStudents: N,
-            completedCount: itemCompletedCount,
-            percentage: itemPercentage,
-            averageScore: itemAvgScore,
-          };
-        }
-
-        const totalPossibleCompletions = totalItems * N;
-        const materialPercentage =
-          totalPossibleCompletions > 0
-            ? Math.round((completedItemsSum / totalPossibleCompletions) * 100)
-            : 0;
-
-        const materialAvgScore =
-          allMaterialScores.length > 0
-            ? Math.round(allMaterialScores.reduce((a, b) => a + b, 0) / allMaterialScores.length)
-            : 0;
-
-        let completedStudents = 0;
-        for (const sId of studentIds) {
-          if ((studentCompletedItemCounts.get(sId) || 0) >= totalItems) {
-            completedStudents++;
-          }
-        }
-
-        result[mat.id] = {
-          materialId: mat.id,
-          totalItems,
-          completedItemsSum,
-          totalPossibleCompletions,
-          percentage: materialPercentage,
-          averageScore: materialAvgScore,
-          totalStudents: N,
-          completedStudents,
-          checklistItemsProgress,
-        };
-      }
-
-      return result;
-    }
-
-    const combinedProgress = computeMaterialsProgress(allTargetStudentIds);
+    const combinedProgress = computeCollectiveMaterialsProgress({
+      materials: scheduleMaterialsList,
+      scopedStudentIds: allTargetStudentIds,
+      studentGenerationMap,
+      isCombinedMultiGeneration,
+      progressRecords: allProgressRecords,
+    });
 
     const classesBreakdown: ClassProgressBreakdown[] = activeTargetClasses.map((cls) => {
       const classStudentIds = classStudentsMap.get(cls.id) || [];
@@ -1085,7 +797,13 @@ export default async function ScheduleDetailPage({
         className: cls.name,
         generationId: cls.generationId,
         totalStudents: classStudentIds.length,
-        materialsProgress: computeMaterialsProgress(classStudentIds),
+        materialsProgress: computeCollectiveMaterialsProgress({
+          materials: scheduleMaterialsList,
+          scopedStudentIds: classStudentIds,
+          studentGenerationMap,
+          isCombinedMultiGeneration: false,
+          progressRecords: allProgressRecords,
+        }),
       };
     });
 

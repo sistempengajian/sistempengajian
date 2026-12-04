@@ -42,6 +42,10 @@ import {
 } from '@/app/(protected)/jadwal/actions';
 import { getBaseDisplayName } from '@/lib/student-name';
 import { isScheduleWithinIssueReportWindow } from '@/lib/kendala-utils';
+import {
+  STUDENT_SESSION_NOT_STARTED_ALERT,
+  shouldWarnStudentSessionNotStarted,
+} from '@/components/jadwal/scheduleAttendanceUtils';
 import type { ScheduleNotificationData } from '../ScheduleChangeNotificationModal';
 import type {
   AvailableTeacher,
@@ -78,6 +82,7 @@ import {
   BroadcastReminderModal,
 } from './ScheduleDetailModals';
 import ScheduleMaterialsSection from './ScheduleMaterialsSection';
+import ScheduleClassAccordionList from './ScheduleClassAccordionList';
 
 export type {
   ScheduleChecklistItemProgress,
@@ -370,7 +375,6 @@ export default function ScheduleDetailView({
   } | null>(null);
   const [notificationModalData, setNotificationModalData] =
     useState<ScheduleNotificationData | null>(null);
-  const [showAllClasses, setShowAllClasses] = useState(false);
   const [isPending, startTransition] = useTransition();
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
@@ -852,6 +856,18 @@ export default function ScheduleDetailView({
           ? 'Lihat Data Presensi'
           : 'Buka Presensi QR';
 
+  const isStudentScheduledNotStarted =
+    isStudentMode &&
+    shouldWarnStudentSessionNotStarted({
+      scheduleStatus: schedule.status,
+      hasActiveSession,
+      isScheduleCompleted,
+    });
+
+  const handleScheduledStudentScanAttempt = () => {
+    toast.warning(STUDENT_SESSION_NOT_STARTED_ALERT, 5000);
+  };
+
   const isApprovedOrDefault =
     schedule.approvalStatus === 'APPROVED' || !schedule.approvalStatus;
   const canInteractiveStatus = effectiveCanManage && isApprovedOrDefault;
@@ -878,6 +894,12 @@ export default function ScheduleDetailView({
     !previewModeLabel &&
     Boolean(teacherLessonPlanUrl) &&
     (rolePermissions ? rolePermissions.teacher.canOpenLessonPlan : true);
+  const canShowManageLessonPlan =
+    !isPersonal &&
+    isManageRoleTab &&
+    !previewModeLabel &&
+    Boolean(teacherLessonPlanUrl) &&
+    (rolePermissions ? rolePermissions.manage.canOpenLessonPlan : effectiveCanManage);
 
   const showBroadcastBtn =
     !isPersonal && !isScheduleCompleted && effectiveCanBroadcast;
@@ -887,6 +909,7 @@ export default function ScheduleDetailView({
     !previewModeLabel &&
     isScheduleWithinIssueReportWindow(schedule.endTime, schedule.approvalStatus);
   const hasOverflowActions =
+    canShowManageLessonPlan ||
     showBroadcastBtn ||
     effectiveCanEdit ||
     effectiveCanDuplicate ||
@@ -1117,6 +1140,21 @@ export default function ScheduleDetailView({
                   role="menu"
                   className="absolute right-0 top-full mt-1.5 w-56 bg-white rounded-2xl border border-slate-200/90 shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-150"
                 >
+                  {canShowManageLessonPlan && (
+                    <Link
+                      href={teacherLessonPlanUrl!}
+                      role="menuitem"
+                      onClick={() => setIsActionMenuOpen(false)}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-indigo-700 hover:bg-indigo-50/80 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <BookOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <span>Portal Persiapan Mengajar</span>
+                      </span>
+                      <ExternalLink className="w-3 h-3 text-indigo-500 shrink-0" />
+                    </Link>
+                  )}
+
                   {showBroadcastBtn && (
                     <button
                       type="button"
@@ -1295,26 +1333,37 @@ export default function ScheduleDetailView({
                 <span>{previewModeLabel}</span>
               </span>
             ) : effectiveCanOpenPresensi ? (
-              <Link
-                href={`/presensi?scheduleId=${schedule.id}`}
-                className={`min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shadow-xs active:scale-95 w-full sm:w-auto whitespace-nowrap ${
-                  hasActiveSession
-                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white ring-2 ring-emerald-400/40'
-                    : isScheduleCompleted
-                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200/80'
-                      : accent.primaryButton
-                }`}
-              >
-                {hasActiveSession ? (
-                  <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-white" />
-                  </span>
-                ) : (
+              isStudentScheduledNotStarted ? (
+                <button
+                  type="button"
+                  onClick={handleScheduledStudentScanAttempt}
+                  className={`min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shadow-xs active:scale-95 w-full sm:w-auto whitespace-nowrap cursor-pointer ${accent.primaryButton}`}
+                >
                   <QrCode className="w-4 h-4 shrink-0" />
-                )}
-                <span>{primaryCtaLabel}</span>
-              </Link>
+                  <span>{primaryCtaLabel}</span>
+                </button>
+              ) : (
+                <Link
+                  href={`/presensi?scheduleId=${schedule.id}`}
+                  className={`min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shadow-xs active:scale-95 w-full sm:w-auto whitespace-nowrap ${
+                    hasActiveSession
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white ring-2 ring-emerald-400/40'
+                      : isScheduleCompleted
+                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200/80'
+                        : accent.primaryButton
+                  }`}
+                >
+                  {hasActiveSession ? (
+                    <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-white" />
+                    </span>
+                  ) : (
+                    <QrCode className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{primaryCtaLabel}</span>
+                </Link>
+              )
             ) : null}
 
             {canShowTeacherLessonPlan && (
@@ -1400,13 +1449,24 @@ export default function ScheduleDetailView({
                 </span>
               </div>
 
-              <Link
-                href={`/presensi?scheduleId=${schedule.id}`}
-                className={`font-bold hover:underline inline-flex items-center gap-1 shrink-0 ${accent.iconText}`}
-              >
-                <span>Detail</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </Link>
+              {isStudentScheduledNotStarted ? (
+                <button
+                  type="button"
+                  onClick={handleScheduledStudentScanAttempt}
+                  className={`font-bold hover:underline inline-flex items-center gap-1 shrink-0 cursor-pointer ${accent.iconText}`}
+                >
+                  <span>Detail</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <Link
+                  href={`/presensi?scheduleId=${schedule.id}`}
+                  className={`font-bold hover:underline inline-flex items-center gap-1 shrink-0 ${accent.iconText}`}
+                >
+                  <span>Detail</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </Link>
+              )}
             </div>
           )
         ) : (
@@ -1539,7 +1599,10 @@ export default function ScheduleDetailView({
       <div role="tabpanel">
         {activeTab === 'materi' && (
           <ScheduleMaterialsSection
+            scheduleId={schedule.id}
             scheduleMaterials={resolvedMaterials}
+            plannedChecklistItemIds={schedule.plannedChecklistItemIds || []}
+            canOpenModuleView={!isPersonal && !previewModeLabel}
             isPersonal={isPersonal}
             isStudentMode={isStudentMode}
             isCombinedSession={isCombined}
@@ -1672,89 +1735,21 @@ export default function ScheduleDetailView({
                 )}
               </div>
 
-              {hasClassTarget ? (
-                resolvedTargetClasses.length > 0 ? (
-                  <div className="space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                      {resolvedTargetClasses.map((cls, idx) => (
-                        <div
-                          key={cls.classId}
-                          className={`px-3.5 py-2.5 rounded-2xl border border-slate-200/75 bg-slate-50/75 items-center justify-between gap-2 ${
-                            idx >= 6 && !showAllClasses ? 'hidden sm:flex' : 'flex'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-900 truncate">
-                              {cls.className}
-                            </div>
-                            <div className="text-xs text-slate-500 truncate">
-                              {cls.generationName || 'Umum'} · {cls.tierLevel}
-                            </div>
-                          </div>
-                          <span className="shrink-0 text-xs font-semibold text-slate-700 bg-white px-2 py-0.5 rounded-lg border border-slate-200/80 tabular-nums">
-                            {cls.totalStudents} Santri
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    {resolvedTargetClasses.length > 6 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllClasses((prev) => !prev)}
-                        className="sm:hidden w-full min-h-[40px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200/80 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
-                      >
-                        <span>
-                          {showAllClasses
-                            ? 'Ringkas Daftar Kelas'
-                            : `Lihat Semua (${resolvedTargetClasses.length} Kelas)`}
-                        </span>
-                        <ChevronDown
-                          className={`w-3.5 h-3.5 transition-transform ${
-                            showAllClasses ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="p-4 rounded-2xl bg-slate-50/80 border border-dashed border-slate-200 text-xs text-slate-600 text-center">
-                    Belum ada peserta santri aktif pada daftar kelas yang terhubung dengan sesi ini.
-                  </div>
-                )
-              ) : schedule.targetScope === 'GENERASI' &&
-                schedule.targetGenerations &&
-                schedule.targetGenerations.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {schedule.targetGenerations.map((tg: any) => (
-                    <div
-                      key={tg.generation.id}
-                      className="px-3.5 py-2.5 rounded-2xl border border-slate-200/75 bg-slate-50/75 flex items-center justify-between gap-2"
-                    >
-                      <div>
-                        <div className="text-xs font-bold text-slate-900">
-                          {tg.generation.name}
-                        </div>
-                        <div className="text-xs text-slate-500 font-mono">
-                          {tg.generation.code}
-                        </div>
-                      </div>
-                      <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold">
-                        Jenjang Usia
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/80 text-xs text-slate-600 flex items-center gap-2.5">
-                  <CheckCircle2 className={`w-4 h-4 shrink-0 ${accent.iconText}`} />
-                  <span>
-                    Sesi pengajian ini terbuka untuk{' '}
-                    <strong>seluruh santri dan jamaah</strong> di lingkungan{' '}
-                    <strong>{schedule.organization?.name || 'Wilayah'}</strong>.
-                  </span>
-                </div>
-              )}
+              <ScheduleClassAccordionList
+                scheduleId={schedule.id}
+                hasClassTarget={hasClassTarget}
+                resolvedTargetClasses={resolvedTargetClasses}
+                targetScope={schedule.targetScope}
+                targetGenerations={(schedule.targetGenerations || [])
+                  .map((tg: any) => tg.generation)
+                  .filter(Boolean)}
+                organizationName={schedule.organization?.name || null}
+                totalTargetStudents={totalTargetStudents}
+                isStudentMode={isStudentMode}
+                isParentMode={isParentMode}
+                viewRole={currentActiveRole}
+                accent={accent}
+              />
             </div>
           </section>
         )}

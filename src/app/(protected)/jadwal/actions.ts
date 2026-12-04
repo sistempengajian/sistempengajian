@@ -25,6 +25,21 @@ import {
   getScheduleChangeNotificationPreview,
   dispatchConfirmedScheduleChangeNotification,
 } from '@/lib/whatsapp/scheduleNotificationService';
+import {
+  authorizeScheduleViewer,
+  normalizeChecklistProgressStatus,
+  resolveMaterialTargetStudentIds,
+  resolveScheduleCohortStudents,
+  resolveScheduleMaterialsForSession,
+  resolveStudentSessionAttendanceStatus,
+} from './lib/jadwal-detail-helpers';
+import type {
+  MaterialStudentItemStatus,
+  MaterialStudentTargetSummary,
+  ScheduleClassStudentRow,
+  ScheduleClassStudentsResult,
+  ScheduleMaterialStudentTargetsResult,
+} from '@/components/jadwal/detail/scheduleDetailTypes';
 
 const scheduleIdSchema = z.string().uuid('ID jadwal tidak valid.');
 const substituteTeacherIdSchema = z.string().uuid('ID ustadz badal tidak valid.');
@@ -1725,5 +1740,509 @@ export async function broadcastScheduleReminderAction(scheduleId: string) {
     console.error('Error in broadcastScheduleReminderAction:', err);
     return { error: err.message || 'Gagal mengirimkan siaran pengingat WhatsApp.' };
   }
+}
+
+const getScheduleClassStudentsSchema = z.object({
+  scheduleId: z.string().uuid('ID jadwal tidak valid.'),
+  classId: z.string().uuid().optional().nullable(),
+  generationId: z.string().uuid().optional().nullable(),
+  viewRole: z.string().optional().nullable(),
+});
+
+/**
+ * Lazy-load daftar santri dalam sebuah kelas (atau jenjang pada sesi non-kelas)
+ * di tab Tim & Kelas. Orang Tua & Santri dapat melihat daftar teman sekelas,
+ * sementara status presensi rinci hanya dikirimkan ke peran kolektif (Pengajar/PJ/Wali Kelas).
+ */
+export async function getScheduleClassStudentsAction(
+  input: z.input<typeof getScheduleClassStudentsSchema>
+): Promise<{ error?: string; data?: ScheduleClassStudentsResult }> {
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
+  if (!authUser || !userProfile) {
+    return { error: 'Sesi login telah berakhir. Silakan masuk kembali.' };
+  }
+
+  const parsed = getScheduleClassStudentsSchema.safeParse(input);
+  if (!parsed.success) {
+    return { error: formatZodError(parsed.error) };
+  }
+
+  const { scheduleId, classId, generationId, viewRole } = parsed.data;
+  const actorUserId = effectiveUserId || userProfile.id;
+
+  const schedule = await prisma.schedule.findUnique({
+    where: { id: scheduleId },
+    select: {
+      id: true,
+      organizationId: true,
+      tierLevel: true,
+      targetScope: true,
+      approvalStatus: true,
+      requestedByUserId: true,
+      status: true,
+      endTime: true,
+      organization: { select: { type: true } },
+      teachers: { select: { teacherId: true } },
+      class: {
+        select: {
+          id: true,
+          name: true,
+          tierLevel: true,
+          organizationId: true,
+          generationId: true,
+          homeroomTeacherId: true,
+          generation: { select: { name: true } },
+        },
+      },
+      targetClasses: {
+        include: {
+          class: {
+            select: {
+              id: true,
+              name: true,
+              tierLevel: true,
+              organizationId: true,
+              generationId: true,
+              homeroomTeacherId: true,
+              generation: { select: { name: true } },
+            },
+          },
+        },
+      },
+      targetGenerations: { select: { generationId: true } },
+      attendanceSessions: {
+        select: { id: true, isActive: true },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+      },
+    },
+  });
+
+  if (!schedule) {
+    return { error: 'Jadwal pengajian tidak ditemukan.' };
+  }
+
+  const allRoleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
+  const access = await authorizeScheduleViewer({
+    schedule,
+    actorUserId,
+    allRoleCodes,
+    userProfile,
+  });
+
+  if (!access.isCollectiveAuthorized && !access.isParticipantOrParent) {
+    return { error: 'Anda tidak memiliki akses untuk melihat daftar santri sesi ini.' };
+  }
+
+  const canSeeAttendance =
+    access.isCollectiveAuthorized && viewRole !== 'student' && viewRole !== 'parent';
+
+  const { students, displayNameMap } = await resolveScheduleCohortStudents(schedule, {
+    classFilterId: classId || null,
+    generationFilterId: generationId || null,
+  });
+
+  const studentIds = students.map((s) => s.id);
+  const latestSession = schedule.attendanceSessions[0];
+  const hasActiveSession =
+    schedule.status !== 'COMPLETED' &&
+    schedule.status !== 'CANCELLED' &&
+    Boolean(latestSession?.isActive);
+  const isScheduleEnded = Date.now() >= new Date(schedule.endTime).getTime();
+
+  const recordMap = new Map<string, any>();
+  const pendingAbsenceMap = new Map<string, 'SAKIT' | 'IZIN'>();
+
+  if (canSeeAttendance && studentIds.length > 0) {
+    const [records, pendingReqs] = await Promise.all([
+      latestSession?.id
+        ? prisma.attendanceRecord.findMany({
+            where: {
+              sessionId: latestSession.id,
+              studentId: { in: studentIds },
+            },
+            select: { studentId: true, status: true },
+          })
+        : Promise.resolve([]),
+      prisma.studentAbsenceRequest.findMany({
+        where: {
+          scheduleId: schedule.id,
+          studentId: { in: studentIds },
+          status: 'PENDING',
+        },
+        select: { studentId: true, absenceType: true },
+      }),
+    ]);
+
+    for (const r of records) recordMap.set(r.studentId, r.status);
+    for (const req of pendingReqs) pendingAbsenceMap.set(req.studentId, req.absenceType);
+  }
+
+  const rows: ScheduleClassStudentRow[] = students
+    .map((s) => {
+      const base: ScheduleClassStudentRow = {
+        studentId: s.id,
+        fullName: s.fullName,
+        displayName: displayNameMap.get(s.id) || s.fullName,
+        nickname: s.nickname,
+        gender: s.gender,
+        generationName: s.generationName,
+        isSelfOrChild: access.ownOrChildStudentIds.has(s.id),
+      };
+
+      if (canSeeAttendance) {
+        base.attendanceStatus = resolveStudentSessionAttendanceStatus({
+          recordStatus: recordMap.get(s.id) || null,
+          hasActiveSession,
+          isScheduleEnded,
+          scheduleStatus: schedule.status,
+        });
+        base.pendingAbsenceType = pendingAbsenceMap.get(s.id) || null;
+      }
+
+      return base;
+    })
+    .sort((a, b) => {
+      if (Boolean(a.isSelfOrChild) !== Boolean(b.isSelfOrChild)) {
+        return a.isSelfOrChild ? -1 : 1;
+      }
+      return a.fullName.localeCompare(b.fullName, 'id');
+    });
+
+  return {
+    data: {
+      targetKey: classId || generationId || 'ALL',
+      students: rows,
+      canSeeAttendance,
+    },
+  };
+}
+
+const getScheduleMaterialTargetsSchema = z.object({
+  scheduleId: z.string().uuid('ID jadwal tidak valid.'),
+  materialId: z.string().uuid('ID materi tidak valid.'),
+  classFilterId: z.string().optional().nullable(),
+});
+
+/**
+ * Lazy-load detail target santri per materi dan per butir sub-capaian pada tab Materi Pengajian.
+ * Hanya dapat diakses oleh peran kolektif (Pengajar, Wali Kelas, PJ, Admin).
+ */
+export async function getScheduleMaterialStudentTargetsAction(
+  input: z.input<typeof getScheduleMaterialTargetsSchema>
+): Promise<{ error?: string; data?: ScheduleMaterialStudentTargetsResult }> {
+  const { authUser, dbUser: userProfile, effectiveUserId } = await getEffectiveAuthUser();
+  if (!authUser || !userProfile) {
+    return { error: 'Sesi login telah berakhir. Silakan masuk kembali.' };
+  }
+
+  const parsed = getScheduleMaterialTargetsSchema.safeParse(input);
+  if (!parsed.success) {
+    return { error: formatZodError(parsed.error) };
+  }
+
+  const { scheduleId, materialId, classFilterId } = parsed.data;
+  const actorUserId = effectiveUserId || userProfile.id;
+
+  const schedule = await prisma.schedule.findUnique({
+    where: { id: scheduleId },
+    select: {
+      id: true,
+      startTime: true,
+      endTime: true,
+      status: true,
+      organizationId: true,
+      tierLevel: true,
+      targetScope: true,
+      approvalStatus: true,
+      requestedByUserId: true,
+      organization: { select: { type: true } },
+      teachers: { select: { teacherId: true } },
+      class: {
+        select: {
+          id: true,
+          name: true,
+          tierLevel: true,
+          organizationId: true,
+          generationId: true,
+          homeroomTeacherId: true,
+          generation: { select: { name: true } },
+        },
+      },
+      targetClasses: {
+        include: {
+          class: {
+            select: {
+              id: true,
+              name: true,
+              tierLevel: true,
+              organizationId: true,
+              generationId: true,
+              homeroomTeacherId: true,
+              generation: { select: { name: true } },
+            },
+          },
+        },
+      },
+      targetGenerations: { select: { generationId: true } },
+      scheduleMaterials: {
+        include: {
+          material: {
+            include: {
+              targetGeneration: { select: { id: true, name: true, code: true } },
+              checklistItems: {
+                select: {
+                  id: true,
+                  itemTitle: true,
+                  description: true,
+                  completionTierLevel: true,
+                  pointsWeight: true,
+                  orderIndex: true,
+                },
+                orderBy: { orderIndex: 'asc' },
+              },
+            },
+          },
+        },
+        orderBy: { slotIndex: 'asc' },
+      },
+      attendanceSessions: {
+        select: { id: true, isActive: true },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+      },
+    },
+  });
+
+  if (!schedule) {
+    return { error: 'Jadwal pengajian tidak ditemukan.' };
+  }
+
+  const allRoleCodes = (userProfile.roles.map((r) => r.role) || []) as UserRole[];
+  const access = await authorizeScheduleViewer({
+    schedule,
+    actorUserId,
+    allRoleCodes,
+    userProfile,
+  });
+
+  if (!access.isCollectiveAuthorized) {
+    return {
+      error: 'Detail status capaian seluruh santri hanya tersedia untuk Pengajar, Wali Kelas, atau PJ.',
+    };
+  }
+
+  const {
+    activeTargetClasses,
+    isCombinedClassSchedule,
+    classStudentsMap,
+    students,
+    displayNameMap,
+  } = await resolveScheduleCohortStudents(schedule);
+
+  const displayMaterials = await resolveScheduleMaterialsForSession({
+    schedule,
+    activeTargetClasses,
+    isCombinedClassSchedule,
+  });
+
+  const matchedMatEntry = displayMaterials.find((sm: any) => sm.material?.id === materialId);
+  const material = matchedMatEntry?.material;
+  if (!material) {
+    return { error: 'Materi tidak ditemukan dalam sesi pengajian ini.' };
+  }
+
+  const candidateStudents =
+    classFilterId && classFilterId !== 'ALL'
+      ? (() => {
+          const classIdSet = new Set(classStudentsMap.get(classFilterId) || []);
+          return students.filter((s) => classIdSet.has(s.id));
+        })()
+      : students;
+
+  const studentMap = new Map(students.map((s) => [s.id, s]));
+  const studentGenMap = new Map(students.map((s) => [s.id, s.generationId]));
+  const distinctGenCount = new Set(students.map((s) => s.generationId).filter(Boolean)).size;
+  const isCombinedMultiGeneration =
+    !classFilterId || classFilterId === 'ALL'
+      ? isCombinedClassSchedule || distinctGenCount > 1
+      : false;
+
+  const targetStudentIds = resolveMaterialTargetStudentIds({
+    materialGenerationId: material.targetGeneration?.id || material.targetGenerationId || null,
+    candidateStudentIds: candidateStudents.map((s) => s.id),
+    studentGenerationMap: studentGenMap,
+    isCombinedMultiGeneration,
+  });
+
+  const checklistItems = (material.checklistItems || []) as Array<{
+    id: string;
+    itemTitle: string;
+  }>;
+  const checklistItemIds = checklistItems.map((c) => c.id);
+  const latestSession = schedule.attendanceSessions[0];
+  const hasActiveSession =
+    schedule.status !== 'COMPLETED' &&
+    schedule.status !== 'CANCELLED' &&
+    Boolean(latestSession?.isActive);
+  const isScheduleEnded = Date.now() >= new Date(schedule.endTime).getTime();
+
+  const [progressRecords, attendanceRecords] = await Promise.all([
+    checklistItemIds.length > 0 && targetStudentIds.length > 0
+      ? prisma.materialChecklistProgress.findMany({
+          where: {
+            checklistItemId: { in: checklistItemIds },
+            studentId: { in: targetStudentIds },
+          },
+          select: {
+            checklistItemId: true,
+            studentId: true,
+            isCompleted: true,
+            status: true,
+            score: true,
+            feedbackTags: true,
+            teacherFeedback: true,
+          },
+        })
+      : Promise.resolve([]),
+    latestSession?.id && targetStudentIds.length > 0
+      ? prisma.attendanceRecord.findMany({
+          where: {
+            sessionId: latestSession.id,
+            studentId: { in: targetStudentIds },
+          },
+          select: { studentId: true, status: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const progressLookup = new Map<string, (typeof progressRecords)[number]>();
+  for (const prog of progressRecords) {
+    progressLookup.set(`${prog.checklistItemId}__${prog.studentId}`, prog);
+  }
+  const attendanceLookup = new Map(attendanceRecords.map((r) => [r.studentId, r.status]));
+
+  const statusRank: Record<'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED', number> = {
+    NOT_STARTED: 0,
+    IN_PROGRESS: 1,
+    COMPLETED: 2,
+  };
+
+  const checklistStudentTargets: Record<string, MaterialStudentItemStatus[]> = {};
+  for (const item of checklistItems) {
+    const rows: MaterialStudentItemStatus[] = targetStudentIds
+      .map((sId) => {
+        const st = studentMap.get(sId)!;
+        const prog = progressLookup.get(`${item.id}__${sId}`);
+        const normStatus = normalizeChecklistProgressStatus({
+          isCompleted: prog?.isCompleted,
+          status: prog?.status,
+        });
+
+        return {
+          studentId: sId,
+          fullName: st.fullName,
+          displayName: displayNameMap.get(sId) || st.fullName,
+          nickname: st.nickname,
+          className: st.className,
+          generationId: st.generationId,
+          generationName: st.generationName,
+          attendanceStatus: resolveStudentSessionAttendanceStatus({
+            recordStatus: attendanceLookup.get(sId) || null,
+            hasActiveSession,
+            isScheduleEnded,
+            scheduleStatus: schedule.status,
+          }),
+          isCompleted: normStatus === 'COMPLETED',
+          status: normStatus,
+          score: prog?.score ?? null,
+          feedbackTags: prog?.feedbackTags || [],
+          teacherFeedback: prog?.teacherFeedback || null,
+        };
+      })
+      .sort((a, b) => {
+        const diff = statusRank[a.status] - statusRank[b.status];
+        if (diff !== 0) return diff;
+        return a.fullName.localeCompare(b.fullName, 'id');
+      });
+
+    checklistStudentTargets[item.id] = rows;
+  }
+
+  const totalItemsCount = checklistItems.length;
+  const studentsSummary: MaterialStudentTargetSummary[] = targetStudentIds
+    .map((sId) => {
+      const st = studentMap.get(sId)!;
+      let completedCount = 0;
+      let inProgressCount = 0;
+      const validScores: number[] = [];
+
+      for (const item of checklistItems) {
+        const prog = progressLookup.get(`${item.id}__${sId}`);
+        const normStatus = normalizeChecklistProgressStatus({
+          isCompleted: prog?.isCompleted,
+          status: prog?.status,
+        });
+        if (normStatus === 'COMPLETED') {
+          completedCount++;
+          if (typeof prog?.score === 'number' && prog.score > 0) {
+            validScores.push(prog.score);
+          }
+        } else if (normStatus === 'IN_PROGRESS') {
+          inProgressCount++;
+        }
+      }
+
+      const percentage =
+        totalItemsCount > 0 ? Math.round((completedCount / totalItemsCount) * 100) : 0;
+      const averageScore =
+        validScores.length > 0
+          ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length)
+          : 0;
+
+      const summaryStatus: 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED' =
+        totalItemsCount > 0 && completedCount >= totalItemsCount
+          ? 'COMPLETED'
+          : completedCount > 0 || inProgressCount > 0
+            ? 'IN_PROGRESS'
+            : 'NOT_STARTED';
+
+      return {
+        studentId: sId,
+        fullName: st.fullName,
+        displayName: displayNameMap.get(sId) || st.fullName,
+        nickname: st.nickname,
+        className: st.className,
+        generationId: st.generationId,
+        generationName: st.generationName,
+        attendanceStatus: resolveStudentSessionAttendanceStatus({
+          recordStatus: attendanceLookup.get(sId) || null,
+          hasActiveSession,
+          isScheduleEnded,
+          scheduleStatus: schedule.status,
+        }),
+        completedCount,
+        inProgressCount,
+        totalCount: totalItemsCount,
+        percentage,
+        averageScore,
+        status: summaryStatus,
+      };
+    })
+    .sort((a, b) => {
+      const diff = statusRank[a.status] - statusRank[b.status];
+      if (diff !== 0) return diff;
+      return a.fullName.localeCompare(b.fullName, 'id');
+    });
+
+  return {
+    data: {
+      materialId: material.id,
+      materialTitle: material.title,
+      totalTargetStudents: targetStudentIds.length,
+      studentsSummary,
+      checklistStudentTargets,
+    },
+  };
 }
 
