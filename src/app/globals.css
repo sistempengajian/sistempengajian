@@ -300,3 +300,37 @@ body.jurnal-sticky-material [data-floating-role-switcher="true"] {
   }
 }
 
+/* Native <dialog> bottom-sheet on mobile & centered modal on desktop */
+dialog.sheet-dialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  max-width: 100%;
+  margin: auto 0 0 0;
+  max-height: 85dvh;
+}
+
+@media (min-width: 640px) {
+  dialog.sheet-dialog {
+    margin: auto;
+    max-width: 28rem;
+  }
+}
+
+dialog.sheet-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.sheet-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.sheet-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(2px);
+}
+

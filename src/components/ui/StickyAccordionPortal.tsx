@@ -15,13 +15,38 @@ export type StickyAccordionAccent =
 
 const ACCENT_STYLES: Record<
   StickyAccordionAccent,
-  { bar: string; icon: string }
+  { bar: string; icon: string; badgeCircle: string; pillBorder: string }
 > = {
-  teal: { bar: 'bg-teal-500', icon: 'text-teal-300' },
-  indigo: { bar: 'bg-indigo-500', icon: 'text-indigo-300' },
-  sky: { bar: 'bg-sky-500', icon: 'text-sky-300' },
-  purple: { bar: 'bg-purple-500', icon: 'text-purple-300' },
-  emerald: { bar: 'bg-emerald-500', icon: 'text-emerald-300' },
+  teal: {
+    bar: 'bg-teal-500',
+    icon: 'text-teal-700',
+    badgeCircle: 'bg-teal-50 text-teal-700 border-teal-200/80',
+    pillBorder: 'border-teal-200/80 hover:border-teal-300',
+  },
+  indigo: {
+    bar: 'bg-indigo-500',
+    icon: 'text-indigo-700',
+    badgeCircle: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+    pillBorder: 'border-indigo-200/80 hover:border-indigo-300',
+  },
+  sky: {
+    bar: 'bg-sky-500',
+    icon: 'text-sky-700',
+    badgeCircle: 'bg-sky-50 text-sky-700 border-sky-200/80',
+    pillBorder: 'border-sky-200/80 hover:border-sky-300',
+  },
+  purple: {
+    bar: 'bg-purple-500',
+    icon: 'text-purple-700',
+    badgeCircle: 'bg-purple-50 text-purple-700 border-purple-200/80',
+    pillBorder: 'border-purple-200/80 hover:border-purple-300',
+  },
+  emerald: {
+    bar: 'bg-emerald-500',
+    icon: 'text-emerald-700',
+    badgeCircle: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+    pillBorder: 'border-emerald-200/80 hover:border-emerald-300',
+  },
 };
 
 const CONTAINER_WIDTH_CLASSES: Record<PageContainerVariant, string> = {
@@ -172,20 +197,26 @@ export function StickyAccordionPortal({
       {renderHeader && (
         <div
           data-sticky-accordion-portal="true"
-          className="fixed top-0 inset-x-0 z-[55] bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-sm animate-fade-in"
+          className="fixed top-0 inset-x-0 z-[55] bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-[0_8px_24px_-12px_rgba(15,23,42,0.14)] animate-fade-in"
         >
           <div
-            className={`${containerClass} min-h-[3.5rem] py-1.5 flex items-center justify-between gap-2 relative`}
+            className={`${containerClass} min-h-[3.5rem] py-2 flex items-center justify-between gap-2.5 relative`}
           >
-            <div className="min-w-0 flex-1">
-              <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                {title}
-              </p>
-              {subtitle !== undefined && subtitle !== null && (
-                <div className="text-xs text-slate-500 truncate">
-                  {subtitle}
-                </div>
-              )}
+            <div className="min-w-0 flex-1 flex items-center gap-2.5">
+              <span
+                aria-hidden="true"
+                className={`w-1 h-7 rounded-full shrink-0 ${accentStyles.bar}`}
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                  {title}
+                </p>
+                {subtitle !== undefined && subtitle !== null && (
+                  <div className="text-xs text-slate-500 truncate">
+                    {subtitle}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
@@ -195,9 +226,9 @@ export function StickyAccordionPortal({
                 onClick={onClose}
                 aria-label={resolvedCloseLabel}
                 title={resolvedCloseLabel}
-                className={`${TOUCH_TARGET.minButton} px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer active:scale-95 transition-all inline-flex items-center gap-1`}
+                className={`${TOUCH_TARGET.minButton} px-3 py-1.5 rounded-full bg-slate-100/95 hover:bg-slate-200/90 text-slate-800 border border-slate-200/90 text-xs font-bold cursor-pointer active:scale-95 transition-all inline-flex items-center gap-1.5`}
               >
-                <ChevronUp className={`w-3.5 h-3.5 ${accentStyles.icon}`} />
+                <ChevronUp className={`w-3.5 h-3.5 shrink-0 ${accentStyles.icon}`} />
                 <span>{headerCloseLabel}</span>
               </button>
             </div>
@@ -226,9 +257,14 @@ export function StickyAccordionPortal({
               onClick={onClose}
               aria-label={resolvedCloseLabel}
               title={resolvedCloseLabel}
-              className={`pointer-events-auto inline-flex items-center gap-1.5 ${TOUCH_TARGET.minButton} px-3.5 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-lg border border-slate-700/70 active:scale-95 transition-all cursor-pointer`}
+              className={`pointer-events-auto inline-flex items-center gap-2 ${TOUCH_TARGET.minButton} pl-2 pr-3.5 py-1.5 rounded-full bg-white/95 hover:bg-white text-slate-800 text-xs font-bold shadow-[0_12px_28px_-8px_rgba(15,23,42,0.18)] border backdrop-blur-md active:scale-95 transition-all cursor-pointer ${accentStyles.pillBorder}`}
             >
-              <ChevronUp className={`w-3.5 h-3.5 ${accentStyles.icon}`} />
+              <span
+                aria-hidden="true"
+                className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 ${accentStyles.badgeCircle}`}
+              >
+                <ChevronUp className="w-3.5 h-3.5" />
+              </span>
               <span>{pillLabel}</span>
             </button>
           </div>
