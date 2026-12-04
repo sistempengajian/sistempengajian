@@ -775,174 +775,195 @@ export default function InteractiveCalendar({
 
   return (
     <div className="space-y-3.5 sm:space-y-4">
-      {/* Baris Kontrol Atas: Kapsul Toggle Terpisah + Card Pencarian & Pemicu Modal Filter */}
-      <div
-        ref={topActionsRef}
-        className="flex flex-col md:flex-row md:items-center gap-2"
-      >
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          {/* Kapsul Toggle Terpisah: Ikon ringkas di Mobile, berlabel di sm:+ */}
-          <div
-            role="group"
-            aria-label="Mode Tampilan Jadwal"
-            className="inline-flex items-center gap-0.5 p-1 rounded-2xl bg-white/85 backdrop-blur-md border border-white/90 shadow-[0_8px_22px_-8px_rgba(15,23,42,0.08)] shrink-0"
-          >
-            <button
-              type="button"
-              onClick={() => setViewMode('calendar')}
-              aria-pressed={viewMode === 'calendar'}
-              aria-label="Tampilan Kalender"
-              title="Kalender"
-              className={`w-9 h-9 sm:w-auto sm:h-9 sm:px-3 flex items-center justify-center sm:gap-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer active:scale-95 ${
-                viewMode === 'calendar'
-                  ? `border shadow-2xs ${accent.softPill}`
-                  : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100/70'
-              }`}
+      {/* Baris Kontrol Atas: Search Lega + Action Dock Rapi & Modern */}
+      <div ref={topActionsRef} className="space-y-2">
+        <div
+          className={`flex gap-2 ${
+            canPropose && !canManage
+              ? 'flex-col md:flex-row md:items-center'
+              : 'flex-col'
+          }`}
+        >
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            {/* Kapsul Toggle Terpisah: Ikon ringkas di Mobile, berlabel di sm:+ */}
+            <div
+              role="group"
+              aria-label="Mode Tampilan Jadwal"
+              className="inline-flex items-center gap-0.5 p-1 rounded-2xl bg-white/85 backdrop-blur-md border border-white/90 shadow-[0_8px_22px_-8px_rgba(15,23,42,0.08)] shrink-0"
             >
-              <CalendarDays className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">Kalender</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('calendar')}
+                aria-pressed={viewMode === 'calendar'}
+                aria-label="Tampilan Kalender"
+                title="Kalender"
+                className={`w-9 h-9 sm:w-auto sm:h-9 sm:px-3 flex items-center justify-center sm:gap-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer active:scale-95 ${
+                  viewMode === 'calendar'
+                    ? `border shadow-2xs ${accent.softPill}`
+                    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100/70'
+                }`}
+              >
+                <CalendarDays className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Kalender</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setIsSessionSheetExpanded(false);
-                setViewMode('agenda');
-              }}
-              aria-pressed={viewMode === 'agenda'}
-              aria-label={
-                agendaFilteredSchedules.length > 0
-                  ? `Tampilan Agenda (${agendaFilteredSchedules.length} sesi)`
-                  : 'Tampilan Agenda'
-              }
-              title="Agenda"
-              className={`relative w-9 h-9 sm:w-auto sm:h-9 sm:px-3 flex items-center justify-center sm:gap-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer active:scale-95 ${
-                viewMode === 'agenda'
-                  ? `border shadow-2xs ${accent.softPill}`
-                  : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100/70'
-              }`}
-            >
-              <List className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">Agenda</span>
-              {agendaFilteredSchedules.length > 0 && (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className={`sm:hidden absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-                      viewMode === 'agenda' ? accent.dotScheduled : 'bg-slate-400'
-                    }`}
-                  />
-                  <span
-                    className={`hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none shrink-0 ${accent.countBadge}`}
-                  >
-                    {agendaFilteredSchedules.length}
-                  </span>
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* Card Pencarian + Tombol Pemicu Filter Bottom Sheet */}
-          <div className="flex-1 min-w-0 flex items-center gap-1.5 p-1 rounded-2xl bg-white/85 backdrop-blur-md border border-white/90 shadow-[0_8px_22px_-8px_rgba(15,23,42,0.08)]">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari jadwal, ustadz, kelas..."
-                className={`w-full min-h-[38px] pl-8 sm:pl-9 pr-8 py-1.5 text-xs bg-slate-50/75 border border-transparent rounded-xl focus:bg-white focus:border-slate-200 focus:outline-none focus:ring-2 ${accent.ringFocus} text-slate-800 font-medium placeholder:text-slate-400`}
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Hapus pencarian"
-                  className="min-w-[34px] min-h-[34px] flex items-center justify-center absolute right-0.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSessionSheetExpanded(false);
+                  setViewMode('agenda');
+                }}
+                aria-pressed={viewMode === 'agenda'}
+                aria-label={
+                  agendaFilteredSchedules.length > 0
+                    ? `Tampilan Agenda (${agendaFilteredSchedules.length} sesi)`
+                    : 'Tampilan Agenda'
+                }
+                title="Agenda"
+                className={`relative w-9 h-9 sm:w-auto sm:h-9 sm:px-3 flex items-center justify-center sm:gap-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer active:scale-95 ${
+                  viewMode === 'agenda'
+                    ? `border shadow-2xs ${accent.softPill}`
+                    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100/70'
+                }`}
+              >
+                <List className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Agenda</span>
+                {agendaFilteredSchedules.length > 0 && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className={`sm:hidden absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                        viewMode === 'agenda' ? accent.dotScheduled : 'bg-slate-400'
+                      }`}
+                    />
+                    <span
+                      className={`hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none shrink-0 ${accent.countBadge}`}
+                    >
+                      {agendaFilteredSchedules.length}
+                    </span>
+                  </>
+                )}
+              </button>
             </div>
 
+            {/* Card Pencarian + Tombol Pemicu Filter Bottom Sheet */}
+            <div className="flex-1 min-w-0 flex items-center gap-1.5 p-1 rounded-2xl bg-white/85 backdrop-blur-md border border-white/90 shadow-[0_8px_22px_-8px_rgba(15,23,42,0.08)]">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari jadwal, ustadz, kelas..."
+                  className={`w-full min-h-[38px] pl-8 sm:pl-9 pr-8 py-1.5 text-xs bg-slate-50/75 border border-transparent rounded-xl focus:bg-white focus:border-slate-200 focus:outline-none focus:ring-2 ${accent.ringFocus} text-slate-800 font-medium placeholder:text-slate-400`}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Hapus pencarian"
+                    className="min-w-[34px] min-h-[34px] flex items-center justify-center absolute right-0.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsFilterSheetOpen(true)}
+                aria-haspopup="dialog"
+                aria-expanded={isFilterSheetOpen}
+                aria-label={
+                  activeFilterCount > 0
+                    ? `Buka filter jadwal (${activeFilterCount} filter aktif)`
+                    : 'Buka filter jadwal'
+                }
+                title="Filter Jadwal"
+                className={`min-h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer shrink-0 active:scale-95 ${
+                  activeFilterCount > 0
+                    ? `px-2.5 sm:px-3 ${accent.softPill}`
+                    : 'px-2.5 sm:px-3 bg-slate-50/90 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Filter</span>
+                {activeFilterCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none ${accent.countBadge}`}
+                  >
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* CTA Pengajar / Wali Kelas (1 tombol sejajar Search di Desktop) */}
+          {!canManage && canPropose && (
             <button
               type="button"
-              onClick={() => setIsFilterSheetOpen(true)}
-              aria-haspopup="dialog"
-              aria-expanded={isFilterSheetOpen}
-              aria-label={
-                activeFilterCount > 0
-                  ? `Buka filter jadwal (${activeFilterCount} filter aktif)`
-                  : 'Buka filter jadwal'
-              }
-              title="Filter Jadwal"
-              className={`min-h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer shrink-0 active:scale-95 ${
-                activeFilterCount > 0
-                  ? `px-2.5 sm:px-3 ${accent.softPill}`
-                  : 'px-2.5 sm:px-3 bg-slate-50/90 hover:bg-slate-100 text-slate-700 border-slate-200/80'
-              }`}
+              onClick={() => handleOpenCreateModal()}
+              className={`min-h-[42px] w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 ${accent.buttonPrimary} text-white rounded-2xl text-xs font-bold transition-all active:scale-95 shadow-sm border cursor-pointer shrink-0`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Filter</span>
-              {activeFilterCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none ${accent.countBadge}`}
-                >
-                  {activeFilterCount}
-                </span>
-              )}
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Ajukan Jadwal</span>
             </button>
-          </div>
+          )}
         </div>
 
-        {/* Tombol Aksi (khusus Pengajar / PJ / Admin) */}
-        {(canManage || canPropose) && (
-          <div className="grid grid-cols-2 md:flex items-center gap-2 shrink-0 w-full md:w-auto">
-            {canManage && (
-              <>
-                <Link
-                  href="/presensi?role=manage"
-                  prefetch={true}
-                  className={`col-span-2 md:col-span-1 min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold border transition-all active:scale-95 cursor-pointer shrink-0 ${accent.softPill}`}
-                >
-                  <QrCode className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Monitor Presensi</span>
-                </Link>
-                <Link
-                  href="/jadwal/kendala"
-                  prefetch={true}
-                  className={`min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold border transition-all active:scale-95 cursor-pointer shrink-0 ${
-                    pendingIssuesTotalCount > 0
-                      ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200/90'
-                      : accent.softPill
-                  }`}
-                >
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                  <span className="truncate">Kendala</span>
-                  {pendingIssuesTotalCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none bg-amber-200/80 text-amber-950 shrink-0">
-                      {pendingIssuesTotalCount}
-                    </span>
-                  )}
-                </Link>
-                <Link
-                  href="/jadwal/rolling-pengajian"
-                  prefetch={true}
-                  className={`min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 bg-gradient-to-r ${rollingTheme.buttonGradient} text-white rounded-xl text-xs font-bold transition-all active:scale-95 shadow-sm ${rollingTheme.buttonShadow} border ${rollingTheme.buttonBorder} cursor-pointer shrink-0`}
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                  <span className="truncate">Rolling</span>
-                </Link>
-              </>
-            )}
+        {/* Baris Aksi Khusus Admin / PJ: Dock Operasional Simetris + 1 Primary CTA */}
+        {canManage && (
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <nav
+              aria-label="Aksi Pengelola Jadwal"
+              className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-2xl bg-white/85 backdrop-blur-md border border-white/90 shadow-[0_8px_22px_-8px_rgba(15,23,42,0.08)]"
+            >
+              <Link
+                href="/presensi?role=manage"
+                prefetch={true}
+                className="min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100/80 transition-colors inline-flex items-center justify-center gap-1.5 active:scale-95"
+              >
+                <QrCode className={`w-3.5 h-3.5 shrink-0 ${accent.iconText}`} />
+                <span className="sm:hidden truncate">Presensi</span>
+                <span className="hidden sm:inline whitespace-nowrap">Monitor Presensi</span>
+              </Link>
+
+              <Link
+                href="/jadwal/kendala"
+                prefetch={true}
+                className={`min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 active:scale-95 ${
+                  pendingIssuesTotalCount > 0
+                    ? 'bg-amber-50 hover:bg-amber-100/90 text-amber-900 border border-amber-200/80'
+                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100/80'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                <span className="truncate">Kendala</span>
+                {pendingIssuesTotalCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none bg-amber-200/90 text-amber-950 shrink-0 tabular-nums">
+                    {pendingIssuesTotalCount}
+                  </span>
+                )}
+              </Link>
+
+              <Link
+                href="/jadwal/rolling-pengajian"
+                prefetch={true}
+                className="min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100/80 transition-colors inline-flex items-center justify-center gap-1.5 active:scale-95"
+              >
+                <Sparkles className={`w-3.5 h-3.5 shrink-0 ${rollingTheme.modalHeaderIconColor}`} />
+                <span className="truncate">Rolling</span>
+              </Link>
+            </nav>
 
             <button
               type="button"
               onClick={() => handleOpenCreateModal()}
-              className={`min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 ${accent.buttonPrimary} text-white rounded-xl text-xs font-bold transition-all active:scale-95 shadow-sm border cursor-pointer shrink-0 ${!canManage ? 'col-span-2 md:col-span-1' : ''}`}
+              className={`min-h-[42px] sm:min-h-[44px] w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-2 ${accent.buttonPrimary} text-white rounded-2xl text-xs font-bold transition-all active:scale-95 shadow-sm border cursor-pointer shrink-0`}
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span className="truncate">{canManage ? 'Buat Jadwal' : 'Ajukan Jadwal'}</span>
+              <span>Buat Jadwal</span>
             </button>
           </div>
         )}

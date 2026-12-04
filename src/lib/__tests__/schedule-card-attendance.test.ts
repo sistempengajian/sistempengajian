@@ -3,6 +3,7 @@ import { ScheduleStatus, AttendanceStatus, StudentAbsenceType } from '@prisma/cl
 import {
   resolveStudentCardAttendance,
   resolveParentCardAttendance,
+  shouldWarnStudentSessionNotStarted,
 } from '@/components/jadwal/scheduleAttendanceUtils';
 
 const NOW_MS = new Date('2026-12-03T12:00:00.000Z').getTime();
@@ -180,6 +181,42 @@ function runTests() {
     assert.equal(multiMixed.kind, 'MULTI_SUMMARY');
     assert.equal(multiMixed.presentCount, 1);
     assert.equal(multiMixed.totalCount, 2);
+  }
+
+  // 9. Santri Scan Presensi QR guard on SCHEDULED vs ACTIVE/COMPLETED sessions
+  {
+    assert.equal(
+      shouldWarnStudentSessionNotStarted({
+        scheduleStatus: ScheduleStatus.SCHEDULED,
+        hasActiveSession: false,
+        isScheduleCompleted: false,
+      }),
+      true
+    );
+    assert.equal(
+      shouldWarnStudentSessionNotStarted({
+        scheduleStatus: ScheduleStatus.SCHEDULED,
+        hasActiveSession: true,
+        isScheduleCompleted: false,
+      }),
+      false
+    );
+    assert.equal(
+      shouldWarnStudentSessionNotStarted({
+        scheduleStatus: ScheduleStatus.ACTIVE,
+        hasActiveSession: false,
+        isScheduleCompleted: false,
+      }),
+      false
+    );
+    assert.equal(
+      shouldWarnStudentSessionNotStarted({
+        scheduleStatus: ScheduleStatus.COMPLETED,
+        hasActiveSession: false,
+        isScheduleCompleted: true,
+      }),
+      false
+    );
   }
 
   console.log('✅ All schedule card attendance tests passed.');

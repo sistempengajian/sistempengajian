@@ -28,6 +28,11 @@ import {
 } from 'lucide-react';
 import { StudentClassData } from '../types';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { useToast } from '@/components/ui/Toast';
+import {
+  STUDENT_SESSION_NOT_STARTED_ALERT,
+  shouldWarnStudentSessionNotStarted,
+} from '@/components/jadwal/scheduleAttendanceUtils';
 import { getBaseDisplayName, getDisplayName } from '@/lib/student-name';
 import { formatWhatsAppUrl, displayPhoneNumber } from '@/lib/whatsapp';
 import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
@@ -43,6 +48,7 @@ interface StudentClassViewProps {
 }
 
 export default function StudentClassView({ data, initialTab = 'jadwal' }: StudentClassViewProps) {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'jadwal' | 'tugas' | 'teman'>(initialTab);
   const [periodFilter, setPeriodFilter] = useState<'THIS_MONTH' | 'THIS_WEEK' | 'LAST_MONTH' | 'ALL'>('THIS_MONTH');
   const [scopeFilter, setScopeFilter] = useState<'ALL' | 'UPCOMING' | 'PAST'>('ALL');
@@ -294,13 +300,27 @@ export default function StudentClassView({ data, initialTab = 'jadwal' }: Studen
           </Link>
 
           {isUpcoming && (
-            <Link
-              href={`/presensi?scheduleId=${sch.id}`}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-all active:scale-95"
-            >
-              <QrCode className="w-3.5 h-3.5" />
-              <span>Presensi</span>
-            </Link>
+            shouldWarnStudentSessionNotStarted({
+              scheduleStatus: sch.status,
+              hasActiveSession: false,
+            }) ? (
+              <button
+                type="button"
+                onClick={() => toast.warning(STUDENT_SESSION_NOT_STARTED_ALERT, 5000)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-all active:scale-95 cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Presensi</span>
+              </button>
+            ) : (
+              <Link
+                href={`/presensi?scheduleId=${sch.id}`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-all active:scale-95"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Presensi</span>
+              </Link>
+            )
           )}
         </div>
       </div>

@@ -342,3 +342,20 @@ export function resolveParentCardAttendance(params: {
     perChildStatus,
   };
 }
+
+export const STUDENT_SESSION_NOT_STARTED_ALERT =
+  'Sesi pengajian berstatus Terjadwal dan belum dimulai. Scan Presensi QR baru tersedia setelah sesi dimulai oleh pengajar.';
+
+/**
+ * Mengembalikan true bila tombol Scan Presensi QR untuk Santri harus diblokir
+ * karena sesi masih berstatus Terjadwal dan belum dimulai.
+ */
+export function shouldWarnStudentSessionNotStarted(params: {
+  scheduleStatus: ScheduleStatus | string;
+  hasActiveSession: boolean;
+  isScheduleCompleted?: boolean;
+}): boolean {
+  if (params.isScheduleCompleted) return false;
+  if (params.hasActiveSession) return false;
+  return params.scheduleStatus === ScheduleStatus.SCHEDULED;
+}

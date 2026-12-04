@@ -10,15 +10,15 @@ export default function JadwalLoading() {
         <div className="h-4 w-72 max-w-full bg-slate-400/15 rounded-lg animate-pulse" />
       </div>
 
-      {/* Top Control Row Skeleton: Detached Icon Toggle + Search/Filter Pill */}
-      <div className="flex flex-col md:flex-row md:items-center gap-2">
-        <div className="flex items-center gap-2 flex-1">
+      {/* Top Control Row Skeleton: Detached Icon Toggle + Search/Filter Pill + Action Bar */}
+      <div className="space-y-2">
+        <div className="flex items-center gap-2">
           <div className="h-11 w-[84px] sm:w-48 bg-white/85 rounded-2xl border border-white/90 shadow-xs animate-pulse shrink-0" />
           <div className="h-11 flex-1 bg-white/85 rounded-2xl border border-white/90 shadow-xs animate-pulse" />
         </div>
-        <div className="hidden md:flex gap-2 shrink-0">
-          <div className="h-10 w-24 bg-slate-200/80 rounded-xl animate-pulse" />
-          <div className="h-10 w-28 bg-slate-200/90 rounded-xl animate-pulse" />
+        <div className="hidden sm:flex items-center justify-between gap-2">
+          <div className="h-11 w-80 bg-white/85 rounded-2xl border border-white/90 shadow-xs animate-pulse" />
+          <div className="h-11 w-32 bg-slate-200/80 rounded-2xl animate-pulse shrink-0" />
         </div>
       </div>
 
