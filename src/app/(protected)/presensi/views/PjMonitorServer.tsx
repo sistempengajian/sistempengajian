@@ -20,7 +20,10 @@ export default async function PjMonitorServer({
   const data = await loadPjTerritorySessions(roleCodes, organizationId);
 
   return (
-    <PageContainer variant="standard" className="space-y-5">
+    <PageContainer
+      variant="medium"
+      className="space-y-3.5 sm:space-y-4 animate-fade-in"
+    >
       <ErrorBoundary sectionName="Monitor Presensi Wilayah">
         <PjTerritoryMonitor
           roleCodes={roleCodes}

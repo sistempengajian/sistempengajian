@@ -17,11 +17,11 @@ import {
   ArrowLeftRight,
   ArrowLeft,
   ChevronDown,
+  ChevronRight,
   Check,
   Calendar,
   Lock,
   Loader2,
-  ShieldCheck,
   BookOpen,
   ExternalLink,
 } from 'lucide-react';
@@ -133,21 +133,18 @@ const COCKPIT_ROLE_ACCENTS = {
     icon: 'text-purple-600',
     activeTab: 'bg-white text-purple-800 font-bold shadow-xs border border-purple-200',
     switchBtn: 'bg-purple-50 hover:bg-purple-100 text-purple-800 border-purple-200/80',
-    roleLabel: 'Mode Pengawasan Admin Master',
   },
   sky: {
     badge: 'bg-blue-50 text-blue-800 border-blue-200',
     icon: 'text-blue-600',
     activeTab: 'bg-white text-blue-800 font-bold shadow-xs border border-blue-200',
     switchBtn: 'bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-200/80',
-    roleLabel: 'Mode Pengawasan PJ Wilayah',
   },
   teal: {
     badge: 'bg-teal-50 text-teal-800 border-teal-200',
     icon: 'text-teal-600',
     activeTab: 'bg-white text-teal-800 font-bold shadow-xs border border-teal-100',
     switchBtn: 'bg-teal-50 hover:bg-teal-100 text-teal-800 border-teal-200/80',
-    roleLabel: 'Pengajar',
   },
 } as const;
 
@@ -428,27 +425,32 @@ export default function ClassroomCockpit({
 
   return (
     <div className="space-y-4 sm:space-y-5 animate-fade-in">
-      {/* Bar Navigasi Kembali ke Monitor Wilayah untuk Admin Master / PJ */}
+      {/* Bar Navigasi Breadcrumb ke Monitor Wilayah untuk Admin Master / PJ */}
       {showBackToTerritory && (
-        <div
-          className={`px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 flex-wrap ${accent.badge}`}
+        <nav
+          aria-label="Breadcrumb"
+          className="flex items-center gap-2 text-xs pr-14 sm:pr-16 xl:pr-0 min-w-0"
         >
           <Link
             href="/presensi?role=manage"
-            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-white/90 hover:bg-white text-slate-800 border border-slate-200/80 text-xs font-bold shadow-2xs transition-colors"
+            prefetch={true}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-slate-700 hover:text-slate-900 bg-white/90 backdrop-blur-md hover:bg-white border border-white/90 transition-all active:scale-95 shadow-[0_6px_16px_-6px_rgba(15,23,42,0.10)] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Kembali ke Kendali Wilayah</span>
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Kendali Wilayah</span>
           </Link>
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold">
-            <ShieldCheck className={`w-4 h-4 ${accent.icon}`} />
-            <span>{accent.roleLabel}</span>
+          <ChevronRight
+            className="w-3.5 h-3.5 shrink-0 text-slate-400"
+            aria-hidden="true"
+          />
+          <span className="text-slate-800 font-semibold truncate">
+            {scheduleTitle}
           </span>
-        </div>
+        </nav>
       )}
 
       {/* 1. Header Action-First Ruang Kelas Pengajian */}
-      <div className="bg-white/90 backdrop-blur-md p-4 sm:p-5 rounded-3xl border border-slate-200/75 shadow-xs space-y-3.5">
+      <div className="bg-white/90 backdrop-blur-md p-4 sm:p-5 rounded-3xl border border-slate-200/75 shadow-[0_6px_22px_-6px_rgba(15,23,42,0.10),0_2px_6px_-2px_rgba(15,23,42,0.05)] space-y-3.5">
         {/* Baris 1: Status Sesi + Tingkat/Organisasi + Tombol Ganti Sesi */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
