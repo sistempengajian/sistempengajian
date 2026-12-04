@@ -31,6 +31,7 @@ import {
 import { formatWibDateInput, formatWibTimeInput } from '@/lib/schedule-wib';
 import { useToast } from '@/components/ui/Toast';
 import { getBaseDisplayName } from '@/lib/student-name';
+import { JADWAL_SUBPAGE_CARD_CLASS } from '@/components/jadwal/shared/JadwalSubpageHeader';
 
 export interface IssueReportRecordForPj {
   id: string;
@@ -173,7 +174,7 @@ export default function IssueResolutionPanel({
   };
 
   return (
-    <div className="rounded-3xl bg-white/95 border border-slate-200/90 p-4 sm:p-5 shadow-xs space-y-4">
+    <div className={`${JADWAL_SUBPAGE_CARD_CLASS} p-4 sm:p-5 space-y-4`}>
       {/* Header Status & Sesi */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="space-y-1 min-w-0">

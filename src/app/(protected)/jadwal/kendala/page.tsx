@@ -44,7 +44,10 @@ export default async function PjScheduleIssuesPage() {
   }
 
   return (
-    <PageContainer variant="standard" className="animate-fade-in">
+    <PageContainer
+      variant="medium"
+      className="space-y-3.5 sm:space-y-4 animate-fade-in"
+    >
       <PjIssueInboxClient reports={result.reports as any} />
     </PageContainer>
   );
