@@ -470,7 +470,7 @@ export default function RollingPengajianListView({
       {ConfirmModalComponent()}
 
       <StickyAccordionPortal
-        containerVariant="wide"
+        containerVariant="medium"
         hasBottomNav={true}
         accent="indigo"
         isExpanded={Boolean(expandedItem)}

@@ -22,7 +22,10 @@ export default async function RollingPengajarPage({ searchParams }: PageProps) {
   const rollingsRes = await getTeacherRollings();
 
   return (
-    <PageContainer variant="wide" className="px-3 sm:px-6 space-y-6">
+    <PageContainer
+      variant="medium"
+      className="space-y-3.5 sm:space-y-4 animate-fade-in"
+    >
       <TeacherRollingListView
         initialRollings={rollingsRes.data || []}
         canManage={true}

@@ -5,7 +5,6 @@ import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import {
-  ArrowLeft,
   ArrowRight,
   BookOpen,
   Building2,
@@ -58,6 +57,11 @@ import {
   computeAllowedOrgSet,
   type RollingScopedOrganization,
 } from '../rolling-shared/rollingTheme';
+import JadwalSubpageHeader, {
+  JADWAL_SUBPAGE_CARD_CLASS,
+  JADWAL_SUBPAGE_EMPTY_CLASS,
+  JADWAL_SUBPAGE_TOOLBAR_CLASS,
+} from '@/components/jadwal/shared/JadwalSubpageHeader';
 
 const UnifiedProgramFormModal = dynamic(
   () => import('./UnifiedProgramFormModal'),
@@ -360,108 +364,108 @@ export default function UnifiedRollingHub({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Header Bar 1-Pintu */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
-        <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <Link
-              href="/jadwal"
-              prefetch={true}
-              aria-label="Kembali ke Kalender Jadwal"
-              className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-50 border border-slate-200/80 text-slate-600 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-colors shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
-                  Otomatisasi Jadwal Rolling
-                </h1>
-                {!showOrgSelector && primaryOrg && (
-                  <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                    {primaryOrg.name}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-500 mt-0.5 truncate">
-                Kelola rotasi ustadz, materi, &amp; generate sesi otomatis dalam 1 alur terpadu.
-              </p>
-            </div>
-          </div>
+    <div className="space-y-3.5 sm:space-y-4">
+      <JadwalSubpageHeader
+        breadcrumbLabel="Otomatisasi Rolling"
+        title="Otomatisasi Jadwal Rolling"
+        description="Kelola rotasi ustadz, materi, & generate sesi otomatis dalam 1 alur terpadu."
+        titleBadge={
+          !showOrgSelector && primaryOrg ? (
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/90 text-slate-700 border border-slate-200/90 shadow-2xs">
+              {primaryOrg.name}
+            </span>
+          ) : undefined
+        }
+      />
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setProgramToEdit(null);
-                setIsProgramModalOpen(true);
-              }}
-              className={`min-h-[44px] flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all ${accent.primaryButton}`}
-            >
-              <Plus className="w-4 h-4" />
-              <span>Buat Program</span>
-            </button>
-          </div>
-        </div>
-
-        {/* 3 Clean Hub Tabs */}
-        <div className="px-4 sm:px-5 border-t border-slate-100 bg-slate-50/50 flex items-center gap-5 overflow-x-auto">
+      {/* Baris Segmented Tabs + CTA Utama (di bawah header boxless) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div
+          role="tablist"
+          aria-label="Navigasi hub rolling pengajian"
+          className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-2xl bg-white border border-slate-200/90 shadow-[0_4px_14px_-6px_rgba(15,23,42,0.08)] flex-1 sm:flex-initial"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'programs'}
             onClick={() => setActiveTab('programs')}
-            className={`min-h-[44px] py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-[40px] sm:min-h-[38px] min-w-0 overflow-hidden px-1.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
               activeTab === 'programs'
-                ? accent.activeTab
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? `${accent.softBadge} border shadow-2xs`
+                : 'border border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <Sparkles className="w-4 h-4" />
-            <span>Program Pengajian</span>
-            <span className="px-1.5 py-0.5 rounded-full bg-slate-200/70 text-slate-700 text-xs font-bold">
+            <Sparkles className="hidden sm:inline w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="sm:hidden truncate">Program</span>
+            <span className="hidden sm:inline">Program Pengajian</span>
+            <span className="px-1.5 py-0.5 rounded-full bg-slate-100/90 text-slate-700 text-[11px] font-bold leading-none tabular-nums shrink-0">
               {programs.length}
             </span>
           </button>
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'history'}
             onClick={() => setActiveTab('history')}
-            className={`min-h-[44px] py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-[40px] sm:min-h-[38px] min-w-0 overflow-hidden px-1.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
               activeTab === 'history'
-                ? accent.activeTab
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? `${accent.softBadge} border shadow-2xs`
+                : 'border border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <History className="w-4 h-4" />
-            <span>Riwayat Generate</span>
-            <span className="px-1.5 py-0.5 rounded-full bg-slate-200/70 text-slate-700 text-xs font-bold">
+            <History className="hidden sm:inline w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="sm:hidden truncate">Riwayat</span>
+            <span className="hidden sm:inline">Riwayat Generate</span>
+            <span className="px-1.5 py-0.5 rounded-full bg-slate-100/90 text-slate-700 text-[11px] font-bold leading-none tabular-nums shrink-0">
               {batches.length}
             </span>
           </button>
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'templates'}
             onClick={() => setActiveTab('templates')}
-            className={`min-h-[44px] py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-[40px] sm:min-h-[38px] min-w-0 overflow-hidden px-1.5 sm:px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
               activeTab === 'templates'
-                ? accent.activeTab
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? `${accent.softBadge} border shadow-2xs`
+                : 'border border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <Layers className="w-4 h-4" />
-            <span>Pustaka Template</span>
-            <span className="px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-500 text-xs font-semibold">
-              {templateTotalCount} · Opsional
+            <Layers className="hidden sm:inline w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="sm:hidden truncate">Template</span>
+            <span className="hidden sm:inline">Pustaka Template</span>
+            <span className="px-1.5 py-0.5 rounded-full bg-slate-100/90 text-slate-700 text-[11px] font-bold leading-none tabular-nums shrink-0">
+              {templateTotalCount}
             </span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setProgramToEdit(null);
+            setIsProgramModalOpen(true);
+          }}
+          className={`min-h-[42px] w-full sm:w-auto px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all shrink-0 ${accent.primaryButton}`}
+        >
+          <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Buat Program</span>
+        </button>
       </div>
 
       {/* Filter Toolbar (Programs & History) */}
       {activeTab !== 'templates' && (
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-3 sm:p-4 shadow-2xs flex flex-col sm:flex-row gap-2.5">
+        <div
+          className={`${JADWAL_SUBPAGE_TOOLBAR_CLASS} flex flex-col sm:flex-row sm:items-center gap-2`}
+        >
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search
+              className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
             <input
               type="text"
               value={searchQuery}
@@ -476,7 +480,7 @@ export default function UnifiedRollingHub({
           </div>
 
           {activeTab === 'programs' && (
-            <div className="grid grid-cols-1 sm:flex items-center gap-2">
+            <div className="grid grid-cols-1 sm:flex items-center gap-2 pt-2 border-t border-slate-100 sm:pt-0 sm:border-t-0">
               {showOrgSelector && (
                 <select
                   value={orgFilterId}
@@ -513,7 +517,7 @@ export default function UnifiedRollingHub({
       {activeTab === 'programs' && (
         <div className="space-y-3.5">
           {filteredPrograms.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-dashed border-slate-200 p-10 text-center flex flex-col items-center justify-center gap-2.5">
+            <div className={JADWAL_SUBPAGE_EMPTY_CLASS}>
               <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${accent.softBadge}`}>
                 <Sparkles className="w-6 h-6" />
               </div>
@@ -545,7 +549,7 @@ export default function UnifiedRollingHub({
                 <div
                   key={item.id}
                   ref={accordion.getCardRef(item.id)}
-                  className="bg-white rounded-2xl border border-slate-200/85 p-4 sm:p-5 shadow-2xs space-y-3.5"
+                  className={`${JADWAL_SUBPAGE_CARD_CLASS} p-4 sm:p-5 space-y-3.5`}
                 >
                   {/* Card Top Header */}
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -731,7 +735,7 @@ export default function UnifiedRollingHub({
       {activeTab === 'history' && (
         <div className="space-y-3">
           {filteredBatches.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-dashed border-slate-200 p-10 text-center flex flex-col items-center justify-center gap-2.5">
+            <div className={JADWAL_SUBPAGE_EMPTY_CLASS}>
               <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${accent.softBadge}`}>
                 <Calendar className="w-6 h-6" />
               </div>
@@ -746,7 +750,7 @@ export default function UnifiedRollingHub({
             filteredBatches.map((batch) => (
               <div
                 key={batch.batchId}
-                className="bg-white rounded-2xl border border-slate-200/85 p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
+                className={`${JADWAL_SUBPAGE_CARD_CLASS} p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5`}
               >
                 <div className="space-y-1.5 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -817,7 +821,7 @@ export default function UnifiedRollingHub({
       {/* ==================================================================== */}
       {activeTab === 'templates' && (
         <div className="space-y-4">
-          <div className="p-4 rounded-2xl bg-white border border-slate-200/80 text-xs text-slate-600 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className={`${JADWAL_SUBPAGE_CARD_CLASS} p-4 text-xs text-slate-600 flex flex-col sm:flex-row sm:items-center justify-between gap-2`}>
             <div>
               <p className="font-bold text-slate-900 text-sm">
                 Pustaka Template Bersama (Opsional)
@@ -830,7 +834,7 @@ export default function UnifiedRollingHub({
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Kolom Template Ustadz */}
-            <div className="bg-white rounded-2xl border border-slate-200/85 p-4 space-y-3">
+            <div className={`${JADWAL_SUBPAGE_CARD_CLASS} p-4 space-y-3`}>
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
                 <div className="flex items-center gap-2">
                   <Users className="w-4 h-4 text-sky-600" />
@@ -910,7 +914,7 @@ export default function UnifiedRollingHub({
             </div>
 
             {/* Kolom Template Materi */}
-            <div className="bg-white rounded-2xl border border-slate-200/85 p-4 space-y-3">
+            <div className={`${JADWAL_SUBPAGE_CARD_CLASS} p-4 space-y-3`}>
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
                 <div className="flex items-center gap-2">
                   <BookOpen className="w-4 h-4 text-teal-600" />
@@ -1076,7 +1080,7 @@ export default function UnifiedRollingHub({
       {ConfirmModalComponent()}
 
       <StickyAccordionPortal
-        containerVariant="wide"
+        containerVariant="medium"
         hasBottomNav={true}
         accent="indigo"
         isExpanded={activeTab === 'programs' && Boolean(expandedProgram)}

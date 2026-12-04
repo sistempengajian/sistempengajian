@@ -1449,7 +1449,7 @@ test('R3 TeacherLessonPlanClientView: public token route sticky header + Tutup M
   assert.match(teacher, /!mt-0 h-0 w-full pointer-events-none/);
 });
 
-test('R3 Rolling Views: all 4 views enable sticky header & bottom close pill with wide container and BottomNav', () => {
+test('R3 Rolling Views: all 4 views enable sticky header & bottom close pill with medium container and BottomNav', () => {
   const teacherRolling = readRepoFile(
     'src/components/jadwal/rolling-pengajar/TeacherRollingListView.tsx'
   );
@@ -1471,7 +1471,7 @@ test('R3 Rolling Views: all 4 views enable sticky header & bottom close pill wit
   ] as const) {
     assert.match(src, /useStickyAccordion\(/, `${name} must use useStickyAccordion`);
     assert.match(src, /<StickyAccordionPortal/, `${name} must render StickyAccordionPortal`);
-    assert.match(src, /containerVariant="wide"/, `${name} must align with wide PageContainer`);
+    assert.match(src, /containerVariant="medium"/, `${name} must align with medium PageContainer`);
     assert.match(src, /hasBottomNav=\{true\}/, `${name} must reserve BottomNav clearance`);
     assert.match(src, new RegExp(`accent="${accent}"`), `${name} accent mismatch`);
     assert.match(src, new RegExp(`pillLabel="${pillLabel}"`), `${name} pillLabel mismatch`);
