@@ -19,10 +19,15 @@ export async function generateMetadata({
 
 export default async function TeacherLessonPlanPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ token: string }>;
+  searchParams?: Promise<{ from?: string }>;
 }) {
-  const resolvedParams = await params;
+  const [resolvedParams, resolvedSearch] = await Promise.all([
+    params,
+    searchParams || Promise.resolve({} as { from?: string }),
+  ]);
   const token = resolvedParams.token;
 
   const data = await getTeacherLessonPlanData(token);
@@ -54,6 +59,13 @@ export default async function TeacherLessonPlanPage({
     );
   }
 
+  const backHref =
+    resolvedSearch?.from === 'modul'
+      ? `/jadwal/${data.schedule.id}/modul`
+      : resolvedSearch?.from === 'detail'
+        ? `/jadwal/${data.schedule.id}`
+        : undefined;
+
   return (
     <TeacherLessonPlanClientView
       token={token}
@@ -61,6 +73,7 @@ export default async function TeacherLessonPlanPage({
       teacher={data.teacher}
       initialTabs={data.tabs}
       initialPendingInquirersCount={data.pendingInquirersCount ?? 0}
+      backHref={backHref}
     />
   );
 }

@@ -18,6 +18,7 @@ import {
   Check,
   Award,
   ArrowRight,
+  ArrowLeft,
   Info,
   ExternalLink,
   Target,
@@ -57,9 +58,11 @@ interface TeacherLessonPlanClientViewProps {
     fullName: string;
     isSubstitute: boolean;
     isPrimary: boolean;
+    isManager?: boolean;
   };
   initialTabs: GenerationTabPlan[];
   initialPendingInquirersCount?: number;
+  backHref?: string;
 }
 
 export default function TeacherLessonPlanClientView({
@@ -68,6 +71,7 @@ export default function TeacherLessonPlanClientView({
   teacher,
   initialTabs,
   initialPendingInquirersCount = 0,
+  backHref,
 }: TeacherLessonPlanClientViewProps) {
   const [tabs, setTabs] = useState<GenerationTabPlan[]>(initialTabs);
   const [activeTabId, setActiveTabId] = useState<string>(
@@ -328,6 +332,16 @@ export default function TeacherLessonPlanClientView({
       >
         <div className="max-w-4xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
+            {backHref && (
+              <Link
+                href={backHref}
+                className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors shrink-0 active:scale-95"
+                title="Kembali ke Detail Jadwal"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Kembali</span>
+              </Link>
+            )}
             <div className="w-9 h-9 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
               <BookOpen className="w-5 h-5" />
             </div>
@@ -428,8 +442,10 @@ export default function TeacherLessonPlanClientView({
         <section className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/80 shadow-xs space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div>
-              <span className="text-xs text-slate-500 block">Pengajar Bertugas:</span>
-              <div className="flex items-center gap-2 mt-0.5">
+              <span className="text-xs text-slate-500 block">
+                {teacher.isManager ? 'Admin / PJ Pengelola:' : 'Pengajar Bertugas:'}
+              </span>
+              <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                 <span className="font-bold text-slate-900 text-sm">
                   {teacher.fullName}
                 </span>
@@ -440,6 +456,10 @@ export default function TeacherLessonPlanClientView({
                 ) : teacher.isPrimary ? (
                   <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-100 text-emerald-700 border border-emerald-200">
                     Pengajar Utama
+                  </span>
+                ) : teacher.isManager ? (
+                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-100 text-blue-700 border border-blue-200">
+                    Admin / PJ
                   </span>
                 ) : null}
               </div>

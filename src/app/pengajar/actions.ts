@@ -2,7 +2,8 @@
 
 import prisma from '@/lib/prisma';
 import { verifyTeacherLessonPlanToken } from '@/lib/studentAbsenceToken';
-import { revalidatePath } from 'next/cache';
+import { revalidatePath, revalidateTag } from 'next/cache';
+import { CACHE_TAGS } from '@/lib/cache';
 import { getBaseDisplayName } from '@/lib/student-name';
 import {
   countPendingMaterialInquiryWaiters,
@@ -87,6 +88,7 @@ export interface TeacherLessonPlanData {
     fullName: string;
     isSubstitute: boolean;
     isPrimary: boolean;
+    isManager?: boolean;
   };
   tabs?: GenerationTabPlan[];
   pendingInquirersCount?: number;
@@ -164,7 +166,13 @@ export async function getTeacherLessonPlanData(token: string): Promise<TeacherLe
       }),
       prisma.user.findUnique({
         where: { id: verified.teacherUserId },
-        select: { id: true, fullName: true, nickname: true, gender: true },
+        select: {
+          id: true,
+          fullName: true,
+          nickname: true,
+          gender: true,
+          roles: { select: { role: true } },
+        },
       }),
     ]);
 
@@ -176,6 +184,11 @@ export async function getTeacherLessonPlanData(token: string): Promise<TeacherLe
     }
 
     const currentTeacherSt = schedule.teachers.find((t) => t.teacher.id === teacherUser.id);
+    const isManagerActor =
+      !currentTeacherSt &&
+      teacherUser.roles.some((r) =>
+        ['ADMIN_MASTER', 'PJ_DAERAH', 'PJ_DESA', 'PJ_KELOMPOK'].includes(r.role)
+      );
     const dayDate = formatIndonesianDate(schedule.startTime);
     const startTimeStr = formatIndonesianTime(schedule.startTime);
     const endTimeStr = formatIndonesianTime(schedule.endTime);
@@ -586,6 +599,7 @@ export async function getTeacherLessonPlanData(token: string): Promise<TeacherLe
         fullName: getBaseDisplayName(teacherUser),
         isSubstitute: currentTeacherSt?.isSubstitute || false,
         isPrimary: currentTeacherSt?.isPrimary || false,
+        isManager: isManagerActor,
       },
       tabs,
       pendingInquirersCount,
@@ -645,6 +659,9 @@ export async function togglePlannedChecklistItem(token: string, checklistItemId:
     try {
       revalidatePath('/pengajar/sesi/[token]', 'page');
       revalidatePath('/presensi');
+      revalidatePath(`/jadwal/${schedule.id}`);
+      revalidatePath(`/jadwal/${schedule.id}/modul`);
+      revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
     } catch (e) {
       console.warn('[revalidatePath warning]:', e);
     }
@@ -693,6 +710,9 @@ export async function saveTeacherBroadcastNote(token: string, note: string) {
 
     try {
       revalidatePath('/pengajar/sesi/[token]', 'page');
+      revalidatePath(`/jadwal/${schedule.id}`);
+      revalidatePath(`/jadwal/${schedule.id}/modul`);
+      revalidateTag(CACHE_TAGS.UPCOMING_SCHEDULE);
     } catch (e) {
       console.warn('[revalidatePath warning]:', e);
     }
