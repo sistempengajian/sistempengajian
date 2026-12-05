@@ -15,10 +15,18 @@ import {
   Check,
   Star,
   Calendar,
+  Users,
+  User,
 } from 'lucide-react';
 import MaterialCustomizeModal from './MaterialCustomizeModal';
 import CircularProgressBar from './CircularProgressBar';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
+import {
+  evaluateMaterialManageAccess,
+  resolveKurikulumAccentTokens,
+  type KurikulumAccentTokens,
+} from '@/lib/kurikulum-rbac';
+import { formatShortMonthYearLabel } from '@/lib/kurikulum-month-helpers';
 
 export interface ChecklistItemGroupProgress {
   totalStudents: number;
@@ -120,6 +128,14 @@ export interface MaterialData {
   checklistItems: ChecklistItemData[];
   customizations?: MaterialCustomizationData[];
   progressSummary?: MaterialProgressSummary | null;
+  scheduledMonths?: number[];
+  monthlyTargetInfo?: {
+    year: number;
+    month: number;
+    tierLevel: string;
+    notes: string | null;
+    organizationId: string | null;
+  } | null;
 }
 
 interface MaterialCardProps {
@@ -129,6 +145,8 @@ interface MaterialCardProps {
   userOrganizationId?: string | null;
   userOrganizationName?: string;
   parentOrganizationName?: string;
+  scopedOrgIds?: string[] | null;
+  accentTokens?: KurikulumAccentTokens;
   isExpanded?: boolean;
   onToggleExpand?: () => void;
   cardRef?: (el: HTMLElement | null) => void;
@@ -140,6 +158,13 @@ interface MaterialCardProps {
   onAddChecklistItem?: (materialId: string, isLocal?: boolean, isOwner?: boolean) => void;
   onEditChecklistItem?: (materialId: string, item: ChecklistItemData, isOwner?: boolean) => void;
   onDeleteChecklistItem?: (itemId: string, title: string) => void;
+  onInspectMaterialStudents?: (materialId: string, materialTitle: string) => void;
+  onInspectChecklistStudents?: (
+    materialId: string,
+    checklistItemId: string,
+    materialTitle: string,
+    itemTitle: string
+  ) => void;
   onRefresh?: () => void;
 }
 
@@ -150,6 +175,8 @@ export default function MaterialCard({
   userOrganizationId,
   userOrganizationName = '',
   parentOrganizationName = '',
+  scopedOrgIds = null,
+  accentTokens: accentTokensProp,
   isExpanded: isExpandedProp,
   onToggleExpand,
   cardRef,
@@ -161,8 +188,11 @@ export default function MaterialCard({
   onAddChecklistItem,
   onEditChecklistItem,
   onDeleteChecklistItem,
+  onInspectMaterialStudents,
+  onInspectChecklistStudents,
   onRefresh,
 }: MaterialCardProps) {
+  const accentTokens = accentTokensProp || resolveKurikulumAccentTokens([]);
   const isControlled = isExpandedProp !== undefined;
   const [internalExpanded, setInternalExpanded] = useState(false);
   const isExpanded = isControlled ? isExpandedProp : internalExpanded;
@@ -172,32 +202,27 @@ export default function MaterialCard({
 
   useBodyModalLock(isCustomizeModalOpen);
 
-  // Bobot hierarki tingkatan: DAERAH (3) > DESA (2) > KELOMPOK (1)
-  const TIER_RANK: Record<string, number> = {
-    DAERAH: 3,
-    DESA: 2,
-    KELOMPOK: 1,
-  };
+  const manageAccess = evaluateMaterialManageAccess({
+    canManage,
+    userTierLevel,
+    userOrganizationId,
+    scopedOrgIds,
+    materialCreatorTierLevel: material.creatorTierLevel,
+    materialOrganizationId: material.organizationId,
+  });
 
-  const userRank = userTierLevel ? (TIER_RANK[userTierLevel] ?? 0) : 0;
-  const materialRank = TIER_RANK[material.creatorTierLevel] ?? 1;
+  const isOwnerOfMaterial = canManage
+    ? manageAccess.isOwner
+    : userTierLevel === 'DAERAH' ||
+      (userTierLevel === 'DESA' &&
+        (material.creatorTierLevel === 'KELOMPOK' ||
+          (material.creatorTierLevel === 'DESA' &&
+            Boolean(userOrganizationId && material.organizationId === userOrganizationId)))) ||
+      (userTierLevel === 'KELOMPOK' &&
+        material.creatorTierLevel === 'KELOMPOK' &&
+        Boolean(userOrganizationId && material.organizationId === userOrganizationId));
 
-  // Cek wewenang atas materi asli:
-  // 1. Jika materi dibuat di tingkat lebih bawah (userRank > materialRank):
-  //    Tingkat atas (misal Daerah atas materi Desa/Kelompok, atau Desa atas materi Kelompok)
-  //    memiliki hak akses penuh sebagai pemilik materi asli (edit asli full akses, tidak dapat edit versi).
-  // 2. Jika materi dibuat di tingkat yang sama (userRank === materialRank):
-  //    - Daerah: seluruh admin/PJ Daerah dapat mengelola materi Daerah (userRank >= 3).
-  //    - Desa / Kelompok: hanya dapat dikelola jika berasal dari organisasi yang sama (isSameOrg).
-  // 3. Jika materi dibuat di tingkat lebih atas (userRank < materialRank):
-  //    Hanya dapat melihat atau membuat kustomisasi/penyesuaian versi lokal untuk tingkatannya.
-  const isSameOrg = !material.organizationId || !userOrganizationId || material.organizationId === userOrganizationId;
-  const isHigherTierThanMaterial = userRank > materialRank;
-  const isSameTierOwner =
-    userRank === materialRank &&
-    (material.creatorTierLevel === 'DAERAH' ? userRank >= 3 : isSameOrg);
-  const isOwnerOfMaterial = isHigherTierThanMaterial || isSameTierOwner;
-  const canDeleteThisMaterial = canManage && isOwnerOfMaterial;
+  const canDeleteThisMaterial = canManage && manageAccess.canDeleteOriginal;
 
   // Kustomisasi Desa dan Kelompok (hanya relevan jika materi aslinya dari tingkatan atas)
   const desaCustomization = material.customizations?.find((c) => c.tierLevel === 'DESA');
@@ -212,6 +237,7 @@ export default function MaterialCard({
     userCustomization &&
     (userCustomization.customTitle ||
       userCustomization.customDescription ||
+      userCustomization.customFileUrl ||
       (userCustomization.itemOverrides && Object.keys(userCustomization.itemOverrides).length > 0))
   );
   const hasUserLocalItems = material.checklistItems.some((i) =>
@@ -290,33 +316,40 @@ export default function MaterialCard({
 
   let activeTitle = material.title;
   let activeDescription = material.description;
-  let isTitleOrDescCustomized = false;
+  let activeFileUrl = material.fileUrl;
+  let isFileUrlCustomized = false;
 
   if (!isOwnerOfMaterial) {
     if (activeVersion === 'DESA' && desaCustomization) {
       if (desaCustomization.customTitle) {
         activeTitle = desaCustomization.customTitle;
-        isTitleOrDescCustomized = true;
       }
       if (desaCustomization.customDescription) {
         activeDescription = desaCustomization.customDescription;
-        isTitleOrDescCustomized = true;
+      }
+      if (desaCustomization.customFileUrl) {
+        activeFileUrl = desaCustomization.customFileUrl;
+        isFileUrlCustomized = true;
       }
     } else if (activeVersion === 'KELOMPOK') {
       if (kelompokCustomization?.customTitle) {
         activeTitle = kelompokCustomization.customTitle;
-        isTitleOrDescCustomized = true;
       } else if (desaCustomization?.customTitle) {
         activeTitle = desaCustomization.customTitle;
-        isTitleOrDescCustomized = true;
       }
 
       if (kelompokCustomization?.customDescription) {
         activeDescription = kelompokCustomization.customDescription;
-        isTitleOrDescCustomized = true;
       } else if (desaCustomization?.customDescription) {
         activeDescription = desaCustomization.customDescription;
-        isTitleOrDescCustomized = true;
+      }
+
+      if (kelompokCustomization?.customFileUrl) {
+        activeFileUrl = kelompokCustomization.customFileUrl;
+        isFileUrlCustomized = true;
+      } else if (desaCustomization?.customFileUrl) {
+        activeFileUrl = desaCustomization.customFileUrl;
+        isFileUrlCustomized = true;
       }
     }
   }
@@ -332,16 +365,15 @@ export default function MaterialCard({
   const activeItems: ComputedChecklistItem[] = [];
 
   material.checklistItems.forEach((item) => {
-    const isMaster = !item.organizationId;
-    const isDesaItem = item.tierLevel === 'DESA';
-    const isKelompokItem = item.tierLevel === 'KELOMPOK';
+    const isBaseMasterItem =
+      !item.organizationId ||
+      item.organizationId === material.organizationId ||
+      item.tierLevel === material.creatorTierLevel;
+    const isDesaItem = item.tierLevel === 'DESA' && !isBaseMasterItem;
+    const isKelompokItem = item.tierLevel === 'KELOMPOK' && !isBaseMasterItem;
 
     if (isOwnerOfMaterial || activeVersion === 'ASLI') {
-      if (
-        isMaster ||
-        (material.organizationId && item.organizationId === material.organizationId) ||
-        item.tierLevel === material.creatorTierLevel
-      ) {
+      if (isBaseMasterItem) {
         activeItems.push({
           ...item,
           originalItemTitle: item.itemTitle,
@@ -355,7 +387,7 @@ export default function MaterialCard({
 
     if (activeVersion === 'DESA') {
       if (isKelompokItem) return;
-      if (isMaster) {
+      if (isBaseMasterItem) {
         const override = desaCustomization?.itemOverrides?.[item.id];
         activeItems.push({
           ...item,
@@ -381,7 +413,7 @@ export default function MaterialCard({
     }
 
     if (activeVersion === 'KELOMPOK') {
-      if (isMaster) {
+      if (isBaseMasterItem) {
         const overrideDesa = desaCustomization?.itemOverrides?.[item.id];
         const overrideKelompok = kelompokCustomization?.itemOverrides?.[item.id];
         const activeOverride = overrideKelompok || overrideDesa;
@@ -467,9 +499,6 @@ export default function MaterialCard({
   const kelompokName =
     kelompokCustomization?.organization?.name || userOrganizationName || 'Kelompok';
 
-  const detectedMonthMatch = material.title.match(/\b(JANUARI|FEBRUARI|MARET|APRIL|MEI|JUNI|JULI|AGUSTUS|SEPTEMBER|OKTOBER|NOVEMBER|DESEMBER)\b/i);
-  const detectedMonthCode = detectedMonthMatch ? detectedMonthMatch[1].toUpperCase() : null;
-
   const handleToggleExpand = () => {
     if (isControlled) {
       onToggleExpand?.();
@@ -478,16 +507,24 @@ export default function MaterialCard({
     }
   };
 
+  const monthBadgeLabel = material.monthlyTargetInfo
+    ? formatShortMonthYearLabel(
+        material.monthlyTargetInfo.month,
+        material.monthlyTargetInfo.year
+      )
+    : material.scheduledMonths && material.scheduledMonths.length > 0
+      ? `${material.scheduledMonths.length} bln target`
+      : null;
+
   return (
     <div
       ref={cardRef}
       id={`material-${material.id}`}
-      className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-4 sm:p-5 transition-all hover:border-slate-300 scroll-mt-24 space-y-3"
+      className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-3.5 sm:p-5 transition-all hover:border-slate-300 scroll-mt-24 space-y-2.5 sm:space-y-3"
     >
-      {/* 1. Header Bar: Badge Asal & Switcher Versi Sejajar di Sisi Kanan */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        {/* Sisi Kiri: Badge Tingkatan Pembuat & Status Wajib */}
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* 1. Header Bar: Badge Asal, Target Bulan & Toggle Accordion */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <span
             className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wide border ${material.creatorTierLevel === 'DAERAH'
               ? 'bg-blue-50 text-blue-700 border-blue-200'
@@ -500,30 +537,55 @@ export default function MaterialCard({
           </span>
 
           {material.isMandatoryForTarget ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
               <Lock className="w-3 h-3 text-rose-500" />
               <span>Wajib</span>
             </span>
           ) : (
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
               Pengayaan
+            </span>
+          )}
+
+          {monthBadgeLabel && (
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${accentTokens.softBadge}`}
+              title="Terjadwal pada target kurikulum bulanan"
+            >
+              <Calendar className="w-3 h-3 shrink-0" />
+              <span>{monthBadgeLabel}</span>
             </span>
           )}
         </div>
 
-        {/* Sisi Kanan: Toggle Accordion Sub-Capaian */}
-        <button
-          type="button"
-          onClick={handleToggleExpand}
-          aria-expanded={isExpanded}
-          className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 transition-colors cursor-pointer"
-          title={isExpanded ? 'Tutup rincian sub-capaian' : 'Buka rincian sub-capaian'}
-        >
-          <ChevronDown
-            className={`w-4 h-4 transition-transform duration-200 ${isExpanded ? 'rotate-180 text-teal-600' : ''
-              }`}
-          />
-        </button>
+        {/* Sisi Kanan: Tombol Progres Santri (Wali Kelas/Pengajar) & Toggle Accordion */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onInspectMaterialStudents && (
+            <button
+              type="button"
+              onClick={() => onInspectMaterialStudents(material.id, activeTitle)}
+              className="min-w-[38px] min-h-[38px] px-2.5 rounded-xl border border-slate-200 bg-slate-50/80 hover:bg-slate-100 text-slate-700 flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 active:scale-95"
+              title="Lihat daftar progres santri pada materi ini"
+              aria-label={`Lihat progres santri materi ${activeTitle}`}
+            >
+              <Users className={`w-4 h-4 ${accentTokens.iconText}`} />
+              <span className="hidden sm:inline">Santri</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleToggleExpand}
+            aria-expanded={isExpanded}
+            className="min-w-[38px] min-h-[38px] rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer shrink-0 active:scale-95"
+            title={isExpanded ? 'Tutup rincian sub-capaian' : 'Buka rincian sub-capaian'}
+          >
+            <ChevronDown
+              className={`w-4 h-4 transition-transform duration-200 ${isExpanded ? `rotate-180 ${accentTokens.iconText}` : ''
+                }`}
+            />
+          </button>
+        </div>
       </div>
 
       {/* 2. Judul & Deskripsi Materi */}
@@ -582,17 +644,19 @@ export default function MaterialCard({
         )}
 
         {/* Link URL File / Dokumen PDF Referensi (Hanya tampil saat kartu dibuka/expanded) */}
-        {isExpanded && material.fileUrl && (
+        {isExpanded && activeFileUrl && (
           <div className="pt-0.5">
             <a
-              href={material.fileUrl}
+              href={activeFileUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 bg-teal-50/70 hover:bg-teal-50 px-2.5 py-1 rounded-lg border border-teal-200/60 transition-colors cursor-pointer"
+              className={`min-h-[38px] inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border transition-colors cursor-pointer ${accentTokens.softBtn}`}
             >
-              <FileText className="w-3.5 h-3.5" />
-              <span>Buka E-Kitab / Dokumen Materi</span>
-              <ExternalLink className="w-3 h-3" />
+              <FileText className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Buka E-Kitab / Dokumen{isFileUrlCustomized ? ' (Lokal)' : ''}
+              </span>
+              <ExternalLink className="w-3 h-3 shrink-0" />
             </a>
           </div>
         )}
@@ -607,17 +671,17 @@ export default function MaterialCard({
                   <button
                     type="button"
                     onClick={() => setIsVersionDropdownOpen(!isVersionDropdownOpen)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 transition-colors shadow-2xs cursor-pointer"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 transition-colors shadow-2xs cursor-pointer"
                     title="Ganti versi materi"
                   >
-                    <Layers className="w-3.5 h-3.5 text-slate-400" />
+                    <Layers className="w-3.5 h-3.5 text-slate-500" />
                     <span>{activeVersionLabel}</span>
                     <ChevronDown className="w-3 h-3 text-slate-400" />
                   </button>
 
                   {/* Menu Dropdown Switch Versi */}
                   {isVersionDropdownOpen && (
-                    <div className="absolute left-0 top-full mt-1 w-36 bg-white rounded-xl border border-slate-200 shadow-lg py-1 z-30 text-xs animate-fade-in">
+                    <div className="absolute left-0 top-full mt-1 w-40 bg-white rounded-xl border border-slate-200 shadow-lg py-1 z-30 text-xs animate-fade-in">
                       {availableVersions.map((v) => (
                         <button
                           key={v.key}
@@ -626,14 +690,14 @@ export default function MaterialCard({
                             setActiveVersion(v.key);
                             setIsVersionDropdownOpen(false);
                           }}
-                          className={`w-full text-left px-3 py-1.5 flex items-center justify-between transition-colors cursor-pointer ${activeVersion === v.key
-                            ? 'font-bold text-teal-700 bg-teal-50/60'
+                          className={`w-full min-h-[36px] text-left px-3 py-1.5 flex items-center justify-between transition-colors cursor-pointer ${activeVersion === v.key
+                            ? 'font-bold text-slate-900 bg-slate-100'
                             : 'text-slate-600 hover:bg-slate-50'
                             }`}
                         >
                           <span>{v.label}</span>
                           {activeVersion === v.key && (
-                            <span className="text-xs text-teal-600 font-bold">✓</span>
+                            <span className={`text-xs font-bold ${accentTokens.iconText}`}>✓</span>
                           )}
                         </button>
                       ))}
@@ -645,25 +709,40 @@ export default function MaterialCard({
 
             {/* Kanan: Tombol Edit (Pen) & Tombol Hapus */}
             <div className="flex items-center gap-1.5 shrink-0">
-              {/* Tombol Edit (Pen) */}
-              {canManage && (
+              {/* Tombol Edit / Kustomisasi */}
+              {canManage && manageAccess.isOwner && (
                 <button
                   type="button"
                   onClick={handleEditClick}
-                  className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-teal-700 hover:bg-teal-50/50 hover:border-teal-200 transition-colors cursor-pointer"
-                  title={isOwnerOfMaterial ? 'Edit materi ini' : `Sesuaikan materi untuk versi ${userTierLabel}`}
+                  className="min-w-[38px] min-h-[38px] rounded-xl border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer"
+                  title="Edit materi ini"
+                  aria-label="Edit materi"
                 >
                   <Pencil className="w-3.5 h-3.5" />
                 </button>
               )}
 
-              {/* Tombol Hapus Versi Lokal (tetap tampil di versi asli maupun versi lain jika ada versi lokal) */}
+              {canManage && !manageAccess.isOwner && manageAccess.canCustomizeLocal && (
+                <button
+                  type="button"
+                  onClick={handleEditClick}
+                  className="min-w-[38px] min-h-[38px] px-2.5 rounded-xl border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                  title={`Sesuaikan materi untuk versi ${userTierLabel}`}
+                  aria-label={`Sesuaikan materi versi ${userTierLabel}`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Sesuaikan</span>
+                </button>
+              )}
+
+              {/* Tombol Hapus Versi Lokal */}
               {canManage && !isOwnerOfMaterial && hasUserVersion && onDeleteVersion && (
                 <button
                   type="button"
                   onClick={() => onDeleteVersion(material.id, material.title)}
-                  className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-rose-700 hover:bg-rose-50/50 hover:border-rose-200 transition-colors cursor-pointer"
+                  className="min-w-[38px] min-h-[38px] rounded-xl border border-slate-200 text-slate-600 hover:text-rose-700 hover:bg-rose-50 hover:border-rose-200 flex items-center justify-center transition-colors cursor-pointer"
                   title={`Hapus seluruh versi ${userTierLabel} materi ini`}
+                  aria-label="Hapus versi lokal materi"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -674,8 +753,9 @@ export default function MaterialCard({
                 <button
                   type="button"
                   onClick={() => onDeleteMaterial(material.id, material.title)}
-                  className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-rose-700 hover:bg-rose-50/50 hover:border-rose-200 transition-colors cursor-pointer"
+                  className="min-w-[38px] min-h-[38px] rounded-xl border border-slate-200 text-slate-600 hover:text-rose-700 hover:bg-rose-50 hover:border-rose-200 flex items-center justify-center transition-colors cursor-pointer"
                   title="Hapus materi ini"
+                  aria-label="Hapus materi"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -697,18 +777,16 @@ export default function MaterialCard({
         <div className="pt-3 border-t border-slate-100 space-y-2.5 animate-fade-in">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-teal-600" />
+              <CheckCircle2 className={`w-3.5 h-3.5 ${accentTokens.iconText}`} />
               <span>Target Capaian ({activeItems.length})</span>
             </h4>
 
-            {/* Tombol Tambah Capaian:
-                - Jika pemilik materi -> Tambah capaian materi
-                - Jika bukan pemilik -> Capaian Tambahan [Desa/Kelompok] */}
-            {canManage && onAddChecklistItem && (
+            {/* Tombol Tambah Capaian: */}
+            {canManage && (manageAccess.isOwner || manageAccess.canCustomizeLocal) && onAddChecklistItem && (
               <button
                 type="button"
                 onClick={() => onAddChecklistItem(material.id, !isOwnerOfMaterial, isOwnerOfMaterial)}
-                className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg border border-teal-200/60 bg-teal-50 text-teal-700 hover:bg-teal-100 shadow-2xs transition-colors cursor-pointer"
+                className={`min-h-[38px] inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl border shadow-2xs transition-colors cursor-pointer ${accentTokens.softBtn}`}
               >
                 <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
                 <span>
@@ -757,29 +835,67 @@ export default function MaterialCard({
                       </div>
                     </div>
 
-                    {/* Tombol Edit & Hapus Sub-Capaian */}
-                    {canManage && (
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        {onEditChecklistItem && (
+                    {/* Tombol Progres Santri (Wali Kelas/Pengajar) & Aksi Edit/Hapus Sub-Capaian */}
+                    {(onInspectChecklistStudents ||
+                      (canManage && (manageAccess.isOwner || manageAccess.canCustomizeLocal))) && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onInspectChecklistStudents && (
                           <button
                             type="button"
-                            onClick={() => onEditChecklistItem(material.id, item, isOwnerOfMaterial)}
-                            className="p-1 rounded-md text-slate-500 hover:text-teal-700 hover:bg-teal-50 transition-colors cursor-pointer"
-                            title={isOwnerOfMaterial ? 'Edit capaian ini' : `Sesuaikan capaian untuk versi ${userTierLabel}`}
+                            onClick={() =>
+                              onInspectChecklistStudents(
+                                material.id,
+                                item.id,
+                                activeTitle,
+                                item.itemTitle
+                              )
+                            }
+                            className="min-w-[38px] min-h-[38px] rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer active:scale-95"
+                            title="Lihat daftar progres santri pada capaian ini"
+                            aria-label={`Lihat progres santri capaian ${item.itemTitle}`}
                           >
-                            <Pencil className="w-3 h-3" />
+                            <User className={`w-3.5 h-3.5 ${accentTokens.iconText}`} />
                           </button>
                         )}
-                        {onDeleteChecklistItem && (isOwnerOfMaterial || item.isNewLocal) && (
-                          <button
-                            type="button"
-                            onClick={() => onDeleteChecklistItem(item.id, item.itemTitle)}
-                            className="p-1 rounded-md text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
-                            title="Hapus capaian ini"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        )}
+                        {canManage &&
+                          (manageAccess.isOwner || manageAccess.canCustomizeLocal) && (
+                            <>
+                              {onEditChecklistItem && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onEditChecklistItem(material.id, item, isOwnerOfMaterial)
+                                  }
+                                  className="min-w-[38px] min-h-[38px] rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 flex items-center justify-center transition-colors cursor-pointer"
+                                  title={
+                                    isOwnerOfMaterial
+                                      ? 'Edit capaian ini'
+                                      : `Sesuaikan capaian untuk versi ${userTierLabel}`
+                                  }
+                                  aria-label="Edit sub-capaian"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {onDeleteChecklistItem &&
+                                (isOwnerOfMaterial ||
+                                  (item.isNewLocal &&
+                                    userOrganizationId &&
+                                    item.organizationId === userOrganizationId)) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onDeleteChecklistItem(item.id, item.itemTitle)
+                                    }
+                                    className="min-w-[38px] min-h-[38px] rounded-xl text-slate-500 hover:text-rose-700 hover:bg-rose-50 flex items-center justify-center transition-colors cursor-pointer"
+                                    title="Hapus capaian ini"
+                                    aria-label="Hapus sub-capaian"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                            </>
+                          )}
                       </div>
                     )}
                   </div>
@@ -806,9 +922,9 @@ export default function MaterialCard({
                       </span>
                     )}
                     {item.groupProgress && !item.studentProgress && (
-                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap w-full">
                         <div
-                          className="w-36 sm:w-64 h-2 bg-slate-200/90 rounded-full overflow-hidden shrink-0"
+                          className="w-full sm:w-56 h-2 bg-slate-200/90 rounded-full overflow-hidden shrink-0"
                           title={`Ketercapaian: ${item.groupProgress.completedCount} dari ${item.groupProgress.totalStudents} santri (${item.groupProgress.percentage}%)`}
                         >
                           <div
@@ -955,6 +1071,7 @@ export default function MaterialCard({
           materialId={material.id}
           originalTitle={material.title}
           originalDescription={material.description}
+          originalFileUrl={material.fileUrl}
           currentCustomTitle={
             userTierLevel === 'DESA'
               ? desaCustomization?.customTitle
@@ -964,6 +1081,11 @@ export default function MaterialCard({
             userTierLevel === 'DESA'
               ? desaCustomization?.customDescription
               : kelompokCustomization?.customDescription
+          }
+          currentCustomFileUrl={
+            userTierLevel === 'DESA'
+              ? desaCustomization?.customFileUrl
+              : kelompokCustomization?.customFileUrl
           }
           tierLevel={(userTierLevel as 'DESA' | 'KELOMPOK') || 'KELOMPOK'}
           organizationName={userOrganizationName || (userTierLevel === 'DESA' ? desaName : kelompokName)}

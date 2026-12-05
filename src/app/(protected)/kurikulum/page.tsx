@@ -1,5 +1,5 @@
 import React from 'react';
-import { createClient } from '@/lib/supabase/server';
+import { UserRole } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import KurikulumClientWrapper, { KurikulumRoleConfigData } from '@/components/kurikulum/KurikulumClientWrapper';
 import { getMaterialsPaginated } from './actions';
@@ -7,6 +7,11 @@ import { RoleTabItem, RoleTabId } from '@/components/navigation/RoleNavTabs';
 
 import { getEffectiveAuthUser } from '@/lib/auth';
 import { resolveGlobalActiveRole } from '@/lib/role-context-server';
+import { getScopedOrganizationIds } from '@/lib/scoped-access';
+import {
+  getCurrentWibMonthYear,
+  resolveKurikulumMonthParam,
+} from '@/lib/kurikulum-month-helpers';
 
 export default async function KurikulumPage({
   searchParams,
@@ -19,6 +24,8 @@ export default async function KurikulumPage({
     classId?: string;
     filterOrgId?: string;
     materialId?: string;
+    month?: string;
+    year?: string;
   }>;
 }) {
   const resolvedParams = await searchParams;
@@ -31,6 +38,61 @@ export default async function KurikulumPage({
       orderBy: { minAge: 'asc' },
     }),
   ]);
+
+  const wibNow = getCurrentWibMonthYear();
+  const initialMonthFilter = resolveKurikulumMonthParam({
+    rawMonth: resolvedParams.month,
+    rawYear: resolvedParams.year,
+    currentYear: wibNow.year,
+    currentMonth: wibNow.month,
+  });
+
+  const priorityMatId =
+    resolvedParams.materialId &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      resolvedParams.materialId
+    )
+      ? resolvedParams.materialId
+      : null;
+
+  let effectiveMonthMode = initialMonthFilter.mode;
+  if (priorityMatId) {
+    const priorityMat = await prisma.material.findUnique({
+      where: { id: priorityMatId },
+      select: {
+        targetGeneration: {
+          select: { code: true },
+        },
+      },
+    });
+    if (priorityMat?.targetGeneration?.code && !resolvedParams.gen) {
+      currentGenCode = priorityMat.targetGeneration.code;
+    }
+
+    if (!resolvedParams.month) {
+      const orgFilterIds = [
+        userProfile?.organizationId,
+        userProfile?.organization?.parentId,
+      ].filter(Boolean) as string[];
+      const matchInCurrentMonth = await prisma.materialMonthlyTarget.findFirst({
+        where: {
+          materialId: priorityMatId,
+          year: initialMonthFilter.year,
+          month: initialMonthFilter.month,
+          isActive: true,
+          OR: [
+            { organizationId: null },
+            { tierLevel: 'DAERAH' },
+            ...(orgFilterIds.length > 0 ? [{ organizationId: { in: orgFilterIds } }] : []),
+          ],
+        },
+        select: { id: true },
+      });
+      if (!matchInCurrentMonth) {
+        effectiveMonthMode = 'ALL';
+      }
+    }
+  }
 
   // RBAC: Tentukan seluruh peran pengguna
   const roleCodes = userProfile?.roles.map((r) => r.role) || [];
@@ -253,7 +315,9 @@ export default async function KurikulumPage({
 
   if (formattedHomeroomClasses.length > 0) {
     const targetClass =
-      (resolvedParams.classId && formattedHomeroomClasses.find((c) => c.id === resolvedParams.classId)) ||
+      (resolvedParams.classId &&
+        formattedHomeroomClasses.find((c) => c.id === resolvedParams.classId)) ||
+      formattedHomeroomClasses.find((c) => c.students.length > 0) ||
       formattedHomeroomClasses[0];
 
     teacherActiveClassId = targetClass.id;
@@ -320,6 +384,13 @@ export default async function KurikulumPage({
     userTierLevel = userProfile.organization.type as 'DAERAH' | 'DESA' | 'KELOMPOK';
   }
 
+  const scopedOrgIds = userProfile
+    ? await getScopedOrganizationIds(
+        roleCodes as UserRole[],
+        userProfile.organizationId || null
+      )
+    : [];
+
   const roleConfigs: Record<
     RoleTabId,
     {
@@ -336,13 +407,13 @@ export default async function KurikulumPage({
     student: {
       userRoleCategory: 'SANTRI',
       canManage: false,
-      activeStudentId: user?.id || null,
+      activeStudentId: effectiveUserId || userProfile?.id || user?.id || null,
       activeClassId: null,
       availableStudents: [],
       currentGenCode: studentGenCode,
       headerTitle: 'Buku Capaian Saya',
       headerSubtitle:
-        'Buku kendali capaian materi, capaian hafalan, dan evaluasi hasil belajar mandiri Anda.',
+        'Target materi, checklist hafalan, dan progres evaluasi belajar mandiri.',
     },
     parent: {
       userRoleCategory: 'ORANG_TUA',
@@ -353,18 +424,18 @@ export default async function KurikulumPage({
       currentGenCode: parentGenCode,
       headerTitle: 'Rapor & Capaian Ananda',
       headerSubtitle:
-        'Pantau progres capaian materi, nilai evaluasi, dan catatan ustadz untuk anak-anak Anda di rumah.',
+        'Pantau target materi, nilai evaluasi, dan catatan ustadz anak Anda.',
     },
     teacher: {
       userRoleCategory: 'TEACHER',
       canManage: false,
-      activeStudentId: resolvedParams.studentId || null,
+      activeStudentId: null,
       activeClassId: teacherActiveClassId,
       availableStudents: teacherAvailableStudents,
       currentGenCode: teacherGenCode,
       headerTitle: 'Jurnal Nilai & Capaian Santri',
       headerSubtitle:
-        'Evaluasi progres capaian materi, checklist pencapaian santri binaan, dan monitoring target hafalan.',
+        'Evaluasi progres capaian materi, checklist santri binaan, dan target hafalan.',
     },
     manage: {
       userRoleCategory: 'PJ',
@@ -372,10 +443,10 @@ export default async function KurikulumPage({
       activeStudentId: null,
       activeClassId: null,
       availableStudents: [],
-      currentGenCode: resolvedParams.gen || 'CABERAWIT',
+      currentGenCode,
       headerTitle: 'Kurikulum Berjenjang',
       headerSubtitle:
-        'Silabus materi, capaian hafalan, dan checklist target pembelajaran santri 4 baku jenjang usia.',
+        'Silabus materi, capaian pembelajaran, dan target bulanan 4 jenjang.',
     },
   };
 
@@ -387,6 +458,10 @@ export default async function KurikulumPage({
         genCode: config.currentGenCode,
         page: 1,
         limit: 5,
+        monthMode: effectiveMonthMode,
+        month: initialMonthFilter.month,
+        year: initialMonthFilter.year,
+        activeRole: r.id,
         studentId: config.activeStudentId || undefined,
         classId: r.id === 'teacher' && config.activeClassId ? config.activeClassId : undefined,
         filterOrgId: resolvedParams.filterOrgId || undefined,
@@ -412,6 +487,7 @@ export default async function KurikulumPage({
       initialActiveRole={initialActiveRole}
       availableRoles={availableRoles}
       roleDataMap={roleDataMap}
+      allRoleCodes={roleCodes as string[]}
       generations={generations.map((g) => ({
         id: g.id,
         code: g.code,
@@ -424,10 +500,16 @@ export default async function KurikulumPage({
       userOrganizationId={userProfile?.organization?.id || null}
       userOrganizationName={userProfile?.organization?.name || ''}
       parentOrganizationName={userProfile?.organization?.parent?.name || ''}
+      scopedOrgIds={scopedOrgIds}
       homeroomClasses={formattedHomeroomClasses}
       subOrganizations={subOrganizations}
       activeFilterOrgId={resolvedParams.filterOrgId || null}
       priorityMaterialId={resolvedParams.materialId || null}
+      initialMonthMode={effectiveMonthMode}
+      initialMonth={initialMonthFilter.month}
+      initialYear={initialMonthFilter.year}
+      currentWibYear={wibNow.year}
+      currentWibMonth={wibNow.month}
       userName={userProfile?.fullName}
     />
   );

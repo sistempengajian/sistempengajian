@@ -7,7 +7,9 @@ import KurikulumInfiniteList from '@/components/kurikulum/KurikulumInfiniteList'
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 import PageContainer from '@/components/ui/PageContainer';
 import { MaterialData } from '@/components/kurikulum/MaterialCard';
-import { BookOpen } from 'lucide-react';
+import { getScopedRoleCodesForTab } from '@/lib/role-context';
+import { resolveKurikulumAccentTokens } from '@/lib/kurikulum-rbac';
+import type { KurikulumMonthFilterMode } from '@/lib/kurikulum-month-helpers';
 
 export interface KurikulumRoleConfigData {
   userRoleCategory: 'SANTRI' | 'ORANG_TUA' | 'TEACHER' | 'PJ';
@@ -35,6 +37,7 @@ interface KurikulumClientWrapperProps {
   initialActiveRole: RoleTabId;
   availableRoles: RoleTabItem[];
   roleDataMap: Record<string, KurikulumRoleConfigData>;
+  allRoleCodes?: string[];
   generations: {
     id: string;
     code: string;
@@ -47,10 +50,16 @@ interface KurikulumClientWrapperProps {
   userOrganizationId: string | null;
   userOrganizationName: string;
   parentOrganizationName: string;
+  scopedOrgIds?: string[] | null;
   homeroomClasses: any[];
   subOrganizations: any[];
   activeFilterOrgId: string | null;
   priorityMaterialId?: string | null;
+  initialMonthMode?: KurikulumMonthFilterMode;
+  initialMonth?: number;
+  initialYear?: number;
+  currentWibYear?: number;
+  currentWibMonth?: number;
   userName?: string;
 }
 
@@ -58,47 +67,55 @@ export default function KurikulumClientWrapper({
   initialActiveRole,
   availableRoles: _availableRoles,
   roleDataMap,
+  allRoleCodes = [],
   generations,
   userTierLevel,
   userOrganizationId,
   userOrganizationName,
   parentOrganizationName,
+  scopedOrgIds = null,
   homeroomClasses,
   subOrganizations,
   activeFilterOrgId,
   priorityMaterialId = null,
+  initialMonthMode = 'MONTH',
+  initialMonth,
+  initialYear,
+  currentWibYear,
+  currentWibMonth,
   userName: _userName,
 }: KurikulumClientWrapperProps) {
   const activeRole = useSyncedPageRole(initialActiveRole, roleDataMap);
 
   const currentRoleData = roleDataMap[activeRole] || roleDataMap[initialActiveRole];
+  const scopedRoleCodes = getScopedRoleCodesForTab(activeRole, allRoleCodes);
+  const accentTokens = resolveKurikulumAccentTokens(scopedRoleCodes);
 
   return (
-    <PageContainer variant="standard" className="space-y-4 sm:space-y-5 animate-fade-in pb-20 sm:pb-8">
-      {/* Header Banner */}
+    <PageContainer variant="standard" className="space-y-3.5 sm:space-y-4 animate-fade-in pb-20 sm:pb-8">
+      {/* Top Header: Ringkas tanpa kotak, selaras dengan halaman /jadwal */}
       {currentRoleData && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white/70 backdrop-blur-xl p-5 sm:p-6 rounded-2xl border border-slate-200/70 shadow-2xs transition-all duration-300">
+        <header className="pt-1 pb-0.5 pr-12 sm:pr-0 pl-2 flex items-start justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center border border-teal-200/60 shadow-2xs shrink-0">
-                  <BookOpen className="w-4 h-4" />
-                </div>
-                <span>{currentRoleData.headerTitle}</span>
-              </h1>
-            </div>
-            <p className="text-xs text-slate-500 font-normal mt-1">
-              {currentRoleData.headerSubtitle}
-            </p>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight leading-snug">
+              {currentRoleData.headerTitle}
+            </h1>
+            {currentRoleData.headerSubtitle && (
+              <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                {currentRoleData.headerSubtitle}
+              </p>
+            )}
           </div>
-        </div>
+        </header>
       )}
 
-      {/* Kurikulum Client Container: Tabs, Focus Banner, Caching & Infinite Scroll List */}
+      {/* Kurikulum Client Container: Tabs, Filter Bulan, Caching & Infinite Scroll List */}
       {currentRoleData && (
         <ErrorBoundary sectionName="Daftar Kurikulum">
           <KurikulumInfiniteList
             key={activeRole}
+            activeRole={activeRole}
+            accentTokens={accentTokens}
             initialMaterials={currentRoleData.initialPaginatedData.items as MaterialData[]}
             initialTotal={currentRoleData.initialPaginatedData.total}
             initialHasMore={currentRoleData.initialPaginatedData.hasMore}
@@ -109,6 +126,7 @@ export default function KurikulumClientWrapper({
             userOrganizationId={userOrganizationId}
             userOrganizationName={userOrganizationName}
             parentOrganizationName={parentOrganizationName}
+            scopedOrgIds={scopedOrgIds}
             activeStudentId={currentRoleData.activeStudentId}
             availableStudents={currentRoleData.availableStudents}
             userRoleCategory={currentRoleData.userRoleCategory}
@@ -117,6 +135,11 @@ export default function KurikulumClientWrapper({
             subOrganizations={subOrganizations}
             activeFilterOrgId={activeFilterOrgId}
             priorityMaterialId={priorityMaterialId}
+            initialMonthMode={initialMonthMode}
+            initialMonth={initialMonth}
+            initialYear={initialYear}
+            currentWibYear={currentWibYear}
+            currentWibMonth={currentWibMonth}
           />
         </ErrorBoundary>
       )}

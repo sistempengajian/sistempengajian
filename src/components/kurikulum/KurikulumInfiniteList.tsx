@@ -1,12 +1,17 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useTransition, useCallback } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useState, useEffect, useRef, useTransition, useCallback, useId } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import MaterialCard, { MaterialData, ChecklistItemData } from './MaterialCard';
-import MaterialFormModal from './MaterialFormModal';
-import ChecklistItemModal from './ChecklistItemModal';
 import DeleteConfirmModal from './DeleteConfirmModal';
-import MonthlyTargetModal from './MonthlyTargetModal';
+import StudentProgressInspectorModal, {
+  type StudentProgressInspectorTarget,
+} from './StudentProgressInspectorModal';
+import KurikulumFilterSheet, {
+  type KurikulumScopeOption,
+  type KurikulumFilterSheetValues,
+} from './KurikulumFilterSheet';
 import {
   getMaterialsPaginated,
   deleteMaterial,
@@ -14,30 +19,37 @@ import {
   deleteMaterialVersion,
 } from '@/app/(protected)/kurikulum/actions';
 import { useToast } from '@/components/ui/Toast';
-import CustomSelect from '@/components/ui/CustomSelect';
 import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
+import {
+  SearchToolbarField,
+  MobileFilterTriggerButton,
+} from '@/components/ui/FilterBottomSheetDialog';
 import { useStickyAccordion } from '@/hooks/useStickyAccordion';
 import { useBodyModalLock } from '@/hooks/useBodyModalLock';
 import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
+import { acquireBodyClass, releaseBodyClass } from '@/lib/body-class-registry';
 import { isOneOf, isValidIdInList } from '@/lib/filter-storage';
 import {
-  Search,
+  buildKurikulumCacheKey,
+  formatFullMonthYearLabel,
+  getCurrentWibMonthYear,
+  type KurikulumMonthFilterMode,
+} from '@/lib/kurikulum-month-helpers';
+import {
+  resolveKurikulumAccentTokens,
+  type KurikulumAccentTokens,
+} from '@/lib/kurikulum-rbac';
+import type { RoleTabId } from '@/lib/role-context';
+import {
   X,
   BookOpen,
   Plus,
   Loader2,
-  Sparkles,
-  CheckCircle2,
-  GitFork,
-  Layers,
   ChevronDown,
   SlidersHorizontal,
-  RotateCcw,
-  UserCheck,
-  GraduationCap,
-  Users,
   Check,
   CalendarCheck,
+  CalendarDays,
 } from 'lucide-react';
 
 export interface GenerationMetadata {
@@ -75,6 +87,8 @@ export interface SubOrganizationItem {
 }
 
 interface KurikulumInfiniteListProps {
+  activeRole?: RoleTabId;
+  accentTokens?: KurikulumAccentTokens;
   initialMaterials: MaterialData[];
   initialTotal: number;
   initialHasMore: boolean;
@@ -85,6 +99,7 @@ interface KurikulumInfiniteListProps {
   userOrganizationId?: string | null;
   userOrganizationName?: string;
   parentOrganizationName?: string;
+  scopedOrgIds?: string[] | null;
   activeStudentId?: string | null;
   availableStudents?: AvailableStudentItem[];
   userRoleCategory?: 'SANTRI' | 'ORANG_TUA' | 'TEACHER' | 'PJ';
@@ -93,6 +108,11 @@ interface KurikulumInfiniteListProps {
   subOrganizations?: SubOrganizationItem[];
   activeFilterOrgId?: string | null;
   priorityMaterialId?: string | null;
+  initialMonthMode?: KurikulumMonthFilterMode;
+  initialMonth?: number;
+  initialYear?: number;
+  currentWibYear?: number;
+  currentWibMonth?: number;
 }
 
 interface GenerationCacheEntry {
@@ -103,21 +123,13 @@ interface GenerationCacheEntry {
   timestamp: number;
 }
 
-// Helper untuk membangun kunci cache unik per konteks santri/kelas/wilayah dan jenjang
-export function buildCacheKey(
-  studentId: string | null | undefined,
-  classId: string | null | undefined,
-  filterOrgId: string | null | undefined,
-  genCode: string
-): string {
-  return `${studentId || 'all'}_${classId || 'all'}_${filterOrgId || 'all'}_${genCode}`;
-}
-
 // Global in-memory cache antar navigasi halaman (SPA navigation dalam sesi browser aktif)
 const globalKurikulumCache: Record<string, GenerationCacheEntry> = {};
-const CACHE_TTL_MS = 10 * 60 * 1000; // 10 menit masa berlaku cache
+const CACHE_TTL_MS = 10 * 60 * 1000;
 
 export default function KurikulumInfiniteList({
+  activeRole = 'manage',
+  accentTokens: accentTokensProp,
   initialMaterials,
   initialTotal,
   initialHasMore,
@@ -128,6 +140,7 @@ export default function KurikulumInfiniteList({
   userOrganizationId,
   userOrganizationName = '',
   parentOrganizationName = '',
+  scopedOrgIds = null,
   activeStudentId = null,
   availableStudents = [],
   userRoleCategory = 'PJ',
@@ -136,10 +149,37 @@ export default function KurikulumInfiniteList({
   subOrganizations = [],
   activeFilterOrgId = null,
   priorityMaterialId = null,
+  initialMonthMode = 'MONTH',
+  initialMonth,
+  initialYear,
+  currentWibYear: currentWibYearProp,
+  currentWibMonth: currentWibMonthProp,
 }: KurikulumInfiniteListProps) {
+  const router = useRouter();
   const toast = useToast();
-  const initialKey = buildCacheKey(activeStudentId, activeClassId, activeFilterOrgId, currentGenCode);
-  // Cek apakah ada data cache global dari kunjungan halaman sebelumnya yang masih valid
+  const accentTokens = accentTokensProp || resolveKurikulumAccentTokens([]);
+
+  const fallbackWib = getCurrentWibMonthYear();
+  const currentWibYear = currentWibYearProp ?? fallbackWib.year;
+  const currentWibMonth = currentWibMonthProp ?? fallbackWib.month;
+
+  const resolvedInitialYear = initialYear ?? currentWibYear;
+  const resolvedInitialMonth = initialMonth ?? currentWibMonth;
+
+  const initialMonthKey =
+    initialMonthMode === 'ALL'
+      ? 'all'
+      : `${resolvedInitialYear}-${resolvedInitialMonth}`;
+
+  const initialKey = buildKurikulumCacheKey({
+    activeRole,
+    studentId: activeStudentId,
+    classId: activeClassId,
+    filterOrgId: activeFilterOrgId,
+    genCode: currentGenCode,
+    monthKey: initialMonthKey,
+  });
+
   const cachedForCurrent = globalKurikulumCache[initialKey];
   const hasPriorityInCache =
     !priorityMaterialId ||
@@ -151,20 +191,21 @@ export default function KurikulumInfiniteList({
   );
 
   const [activeGenCode, setActiveGenCode] = useState<string>(currentGenCode);
-  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(activeStudentId || null);
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(
+    activeStudentId || null
+  );
   const [selectedClassId, setSelectedClassId] = useState<string | null>(
     activeClassId || (homeroomClasses && homeroomClasses[0]?.id) || null
   );
   const [selectedFilterOrgId, setSelectedFilterOrgId] = useState<string | null>(
     activeFilterOrgId || null
   );
-  const [currentClassStudents, setCurrentClassStudents] = useState<AvailableStudentItem[]>(() => {
-    if (homeroomClasses && homeroomClasses.length > 0) {
-      const cls = (activeClassId && homeroomClasses.find((c) => c.id === activeClassId)) || homeroomClasses[0];
-      return cls ? cls.students : availableStudents;
-    }
-    return availableStudents;
-  });
+
+  const [monthMode, setMonthMode] =
+    useState<KurikulumMonthFilterMode>(initialMonthMode);
+  const [filterMonth, setFilterMonth] = useState<number>(resolvedInitialMonth);
+  const [filterYear, setFilterYear] = useState<number>(resolvedInitialYear);
+
   const [materials, setMaterials] = useState<MaterialData[]>(() => {
     return isCachedValid && cachedForCurrent ? cachedForCurrent.items : initialMaterials;
   });
@@ -180,25 +221,117 @@ export default function KurikulumInfiniteList({
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
   const [isLoadingTab, setIsLoadingTab] = useState<boolean>(false);
 
-  // Modal Bottom Sheet khusus Orang Tua
+  // Bottom sheets & modals state
   const [isChildModalOpen, setIsChildModalOpen] = useState(false);
-  const [isMonthlyTargetModalOpen, setIsMonthlyTargetModalOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const [isFilterSheetOpen, setIsFilterSheetOpen] = useState(false);
+  const [inspectorTarget, setInspectorTarget] =
+    useState<StudentProgressInspectorTarget | null>(null);
+
+  const childDialogRef = useRef<HTMLDialogElement>(null);
+  const childSheetTitleId = useId();
+
+  // Refs untuk memusatkan tab jenjang yang aktif ke tengah layar
+  const tabContainerRef = useRef<HTMLDivElement>(null);
+  const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const hasCenteredTabsRef = useRef(false);
 
   useEffect(() => {
-    setMounted(true);
+    const container = tabContainerRef.current;
+    const activeTabEl = tabButtonRefs.current[activeGenCode];
+    if (!container || !activeTabEl) return;
+
+    const frameId = requestAnimationFrame(() => {
+      const targetLeft = Math.max(
+        0,
+        activeTabEl.offsetLeft - container.clientWidth / 2 + activeTabEl.offsetWidth / 2
+      );
+      container.scrollTo({
+        left: targetLeft,
+        behavior: hasCenteredTabsRef.current ? 'smooth' : 'auto',
+      });
+      hasCenteredTabsRef.current = true;
+    });
+
+    return () => cancelAnimationFrame(frameId);
+  }, [activeGenCode]);
+
+  // Sinkronisasi native <dialog> untuk Bottom-Sheet Ganti Anak (Orang Tua)
+  useEffect(() => {
+    const dialog = childDialogRef.current;
+    if (!dialog) return;
+
+    if (!isChildModalOpen) {
+      if (dialog.open) dialog.close();
+      return;
+    }
+
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+    acquireBodyClass('modal-open');
+
+    return () => {
+      releaseBodyClass('modal-open');
+    };
+  }, [isChildModalOpen]);
+
+  useEffect(() => {
+    const dialog = childDialogRef.current;
+    if (!dialog) return;
+
+    const handleClose = () => {
+      dialog.returnValue = '';
+      setIsChildModalOpen(false);
+    };
+    dialog.addEventListener('close', handleClose);
+
+    let cleanupOutside: (() => void) | undefined;
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const isOutside = (e: PointerEvent) => {
+        const rect = dialog.getBoundingClientRect();
+        return (
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+        );
+      };
+      let pressedOutside = false;
+      const handlePointerDown = (e: PointerEvent) => {
+        pressedOutside = isOutside(e);
+      };
+      const handlePointerUp = (e: PointerEvent) => {
+        if (pressedOutside && isOutside(e) && dialog.open) {
+          dialog.close();
+        }
+        pressedOutside = false;
+      };
+      dialog.addEventListener('pointerdown', handlePointerDown);
+      dialog.addEventListener('pointerup', handlePointerUp);
+      cleanupOutside = () => {
+        dialog.removeEventListener('pointerdown', handlePointerDown);
+        dialog.removeEventListener('pointerup', handlePointerUp);
+      };
+    }
+
+    return () => {
+      dialog.removeEventListener('close', handleClose);
+      cleanupOutside?.();
+    };
   }, []);
 
-  // In-Memory Cache data materi per jenjang (menghilangkan delay server roundtrip saat ganti tab / anak)
   const cacheRef = useRef<Record<string, GenerationCacheEntry>>({
     ...globalKurikulumCache,
-    [initialKey]: isCachedValid && cachedForCurrent ? cachedForCurrent : {
-      items: initialMaterials,
-      total: initialTotal,
-      hasMore: initialHasMore,
-      page: 1,
-      timestamp: Date.now(),
-    },
+    [initialKey]:
+      isCachedValid && cachedForCurrent
+        ? cachedForCurrent
+        : {
+            items: initialMaterials,
+            total: initialTotal,
+            hasMore: initialHasMore,
+            page: 1,
+            timestamp: Date.now(),
+          },
   });
 
   const setCacheEntry = useCallback((key: string, entry: GenerationCacheEntry) => {
@@ -206,7 +339,6 @@ export default function KurikulumInfiniteList({
     globalKurikulumCache[key] = entry;
   }, []);
 
-  // Buffer untuk background prefetch halaman berikutnya
   const prefetchedNextPageRef = useRef<{
     key: string;
     page: number;
@@ -216,23 +348,103 @@ export default function KurikulumInfiniteList({
   } | null>(null);
   const isPrefetchingRef = useRef<boolean>(false);
 
-  // Handle escape saat bottom sheet terbuka
-  useEffect(() => {
-    if (!isChildModalOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsChildModalOpen(false);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isChildModalOpen]);
-
-  // Search & Debounce state
+  // Search & Filter states
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [isSearching, setIsSearching] = useState<boolean>(false);
-  const [scopeFilter, setScopeFilter] = useState<'ALL' | 'DAERAH' | 'DESA' | 'KELOMPOK'>('ALL');
+  const [scopeFilter, setScopeFilter] = useState<KurikulumScopeOption>('ALL');
+
+  const activeMonthKey =
+    monthMode === 'ALL' ? 'all' : `${filterYear}-${filterMonth}`;
+
+  const getActiveCacheKey = useCallback(
+    (overrides?: {
+      genCode?: string;
+      studentId?: string | null;
+      classId?: string | null;
+      filterOrgId?: string | null;
+      mKey?: string;
+    }) =>
+      buildKurikulumCacheKey({
+        activeRole,
+        studentId:
+          overrides && 'studentId' in overrides ? overrides.studentId : selectedStudentId,
+        classId: overrides && 'classId' in overrides ? overrides.classId : selectedClassId,
+        filterOrgId:
+          overrides && 'filterOrgId' in overrides
+            ? overrides.filterOrgId
+            : selectedFilterOrgId,
+        genCode: overrides?.genCode ?? activeGenCode,
+        monthKey: overrides?.mKey ?? activeMonthKey,
+      }),
+    [
+      activeRole,
+      selectedStudentId,
+      selectedClassId,
+      selectedFilterOrgId,
+      activeGenCode,
+      activeMonthKey,
+    ]
+  );
+
+  const syncUrlParams = useCallback(
+    (next: {
+      gen: string;
+      studentId: string | null;
+      classId: string | null;
+      filterOrgId: string | null;
+      monthMode: KurikulumMonthFilterMode;
+      month: number;
+      year: number;
+    }) => {
+      if (typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('gen', next.gen);
+      if (next.studentId) url.searchParams.set('studentId', next.studentId);
+      else url.searchParams.delete('studentId');
+      if (next.classId) url.searchParams.set('classId', next.classId);
+      else url.searchParams.delete('classId');
+      if (next.filterOrgId) url.searchParams.set('filterOrgId', next.filterOrgId);
+      else url.searchParams.delete('filterOrgId');
+
+      if (next.monthMode === 'ALL') {
+        url.searchParams.set('month', 'all');
+        url.searchParams.delete('year');
+      } else if (next.month === currentWibMonth && next.year === currentWibYear) {
+        url.searchParams.delete('month');
+        url.searchParams.delete('year');
+      } else {
+        url.searchParams.set('month', String(next.month));
+        url.searchParams.set('year', String(next.year));
+      }
+
+      window.history.replaceState(null, '', url.toString());
+    },
+    [currentWibMonth, currentWibYear]
+  );
+
+  const buildKelolaHref = useCallback(
+    (
+      tab: 'materi' | 'capaian' | 'target',
+      extra?: { materialId?: string; itemId?: string; local?: string }
+    ) => {
+      const qs = new URLSearchParams();
+      qs.set('tab', tab);
+      qs.set('gen', activeGenCode);
+      if (monthMode === 'MONTH') {
+        qs.set('month', String(filterMonth));
+        qs.set('year', String(filterYear));
+      } else {
+        qs.set('month', String(currentWibMonth));
+        qs.set('year', String(currentWibYear));
+      }
+      if (extra?.materialId) qs.set('materialId', extra.materialId);
+      if (extra?.itemId) qs.set('itemId', extra.itemId);
+      if (extra?.local) qs.set('local', extra.local);
+      return `/kurikulum/kelola?${qs.toString()}`;
+    },
+    [activeGenCode, monthMode, filterMonth, filterYear, currentWibMonth, currentWibYear]
+  );
 
   usePersistedSessionFilters<{
     activeGenCode: string;
@@ -240,9 +452,9 @@ export default function KurikulumInfiniteList({
     selectedClassId: string | null;
     selectedFilterOrgId: string | null;
     searchQuery: string;
-    scopeFilter: 'ALL' | 'DAERAH' | 'DESA' | 'KELOMPOK';
+    scopeFilter: KurikulumScopeOption;
   }>({
-    scopeKey: `kurikulum:${userRoleCategory}`,
+    scopeKey: `kurikulum:${userRoleCategory}:${activeRole}`,
     currentState: {
       activeGenCode,
       selectedStudentId,
@@ -264,7 +476,16 @@ export default function KurikulumInfiniteList({
             params?.get('materialId')
         );
 
-      if (isOneOf(saved.scopeFilter, ['ALL', 'DAERAH', 'DESA', 'KELOMPOK'] as const)) {
+      if (
+        isOneOf(saved.scopeFilter, [
+          'ALL',
+          'DAERAH',
+          'DESA',
+          'KELOMPOK',
+          'MASTER',
+          'CUSTOM',
+        ] as const)
+      ) {
         setScopeFilter(saved.scopeFilter);
       }
       if (typeof saved.searchQuery === 'string' && saved.searchQuery !== '') {
@@ -279,23 +500,23 @@ export default function KurikulumInfiniteList({
       const allowedOrgIds = subOrganizations.map((o) => o.id);
 
       let nextClassId = selectedClassId;
-      let nextStudents = currentClassStudents;
-      if (homeroomClasses.length > 0 && isValidIdInList(saved.selectedClassId, allowedClassIds)) {
+      if (
+        homeroomClasses.length > 0 &&
+        isValidIdInList(saved.selectedClassId, allowedClassIds)
+      ) {
         nextClassId = saved.selectedClassId;
-        const matchedClass = homeroomClasses.find((c) => c.id === nextClassId);
-        if (matchedClass) {
-          nextStudents = matchedClass.students;
-          setCurrentClassStudents(matchedClass.students);
-        }
         setSelectedClassId(nextClassId);
       }
 
-      const allowedStudentIds = nextStudents.map((s) => s.id);
+      const allowedStudentIds = availableStudents.map((s) => s.id);
       let nextStudentId = selectedStudentId;
       if (saved.selectedStudentId === null && userRoleCategory !== 'ORANG_TUA') {
         nextStudentId = null;
         setSelectedStudentId(null);
-      } else if (isValidIdInList(saved.selectedStudentId, allowedStudentIds)) {
+      } else if (
+        userRoleCategory === 'ORANG_TUA' &&
+        isValidIdInList(saved.selectedStudentId, allowedStudentIds)
+      ) {
         nextStudentId = saved.selectedStudentId;
         setSelectedStudentId(nextStudentId);
       }
@@ -318,41 +539,22 @@ export default function KurikulumInfiniteList({
       }
 
       if (
-        typeof window !== 'undefined' &&
-        (nextGenCode !== activeGenCode ||
-          nextStudentId !== selectedStudentId ||
-          nextClassId !== selectedClassId ||
-          nextFilterOrgId !== selectedFilterOrgId)
+        nextGenCode !== activeGenCode ||
+        nextStudentId !== selectedStudentId ||
+        nextClassId !== selectedClassId ||
+        nextFilterOrgId !== selectedFilterOrgId
       ) {
-        const url = new URL(window.location.href);
-        url.searchParams.set('gen', nextGenCode);
-        if (nextStudentId) url.searchParams.set('studentId', nextStudentId);
-        else url.searchParams.delete('studentId');
-        if (nextClassId) url.searchParams.set('classId', nextClassId);
-        else url.searchParams.delete('classId');
-        if (nextFilterOrgId) url.searchParams.set('filterOrgId', nextFilterOrgId);
-        else url.searchParams.delete('filterOrgId');
-        window.history.replaceState(null, '', url.toString());
+        syncUrlParams({
+          gen: nextGenCode,
+          studentId: nextStudentId,
+          classId: nextClassId,
+          filterOrgId: nextFilterOrgId,
+          monthMode,
+          month: filterMonth,
+          year: filterYear,
+        });
       }
     },
-  });
-
-  // Modal states
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);
-  const [materialToEdit, setMaterialToEdit] = useState<MaterialData | null>(null);
-
-  const [itemModalState, setItemModalState] = useState<{
-    isOpen: boolean;
-    materialId: string;
-    itemToEdit?: ChecklistItemData | null;
-    isLocalTarget?: boolean;
-    isOwnerOfMaterial?: boolean;
-  }>({
-    isOpen: false,
-    materialId: '',
-    itemToEdit: null,
-    isLocalTarget: false,
-    isOwnerOfMaterial: true,
   });
 
   const [deleteConfirm, setDeleteConfirm] = useState<{
@@ -369,15 +571,9 @@ export default function KurikulumInfiniteList({
   });
   const { setExpandedId: setExpandedMaterialId } = accordion;
 
-  useBodyModalLock(
-    isCreateModalOpen ||
-      itemModalState.isOpen ||
-      Boolean(deleteConfirm?.isOpen) ||
-      isMonthlyTargetModalOpen ||
-      isChildModalOpen
-  );
+  useBodyModalLock(Boolean(deleteConfirm?.isOpen));
 
-  // Auto-open materi dari query ?materialId= atau #hash sekali saja (penutupan manual tidak membuka ulang)
+  // Auto-open materi dari query ?materialId= atau #hash sekali saja
   const handledTargetRef = useRef<string | null>(null);
   useEffect(() => {
     if (typeof window === 'undefined' || materials.length === 0) return;
@@ -406,39 +602,29 @@ export default function KurikulumInfiniteList({
   }, [materials, setExpandedMaterialId]);
 
   const [isDeleting, startDeleteTransition] = useTransition();
-
   const sentinelRef = useRef<HTMLDivElement>(null);
-  const filterDropdownRef = useRef<HTMLDivElement>(null);
-  const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState<boolean>(false);
 
-  // Tutup dropdown filter saat klik di luar
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        filterDropdownRef.current &&
-        !filterDropdownRef.current.contains(event.target as Node)
-      ) {
-        setIsFilterDropdownOpen(false);
-      }
-    };
-    if (isFilterDropdownOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [isFilterDropdownOpen]);
-
-  // Prefetch halaman berikutnya di latar belakang (senyap & mulus)
+  // Prefetch halaman berikutnya di latar belakang
   const prefetchNextPage = useCallback(
     async (
       targetGen: string,
       studentId: string | null,
       classId: string | null,
       filterOrgId: string | null,
+      mMode: KurikulumMonthFilterMode,
+      mMonth: number,
+      mYear: number,
       nextPageNum: number
     ) => {
-      const key = buildCacheKey(studentId, classId, filterOrgId, targetGen);
+      const mKey = mMode === 'ALL' ? 'all' : `${mYear}-${mMonth}`;
+      const key = buildKurikulumCacheKey({
+        activeRole,
+        studentId,
+        classId,
+        filterOrgId,
+        genCode: targetGen,
+        monthKey: mKey,
+      });
       if (isPrefetchingRef.current) return;
       if (
         prefetchedNextPageRef.current?.key === key &&
@@ -454,6 +640,10 @@ export default function KurikulumInfiniteList({
           page: nextPageNum,
           limit: 5,
           scope: 'ALL',
+          monthMode: mMode,
+          month: mMonth,
+          year: mYear,
+          activeRole,
           studentId: studentId || undefined,
           classId: classId || undefined,
           filterOrgId: filterOrgId || undefined,
@@ -472,10 +662,9 @@ export default function KurikulumInfiniteList({
         isPrefetchingRef.current = false;
       }
     },
-    []
+    [activeRole]
   );
 
-  // Trigger silent prefetch untuk 5 materi berikutnya saat berada di suatu halaman
   useEffect(() => {
     if (!debouncedSearch && scopeFilter === 'ALL' && hasMore && !isLoadingTab) {
       const timer = setTimeout(() => {
@@ -484,6 +673,9 @@ export default function KurikulumInfiniteList({
           selectedStudentId,
           selectedClassId,
           selectedFilterOrgId,
+          monthMode,
+          filterMonth,
+          filterYear,
           page + 1
         );
       }, 200);
@@ -494,6 +686,9 @@ export default function KurikulumInfiniteList({
     selectedStudentId,
     selectedClassId,
     selectedFilterOrgId,
+    monthMode,
+    filterMonth,
+    filterYear,
     page,
     hasMore,
     debouncedSearch,
@@ -502,8 +697,7 @@ export default function KurikulumInfiniteList({
     prefetchNextPage,
   ]);
 
-  // Berpindah tab jenjang materi secara instan (0ms) dengan memori cache
-  const handleSwitchGeneration = async (newGenCode: string) => {
+  const handleSwitchGeneration = (newGenCode: string) => {
     if (newGenCode === activeGenCode) return;
 
     setExpandedMaterialId(null);
@@ -512,131 +706,44 @@ export default function KurikulumInfiniteList({
     setDebouncedSearch('');
     setScopeFilter('ALL');
 
-    // Update URL query string di browser tanpa trigger reload Server Component
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.set('gen', newGenCode);
-      window.history.replaceState(null, '', url.toString());
+    const matchedHomeroom =
+      userRoleCategory === 'TEACHER'
+        ? homeroomClasses.find(
+            (c) => c.generationCode === newGenCode && c.students && c.students.length > 0
+          ) || null
+        : null;
+    const nextClassId = matchedHomeroom ? matchedHomeroom.id : null;
+    if (userRoleCategory === 'TEACHER' && nextClassId !== selectedClassId) {
+      setSelectedClassId(nextClassId);
     }
 
-    // 1. Cek Caching: jika data jenjang ini sudah ada di memori, tampilkan instan (0ms delay!)
-    const key = buildCacheKey(selectedStudentId, selectedClassId, selectedFilterOrgId, newGenCode);
+    syncUrlParams({
+      gen: newGenCode,
+      studentId: selectedStudentId,
+      classId: nextClassId,
+      filterOrgId: selectedFilterOrgId,
+      monthMode,
+      month: filterMonth,
+      year: filterYear,
+    });
+
+    const key = getActiveCacheKey({
+      genCode: newGenCode,
+      classId: nextClassId,
+    });
     const cached = cacheRef.current[key] || globalKurikulumCache[key];
     if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
       setMaterials(cached.items);
       setTotalCount(cached.total);
       setHasMore(cached.hasMore);
       setPage(cached.page);
-      return;
-    }
-
-    // 2. Jika belum ada di cache atau sudah melewati TTL, lakukan load data pertama (5 materi) via Server Action
-    setIsLoadingTab(true);
-    try {
-      const res = await getMaterialsPaginated({
-        genCode: newGenCode,
-        page: 1,
-        limit: 5,
-        scope: 'ALL',
-        studentId: selectedStudentId || undefined,
-        classId: selectedClassId || undefined,
-        filterOrgId: selectedFilterOrgId || undefined,
-      });
-
-      const newItems = res.items as MaterialData[];
-      const entry: GenerationCacheEntry = {
-        items: newItems,
-        total: res.total,
-        hasMore: res.hasMore,
-        page: 1,
-        timestamp: Date.now(),
-      };
-      setCacheEntry(key, entry);
-
-      setMaterials(newItems);
-      setTotalCount(res.total);
-      setHasMore(res.hasMore);
-      setPage(1);
-    } catch (err) {
-      console.error('Failed to load materials for generation tab:', err);
-    } finally {
-      setIsLoadingTab(false);
     }
   };
 
-  // Berpindah kelas binaan (khusus Wali Kelas yang memiliki >1 kelas binaan)
-  const handleSwitchClass = async (newClassId: string) => {
-    if (newClassId === selectedClassId) return;
-
-    setExpandedMaterialId(null);
-    const targetClass = homeroomClasses?.find((c) => c.id === newClassId);
-    setSelectedClassId(newClassId);
-    setSelectedStudentId(null); // Reset ke progres kolektif kelas binaan
-    setSearchQuery('');
-    setDebouncedSearch('');
-    setScopeFilter('ALL');
-
-    if (targetClass) {
-      setCurrentClassStudents(targetClass.students);
-    }
-
-    const targetGen = targetClass?.generationCode || activeGenCode;
-    if (targetGen !== activeGenCode) {
-      setActiveGenCode(targetGen);
-    }
-
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.set('classId', newClassId);
-      url.searchParams.set('gen', targetGen);
-      url.searchParams.delete('studentId');
-      window.history.replaceState(null, '', url.toString());
-    }
-
-    const key = buildCacheKey(null, newClassId, selectedFilterOrgId, targetGen);
-    const cached = cacheRef.current[key] || globalKurikulumCache[key];
-    if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-      setMaterials(cached.items);
-      setTotalCount(cached.total);
-      setHasMore(cached.hasMore);
-      setPage(cached.page);
-      return;
-    }
-
-    setIsLoadingTab(true);
-    try {
-      const res = await getMaterialsPaginated({
-        genCode: targetGen,
-        page: 1,
-        limit: 5,
-        scope: 'ALL',
-        classId: newClassId,
-        studentId: undefined,
-      });
-
-      const newItems = res.items as MaterialData[];
-      const entry: GenerationCacheEntry = {
-        items: newItems,
-        total: res.total,
-        hasMore: res.hasMore,
-        page: 1,
-        timestamp: Date.now(),
-      };
-      setCacheEntry(key, entry);
-
-      setMaterials(newItems);
-      setTotalCount(res.total);
-      setHasMore(res.hasMore);
-      setPage(1);
-    } catch (err) {
-      console.error('Failed to switch class context:', err);
-    } finally {
-      setIsLoadingTab(false);
-    }
-  };
-
-  // Berpindah santri yang ditinjau (untuk Orang Tua atau Pengajar / Wali Kelas)
-  const handleSwitchStudent = async (newStudentId: string | null, newGenCode?: string | null) => {
+  const handleSwitchStudent = (
+    newStudentId: string | null,
+    newGenCode?: string | null
+  ) => {
     setExpandedMaterialId(null);
     setSelectedStudentId(newStudentId);
     setSearchQuery('');
@@ -648,161 +755,105 @@ export default function KurikulumInfiniteList({
       setActiveGenCode(targetGen);
     }
 
-    // JANGAN HAPUS CACHE! Gunakan cache tersimpan agar saat kembali ke anak sebelumnya langsung instan (0 ms)
-    const key = buildCacheKey(newStudentId, selectedClassId, selectedFilterOrgId, targetGen);
+    syncUrlParams({
+      gen: targetGen,
+      studentId: newStudentId,
+      classId: selectedClassId,
+      filterOrgId: selectedFilterOrgId,
+      monthMode,
+      month: filterMonth,
+      year: filterYear,
+    });
+
+    const key = getActiveCacheKey({
+      genCode: targetGen,
+      studentId: newStudentId,
+    });
     const cached = cacheRef.current[key] || globalKurikulumCache[key];
-
-    // Update URL params
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      if (newStudentId) {
-        url.searchParams.set('studentId', newStudentId);
-      } else {
-        url.searchParams.delete('studentId');
-      }
-      url.searchParams.set('gen', targetGen);
-      window.history.replaceState(null, '', url.toString());
-    }
-
-    // Jika data anak sudah ada di cache, gunakan langsung tanpa server roundtrip delay
     if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
       setMaterials(cached.items);
       setTotalCount(cached.total);
       setHasMore(cached.hasMore);
       setPage(cached.page);
-      return;
-    }
-
-    // Jika belum ada di cache, muat 5 materi pertama dan simpan ke cache
-    setIsLoadingTab(true);
-    try {
-      const res = await getMaterialsPaginated({
-        genCode: targetGen,
-        page: 1,
-        limit: 5,
-        scope: 'ALL',
-        studentId: newStudentId || undefined,
-        classId: selectedClassId || undefined,
-        filterOrgId: selectedFilterOrgId || undefined,
-      });
-
-      const newItems = res.items as MaterialData[];
-      const entry: GenerationCacheEntry = {
-        items: newItems,
-        total: res.total,
-        hasMore: res.hasMore,
-        page: 1,
-        timestamp: Date.now(),
-      };
-      setCacheEntry(key, entry);
-
-      setMaterials(newItems);
-      setTotalCount(res.total);
-      setHasMore(res.hasMore);
-      setPage(1);
-    } catch (err) {
-      console.error('Failed to switch student context:', err);
-    } finally {
-      setIsLoadingTab(false);
     }
   };
 
-  // Berpindah filter kelompok untuk PJ Desa
-  const handleSwitchSubOrg = async (newOrgId: string | null) => {
+  const handleApplyFilters = (next: KurikulumFilterSheetValues) => {
     setExpandedMaterialId(null);
-    setSelectedFilterOrgId(newOrgId);
-    setSearchQuery('');
-    setDebouncedSearch('');
-    setScopeFilter('ALL');
+    setMonthMode(next.monthMode);
+    setFilterMonth(next.month);
+    setFilterYear(next.year);
+    setScopeFilter(next.scope);
+    setSelectedFilterOrgId(next.filterOrgId);
 
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      if (newOrgId) {
-        url.searchParams.set('filterOrgId', newOrgId);
-      } else {
-        url.searchParams.delete('filterOrgId');
-      }
-      window.history.replaceState(null, '', url.toString());
-    }
+    syncUrlParams({
+      gen: activeGenCode,
+      studentId: selectedStudentId,
+      classId: selectedClassId,
+      filterOrgId: next.filterOrgId,
+      monthMode: next.monthMode,
+      month: next.month,
+      year: next.year,
+    });
 
-    const key = buildCacheKey(selectedStudentId, selectedClassId, newOrgId, activeGenCode);
-    const cached = cacheRef.current[key] || globalKurikulumCache[key];
-    if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-      setMaterials(cached.items);
-      setTotalCount(cached.total);
-      setHasMore(cached.hasMore);
-      setPage(cached.page);
-      return;
-    }
-
-    setIsLoadingTab(true);
-    try {
-      const res = await getMaterialsPaginated({
-        genCode: activeGenCode,
-        page: 1,
-        limit: 5,
-        scope: 'ALL',
-        filterOrgId: newOrgId || undefined,
+    if (!debouncedSearch && next.scope === 'ALL') {
+      const nextMKey =
+        next.monthMode === 'ALL' ? 'all' : `${next.year}-${next.month}`;
+      const key = getActiveCacheKey({
+        filterOrgId: next.filterOrgId,
+        mKey: nextMKey,
       });
-
-      const newItems = res.items as MaterialData[];
-      const entry: GenerationCacheEntry = {
-        items: newItems,
-        total: res.total,
-        hasMore: res.hasMore,
-        page: 1,
-        timestamp: Date.now(),
-      };
-      setCacheEntry(key, entry);
-
-      setMaterials(newItems);
-      setTotalCount(res.total);
-      setHasMore(res.hasMore);
-      setPage(1);
-    } catch (err) {
-      console.error('Failed to switch sub-org context:', err);
-    } finally {
-      setIsLoadingTab(false);
+      const cached = cacheRef.current[key] || globalKurikulumCache[key];
+      if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+        setMaterials(cached.items);
+        setTotalCount(cached.total);
+        setHasMore(cached.hasMore);
+        setPage(cached.page);
+      }
     }
   };
 
-  // Debounce (400ms) untuk pencarian materi ke server secara aman
   useEffect(() => {
+    if (searchQuery === debouncedSearch) {
+      setIsSearching(false);
+      return;
+    }
     setIsSearching(true);
     const handler = setTimeout(() => {
       setDebouncedSearch(searchQuery);
       setIsSearching(false);
-    }, 400);
+    }, 350);
 
     return () => clearTimeout(handler);
-  }, [searchQuery]);
+  }, [searchQuery, debouncedSearch]);
 
-  // Muat ulang daftar saat debouncedSearch atau scopeFilter berubah
   useEffect(() => {
     let isCancelled = false;
 
-    const performSearch = async () => {
-      const key = buildCacheKey(selectedStudentId, selectedClassId, selectedFilterOrgId, activeGenCode);
+    const loadFilteredMaterials = async () => {
+      const key = getActiveCacheKey();
+      const isCleanFilter = debouncedSearch === '' && scopeFilter === 'ALL';
 
-      // Jika kembali ke kondisi bersih tanpa search & filter 'ALL', pulihkan dari cache jika ada
-      if (debouncedSearch === '' && scopeFilter === 'ALL') {
+      if (isCleanFilter) {
         const cached = cacheRef.current[key] || globalKurikulumCache[key];
-        if (cached && materials !== cached.items) {
-          if (accordion.expandedId && !cached.items.some((m) => m.id === accordion.expandedId)) {
-            setExpandedMaterialId(null);
+        if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+          if (materials !== cached.items) {
+            if (
+              accordion.expandedId &&
+              !cached.items.some((m) => m.id === accordion.expandedId)
+            ) {
+              setExpandedMaterialId(null);
+            }
+            setMaterials(cached.items);
+            setTotalCount(cached.total);
+            setHasMore(cached.hasMore);
+            setPage(cached.page);
           }
-          setMaterials(cached.items);
-          setTotalCount(cached.total);
-          setHasMore(cached.hasMore);
-          setPage(cached.page);
-          return;
-        }
-        if (cached && materials === cached.items) {
           return;
         }
       }
 
-      setIsLoadingMore(true);
+      setIsLoadingTab(true);
       try {
         const res = await getMaterialsPaginated({
           genCode: activeGenCode,
@@ -810,6 +861,10 @@ export default function KurikulumInfiniteList({
           limit: 5,
           search: debouncedSearch,
           scope: scopeFilter,
+          monthMode,
+          month: filterMonth,
+          year: filterYear,
+          activeRole,
           studentId: selectedStudentId || undefined,
           classId: selectedClassId || undefined,
           filterOrgId: selectedFilterOrgId || undefined,
@@ -817,38 +872,63 @@ export default function KurikulumInfiniteList({
 
         if (!isCancelled) {
           const nextItems = res.items as MaterialData[];
-          if (accordion.expandedId && !nextItems.some((m) => m.id === accordion.expandedId)) {
+          if (
+            accordion.expandedId &&
+            !nextItems.some((m) => m.id === accordion.expandedId)
+          ) {
             setExpandedMaterialId(null);
           }
+
+          if (isCleanFilter) {
+            setCacheEntry(key, {
+              items: nextItems,
+              total: res.total,
+              hasMore: res.hasMore,
+              page: 1,
+              timestamp: Date.now(),
+            });
+          }
+
           setMaterials(nextItems);
           setTotalCount(res.total);
           setHasMore(res.hasMore);
           setPage(1);
         }
       } catch (err) {
-        console.error('Failed to search materials:', err);
+        console.error('Failed to load curriculum materials:', err);
       } finally {
         if (!isCancelled) {
-          setIsLoadingMore(false);
+          setIsLoadingTab(false);
         }
       }
     };
 
-    performSearch();
+    loadFilteredMaterials();
 
     return () => {
       isCancelled = true;
     };
-  }, [debouncedSearch, activeGenCode, scopeFilter, selectedStudentId, selectedClassId, selectedFilterOrgId]);
+  }, [
+    debouncedSearch,
+    activeGenCode,
+    scopeFilter,
+    monthMode,
+    filterMonth,
+    filterYear,
+    selectedStudentId,
+    selectedClassId,
+    selectedFilterOrgId,
+    activeRole,
+    getActiveCacheKey,
+    setCacheEntry,
+  ]);
 
-  // Fungsi memuat batch data selanjutnya (Infinite Scroll / Lazy Loading didukung Prefetching)
   const loadMore = useCallback(async () => {
     if (isLoadingMore || !hasMore || isLoadingTab) return;
 
     const nextPage = page + 1;
-    const currentKey = buildCacheKey(selectedStudentId, selectedClassId, selectedFilterOrgId, activeGenCode);
+    const currentKey = getActiveCacheKey();
 
-    // 1. Cek Prefetch Buffer: jika data halaman berikutnya sudah di-prefetch di background (0 ms instant!)
     if (
       !debouncedSearch &&
       scopeFilter === 'ALL' &&
@@ -879,20 +959,21 @@ export default function KurikulumInfiniteList({
       setPage(nextPage);
       setTotalCount(prefetched.total);
 
-      // Lakukan prefetch untuk halaman berikutnya lagi di background
       if (prefetched.hasMore) {
         prefetchNextPage(
           activeGenCode,
           selectedStudentId,
           selectedClassId,
           selectedFilterOrgId,
+          monthMode,
+          filterMonth,
+          filterYear,
           nextPage + 1
         );
       }
       return;
     }
 
-    // 2. Jika belum ada di buffer prefetch, ambil langsung dari server
     setIsLoadingMore(true);
     try {
       const res = await getMaterialsPaginated({
@@ -901,6 +982,10 @@ export default function KurikulumInfiniteList({
         limit: 5,
         search: debouncedSearch,
         scope: scopeFilter,
+        monthMode,
+        month: filterMonth,
+        year: filterYear,
+        activeRole,
         studentId: selectedStudentId || undefined,
         classId: selectedClassId || undefined,
         filterOrgId: selectedFilterOrgId || undefined,
@@ -908,7 +993,9 @@ export default function KurikulumInfiniteList({
 
       setMaterials((prev) => {
         const existingIds = new Set(prev.map((m) => m.id));
-        const newItems = (res.items as MaterialData[]).filter((m) => !existingIds.has(m.id));
+        const newItems = (res.items as MaterialData[]).filter(
+          (m) => !existingIds.has(m.id)
+        );
         const updated = [...prev, ...newItems];
 
         if (!debouncedSearch && scopeFilter === 'ALL') {
@@ -928,13 +1015,15 @@ export default function KurikulumInfiniteList({
       setPage(nextPage);
       setTotalCount(res.total);
 
-      // Prefetch halaman berikutnya di background
       if (!debouncedSearch && scopeFilter === 'ALL' && res.hasMore) {
         prefetchNextPage(
           activeGenCode,
           selectedStudentId,
           selectedClassId,
           selectedFilterOrgId,
+          monthMode,
+          filterMonth,
+          filterYear,
           nextPage + 1
         );
       }
@@ -951,14 +1040,18 @@ export default function KurikulumInfiniteList({
     activeGenCode,
     debouncedSearch,
     scopeFilter,
+    monthMode,
+    filterMonth,
+    filterYear,
+    activeRole,
     selectedStudentId,
     selectedClassId,
     selectedFilterOrgId,
+    getActiveCacheKey,
     prefetchNextPage,
     setCacheEntry,
   ]);
 
-  // IntersectionObserver untuk mendeteksi scroll mencapai sentinel bawah
   useEffect(() => {
     if (!hasMore || isLoadingMore || isLoadingTab) return;
 
@@ -988,15 +1081,19 @@ export default function KurikulumInfiniteList({
     };
   }, [hasMore, isLoadingMore, isLoadingTab, loadMore]);
 
-  // Refresh data penuh setelah CRUD sukses (tambah, edit, upgrade, hapus)
   const refreshList = async () => {
     try {
+      const currentKey = getActiveCacheKey();
       const res = await getMaterialsPaginated({
         genCode: activeGenCode,
         page: 1,
         limit: Math.max(page * 5, 5),
         search: debouncedSearch,
         scope: scopeFilter,
+        monthMode,
+        month: filterMonth,
+        year: filterYear,
+        activeRole,
         studentId: selectedStudentId || undefined,
         classId: selectedClassId || undefined,
         filterOrgId: selectedFilterOrgId || undefined,
@@ -1010,24 +1107,21 @@ export default function KurikulumInfiniteList({
       setTotalCount(res.total);
       setHasMore(res.hasMore);
 
-      // Simpan ke cache agar data cache tetap segar
+      (Object.keys(globalKurikulumCache) as string[]).forEach((cacheKey) => {
+        if (cacheKey !== currentKey) {
+          delete globalKurikulumCache[cacheKey];
+          delete cacheRef.current[cacheKey];
+        }
+      });
+      prefetchedNextPageRef.current = null;
+
       if (!debouncedSearch && scopeFilter === 'ALL') {
-        const entry: GenerationCacheEntry = {
+        setCacheEntry(currentKey, {
           items: updated,
           total: res.total,
           hasMore: res.hasMore,
           page,
           timestamp: Date.now(),
-        };
-        cacheRef.current[activeGenCode] = entry;
-        globalKurikulumCache[activeGenCode] = entry;
-
-        // Invalidate tab lain agar jika ada materi baru/upgrade yang mempengaruhi tab lain, datanya dimuat ulang segar
-        (Object.keys(globalKurikulumCache) as string[]).forEach((code) => {
-          if (code !== activeGenCode) {
-            delete globalKurikulumCache[code];
-            delete cacheRef.current[code];
-          }
         });
       }
     } catch (err) {
@@ -1035,7 +1129,6 @@ export default function KurikulumInfiniteList({
     }
   };
 
-  // Handler Hapus dengan sinkronisasi otomatis ke memori cache
   const handleConfirmDelete = () => {
     if (!deleteConfirm) return;
 
@@ -1071,30 +1164,75 @@ export default function KurikulumInfiniteList({
     });
   };
 
-  const selectedGen = generations.find((g) => g.code === activeGenCode) || generations[0];
-  const activeChild = availableStudents.find((c) => c.id === selectedStudentId) || availableStudents[0];
-  const expandedMaterial = materials.find((m) => m.id === accordion.expandedId) || null;
+  const selectedGen =
+    generations.find((g) => g.code === activeGenCode) || generations[0];
+  const activeChild =
+    availableStudents.find((c) => c.id === selectedStudentId) ||
+    availableStudents[0];
+  const expandedMaterial =
+    materials.find((m) => m.id === accordion.expandedId) || null;
+
+  const isCustomMonth =
+    monthMode === 'ALL' ||
+    filterMonth !== currentWibMonth ||
+    filterYear !== currentWibYear;
+
+  const activeFilterCount =
+    (isCustomMonth ? 1 : 0) +
+    (scopeFilter !== 'ALL' ? 1 : 0) +
+    (selectedFilterOrgId !== null ? 1 : 0);
+
+  const periodSummaryLabel =
+    monthMode === 'ALL'
+      ? 'Seluruh Silabus'
+      : `Target ${formatFullMonthYearLabel(filterMonth, filterYear)}`;
+
+  const showStudentInspector = userRoleCategory === 'TEACHER';
+  const homeroomGenCodes = new Set(
+    homeroomClasses
+      .filter((c) => c.students && c.students.length > 0)
+      .map((c) => c.generationCode)
+      .filter(Boolean)
+  );
+  const activeHomeroomClass =
+    userRoleCategory === 'TEACHER'
+      ? homeroomClasses.find(
+          (c) =>
+            c.students &&
+            c.students.length > 0 &&
+            (c.id === selectedClassId || c.generationCode === activeGenCode)
+        ) || null
+      : null;
 
   return (
-    <div className="space-y-4 sm:space-y-5">
-      {/* Selektor & Trigger Modal Bawah Ganti Data Anak Khusus Orang Tua */}
+    <div className="space-y-3 sm:space-y-4">
+      {/* 1. Switcher Anak (Khusus Orang Tua) */}
       {userRoleCategory === 'ORANG_TUA' && availableStudents.length > 0 && (
-        <div className="bg-white/90 backdrop-blur-md p-3.5 sm:p-4 rounded-2xl border border-teal-200/80 shadow-2xs flex items-center justify-between gap-3 animate-fade-in">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-teal-50 border border-teal-200/70 text-teal-700 font-extrabold flex items-center justify-center shrink-0 text-sm shadow-2xs">
-              {activeChild?.fullName ? activeChild.fullName.slice(0, 2).toUpperCase() : 'AN'}
+        <div
+          className={`bg-white/95 backdrop-blur-md p-3 rounded-2xl border shadow-2xs flex items-center justify-between gap-2.5 animate-fade-in ${accentTokens.softPanelBorder}`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl border font-extrabold flex items-center justify-center shrink-0 text-sm shadow-2xs ${accentTokens.softBadge}`}
+            >
+              {activeChild?.fullName
+                ? activeChild.fullName.slice(0, 2).toUpperCase()
+                : 'AN'}
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <p className="text-sm font-bold text-slate-900 truncate">
                   {activeChild?.fullName}
                 </p>
                 {activeChild?.generationName && (
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-teal-50 text-teal-700 border border-teal-200/60">
+                  <span
+                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${accentTokens.softBadge}`}
+                  >
                     {activeChild.generationName}
                   </span>
                 )}
               </div>
+              <p className="text-xs text-slate-500 truncate">{periodSummaryLabel}</p>
             </div>
           </div>
 
@@ -1102,404 +1240,185 @@ export default function KurikulumInfiniteList({
             <button
               type="button"
               onClick={() => setIsChildModalOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 p-2 min-[481px]:px-3.5 min-[481px]:py-2 rounded-xl bg-teal-50 hover:bg-teal-100 active:scale-95 text-teal-700 text-xs font-bold transition-all border border-teal-200/70 shrink-0 cursor-pointer shadow-2xs"
+              className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all shrink-0 cursor-pointer active:scale-95 ${accentTokens.outlinePill}`}
             >
-              <span className="max-[480px]:hidden">Ganti Anak</span>
-              <ChevronDown className="w-3.5 h-3.5 text-teal-600" />
+              <span>Ganti Anak</span>
+              <ChevronDown className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
       )}
 
-      {/* Mode Tinjau & Monitoring Capaian untuk Wali Kelas & Pengajar */}
-      {userRoleCategory === 'TEACHER' && (
-        <div className="bg-white/85 backdrop-blur-md p-4 sm:p-5 rounded-2xl border border-indigo-200/70 shadow-2xs space-y-3.5 animate-fade-in">
-          {/* Header Bar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center border border-indigo-200/60 shadow-2xs shrink-0">
-                <GraduationCap className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <span>
-                    {homeroomClasses && homeroomClasses.length > 0
-                      ? 'Kelas Binaan Anda'
-                      : 'Jurnal Nilai & Capaian Santri'}
-                  </span>
-                  {homeroomClasses && homeroomClasses.length > 1 && (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200/60">
-                      {homeroomClasses.length} Kelas Binaan
-                    </span>
-                  )}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  {homeroomClasses && homeroomClasses.length > 0
-                    ? 'Pantau capaian kolektif kelas binaan atau beralih ke rincian evaluasi per santri'
-                    : 'Pantau capaian kolektif seluruh santri di kelompok atau pilih santri spesifik'}
-                </p>
-              </div>
-            </div>
-
-            {/* Jika Wali Kelas Memiliki > 1 Kelas Binaan: Tampilkan Multi-Class Switcher */}
-            {homeroomClasses && homeroomClasses.length > 1 && (
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {homeroomClasses.map((cls) => {
-                  const isSelected = cls.id === selectedClassId;
-                  return (
-                    <button
-                      key={cls.id}
-                      type="button"
-                      onClick={() => handleSwitchClass(cls.id)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs ${isSelected
-                        ? 'bg-indigo-600 text-white shadow-indigo-200 ring-2 ring-indigo-500/30'
-                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-indigo-50/50 hover:border-indigo-200'
-                        }`}
-                    >
-                      <Users className="w-3.5 h-3.5" />
-                      <span>{cls.name}</span>
-                      <span
-                        className={`text-[11px] px-1.5 py-0.2 rounded-md font-semibold ${isSelected ? 'bg-indigo-700 text-white' : 'bg-slate-100 text-slate-600'
-                          }`}
-                      >
-                        {cls.students.length} Santri
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Sub-Bar: Switcher Mode Progres Kolektif vs Santri Individu */}
-          <div className="pt-2.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 text-xs text-slate-600">
-              <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
-              <span className="font-medium">Sudut Pandang:</span>
-              <span className="font-bold text-slate-800">
-                {selectedStudentId
-                  ? currentClassStudents.find((s) => s.id === selectedStudentId)?.fullName || 'Santri Terpilih'
-                  : homeroomClasses && homeroomClasses.length > 0
-                    ? `✨ Seluruh Santri (${homeroomClasses.find((c) => c.id === selectedClassId)?.name || 'Kelas'})`
-                    : '✨ Seluruh Santri Kelompok (Kolektif)'}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2 w-full sm:w-auto min-w-[260px]">
-              <CustomSelect
-                value={selectedStudentId || ''}
-                onChange={(selectedVal) => {
-                  const val = (selectedVal as string) || null;
-                  const found = currentClassStudents.find((s) => s.id === val);
-                  handleSwitchStudent(val, found?.generationCode);
-                }}
-                options={[
-                  {
-                    value: '',
-                    label: `✨ Seluruh Santri ${homeroomClasses && homeroomClasses.length > 0 ? `Kelas (${currentClassStudents.length} Santri)` : `(${currentClassStudents.length} Santri)`} - Capaian Kolektif`,
-                  },
-                  ...currentClassStudents.map((s) => ({
-                    value: s.id,
-                    label: `👤 ${s.fullName}${s.generationName ? ` (${s.generationName})` : ''}`,
-                    group: '── Santri Perorangan (Individu) ──',
-                  })),
-                ]}
-                size="sm"
-                searchable={currentClassStudents.length > 5}
-                searchPlaceholder="Cari nama santri..."
-                placeholder="Pilih Sudut Pandang Santri"
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Banner Capaian Kolektif Wilayah untuk PJ / Admin */}
-      {userRoleCategory === 'PJ' && (
-        <div className="bg-white/80 backdrop-blur-md p-3.5 sm:p-4 rounded-2xl border border-teal-200/70 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fade-in">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center border border-teal-200/60 shadow-2xs shrink-0">
-              <Users className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                <span>Monitoring Capaian Wilayah</span>
-                <span className="px-2 py-0.2 rounded-md text-[11px] font-bold bg-teal-100 text-teal-800">
-                  {userTierLevel || 'Wilayah'}
-                </span>
-              </h3>
-              <p className="text-xs text-slate-500">
-                Card materi dan checklist capaian menampilkan progres akumulasi santri binaan di wilayah Anda
-              </p>
-            </div>
-          </div>
-
-          {/* Jika PJ Desa: Filter drill-down per kelompok */}
-          {subOrganizations && subOrganizations.length > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-500 font-medium shrink-0">Filter Kelompok:</span>
-              <div className="min-w-[220px]">
-                <CustomSelect
-                  value={selectedFilterOrgId || ''}
-                  onChange={(selectedVal) => {
-                    const val = (selectedVal as string) || null;
-                    handleSwitchSubOrg(val);
-                  }}
-                  options={[
-                    {
-                      value: '',
-                      label: `✨ Seluruh Kelompok Desa (${subOrganizations.length} Kelompok)`,
-                    },
-                    ...subOrganizations.map((org) => ({
-                      value: org.id,
-                      label: `Kelompok ${org.name}`,
-                    })),
-                  ]}
-                  size="sm"
-                  placeholder="Filter Kelompok"
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Banner Motivasi Santri */}
-      {userRoleCategory === 'SANTRI' && (
-        <div className="bg-gradient-to-r from-teal-500/10 via-emerald-500/10 to-teal-500/5 p-3 sm:p-4 rounded-2xl border border-teal-200/80 shadow-2xs flex items-center justify-between gap-3 animate-fade-in">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-xs shrink-0">
-              <GraduationCap className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-xs font-bold text-teal-950">Buku Kendali Capaian Kurikulum</h3>
-              <p className="text-xs text-teal-800/80">Pantau progres lingkaran materi, nilai yang diperoleh, serta catatan evaluasi ustadzmu.</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 1. Generation Tabs (Segmented Control dengan 0ms Instant Client-Side Switching) */}
-      <div className="bg-white/70 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200/70 flex overflow-x-auto gap-1.5 no-scrollbar shadow-2xs">
+      {/* 2. Generation Tabs (Otomatis Scroll Tengah saat Aktif + Indikator Jenjang Binaan Wali Kelas) */}
+      <div
+        ref={tabContainerRef}
+        role="tablist"
+        aria-label="Jenjang usia santri"
+        className="bg-slate-100/85 p-1 rounded-2xl border border-slate-200/75 flex overflow-x-auto gap-1 no-scrollbar shadow-2xs"
+      >
         {generations.map((gen) => {
           const isActive = gen.code === activeGenCode;
+          const isHomeroomGen =
+            userRoleCategory === 'TEACHER' && homeroomGenCodes.has(gen.code);
+          const matchedClassNames = isHomeroomGen
+            ? homeroomClasses
+                .filter(
+                  (c) =>
+                    c.generationCode === gen.code &&
+                    c.students &&
+                    c.students.length > 0
+                )
+                .map((c) => c.name)
+                .join(', ')
+            : '';
+
           return (
             <button
               key={gen.id}
+              ref={(el) => {
+                tabButtonRefs.current[gen.code] = el;
+              }}
+              role="tab"
+              aria-selected={isActive}
               type="button"
               onClick={() => handleSwitchGeneration(gen.code)}
-              className={`flex-1 min-w-[140px] px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all duration-150 flex items-center justify-center gap-1.5 text-center cursor-pointer ${isActive
-                ? 'bg-white text-teal-800 shadow-xs border border-teal-200/70 ring-1 ring-teal-500/10'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
-                }`}
+              title={
+                isHomeroomGen
+                  ? `${gen.name} (Kelas Binaan: ${matchedClassNames})`
+                  : gen.name
+              }
+              className={`min-h-[40px] flex-1 min-w-[116px] px-3 py-2 rounded-xl text-xs font-bold transition-all duration-150 flex items-center justify-center gap-1.5 text-center cursor-pointer border shrink-0 ${
+                isActive
+                  ? accentTokens.activeGenTab
+                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-white/70'
+              }`}
             >
               <span>{gen.name}</span>
+              {isHomeroomGen && (
+                <span
+                  aria-label="Jenjang binaan"
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isActive
+                      ? 'bg-white ring-2 ring-white/35'
+                      : 'bg-teal-500 ring-2 ring-teal-500/20'
+                  }`}
+                />
+              )}
             </button>
           );
         })}
       </div>
 
-      {/* 2. Selected Generation Focus Banner (Updates Instantly dari State Lokal) */}
-      {selectedGen && (
-        <div className="p-4 sm:p-5 rounded-2xl bg-white/70 backdrop-blur-md border border-slate-200/70 text-xs text-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-          <div>
-            <span className="font-bold text-slate-900 block text-sm">
-              Fokus Jenjang: {selectedGen.name}
-              {selectedGen.minAge !== undefined && selectedGen.maxAge !== undefined && (
-                <span> ({selectedGen.minAge}–{selectedGen.maxAge} Tahun)</span>
-              )}
-            </span>
-            {selectedGen.description && (
-              <p className="text-slate-600 mt-0.5 leading-relaxed">{selectedGen.description}</p>
-            )}
-          </div>
-          <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-teal-50 text-teal-800 border border-teal-200/60 shrink-0 self-start sm:self-auto flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-teal-600" />
-            <span>{totalCount} Modul Terdaftar</span>
-          </span>
-        </div>
-      )}
-      {/* 3. Control Bar: Pencarian & Tombol Tambah */}
-      <div className="bg-white/95 backdrop-blur-md p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-2xs space-y-2.5 sticky top-0 z-20 transition-shadow">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-center gap-2.5">
-          {/* Kolom Pencarian dengan Debounce */}
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari judul materi, topik silabus, atau tajwid..."
-              className="w-full pl-10 pr-9 py-2 rounded-xl bg-slate-50/80 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-colors"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-600 hover:text-slate-600 hover:bg-slate-200/60 transition-colors cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
-        <div className='flex flex-col sm:flex-row sm:justify-between sm:gap-4 gap-4'>
-        <div className="flex items-center justify-between gap-2 text-xs">
-          {isSearching || (isLoadingMore && page === 1) ? (
-            <span className="text-teal-600 font-medium flex items-center gap-1.5">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Memuat materi...</span>
-            </span>
-          ) : (
-            <span>
-              Menampilkan <strong className="text-slate-800">{materials.length}</strong> dari{' '}
-              <strong className="text-slate-800">{totalCount}</strong> Materi
-            </span>
-          )}
+      {/* 3. Ringkas Sticky Toolbar: Cari, Filter Bottom-Sheet, & CTA Kelola */}
+      <div className="bg-white/95 backdrop-blur-md p-2.5 sm:p-3 rounded-2xl border border-slate-200/80 shadow-2xs space-y-2 sticky top-0 z-20">
+        <div className="flex items-center gap-2">
+          <SearchToolbarField
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="Cari materi atau topik silabus..."
+            clearAriaLabel="Hapus pencarian materi"
+            ringFocusClass={accentTokens.ringFocus}
+            className="flex-1 min-w-0"
+          />
 
-        </div>
-          <div className="flex justify-end">
-          {/* Tombol Target Bulanan & Tambah Materi (Hanya PJ/Admin) */}
-          {canManage && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsMonthlyTargetModalOpen(true)}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-100/80 border border-teal-200/80 text-teal-800 font-bold text-xs shadow-2xs transition-all active:scale-95 cursor-pointer shrink-0"
+          <MobileFilterTriggerButton
+            isOpen={isFilterSheetOpen}
+            activeCount={activeFilterCount}
+            ariaLabel="Buka filter periode bulan dan tingkatan materi"
+            onOpen={() => setIsFilterSheetOpen(true)}
+            accent={accentTokens.filterAccent}
+          />
+
+          <button
+            type="button"
+            onClick={() => setIsFilterSheetOpen(true)}
+            className={`hidden sm:inline-flex min-h-[40px] items-center gap-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer shrink-0 active:scale-95 ${
+              activeFilterCount > 0
+                ? accentTokens.filterAccent.softPill
+                : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Filter</span>
+            {activeFilterCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none tabular-nums ${accentTokens.filterAccent.countBadge}`}
               >
-                <CalendarCheck className="w-4 h-4 stroke-[2.2] text-teal-600" />
+                {activeFilterCount}
+              </span>
+            )}
+          </button>
+
+          {canManage && (
+            <div className="hidden md:flex items-center gap-1.5 shrink-0">
+              <Link
+                href={buildKelolaHref('target')}
+                className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border font-bold text-xs shadow-2xs transition-all active:scale-95 shrink-0 ${accentTokens.softBtn}`}
+              >
+                <CalendarCheck className="w-4 h-4 shrink-0" />
                 <span>Target Bulanan</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMaterialToEdit(null);
-                  setIsCreateModalOpen(true);
-                }}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
+              </Link>
+              <Link
+                href={buildKelolaHref('materi')}
+                className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl border font-bold text-xs shadow-xs transition-all active:scale-95 shrink-0 ${accentTokens.primaryBtn}`}
               >
                 <Plus className="w-4 h-4 stroke-[2.5]" />
                 <span>Tambah Materi</span>
-              </button>
+              </Link>
             </div>
           )}
         </div>
-        </div>
-      </div>
 
-      {/* Sub-bar: 1 Tombol Switch Filter Tingkatan Materi di Sisi Kanan (Di Antara Pencarian & Daftar Materi) */}
-      <div className="flex items-center justify-between gap-2 px-1">
-        {/* Sisi Kiri: Label Seksi */}
-        <div className="flex items-center gap-1.5 text-xs text-slate-500 font-semibold">
-          <BookOpen className="w-3.5 h-3.5 text-slate-400" />
-          <span>Daftar Materi</span>
-        </div>
-
-        {/* Sisi Kanan: Reset Filter (Saat Aktif) & 1 Tombol Switch Filter Tingkatan */}
-        <div className="flex items-center gap-1.5 ml-auto">
-          {scopeFilter !== 'ALL' && (
-            <button
-              type="button"
-              onClick={() => setScopeFilter('ALL')}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-500 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50/70 text-xs font-semibold shadow-2xs transition-all cursor-pointer active:scale-95 animate-fade-in"
-              title="Reset filter ke Semua"
+        {/* Baris Aksi Kelola Khusus Mobile/Tablet untuk PJ & Admin */}
+        {canManage && (
+          <div className="flex md:hidden items-center justify-end gap-1.5 pt-0.5">
+            <Link
+              href={buildKelolaHref('target')}
+              className={`min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border font-bold text-xs shadow-2xs transition-all active:scale-95 ${accentTokens.softBtn}`}
             >
-              <RotateCcw className="w-3.5 h-3.5 text-slate-400 hover:text-rose-500 transition-colors" />
-              <span className="hidden sm:inline">Reset</span>
-            </button>
-          )}
-
-          <div className="relative" ref={filterDropdownRef}>
-            <button
-              type="button"
-              onClick={() => setIsFilterDropdownOpen(!isFilterDropdownOpen)}
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold shadow-2xs transition-all cursor-pointer ${scopeFilter === 'ALL'
-                ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
-                : scopeFilter === 'DAERAH'
-                  ? 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100/70'
-                  : scopeFilter === 'DESA'
-                    ? 'bg-purple-50 border-purple-200 text-purple-700 hover:bg-purple-100/70'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100/70'
-                }`}
-              title="Filter tingkatan materi"
+              <CalendarCheck className="w-4 h-4 shrink-0" />
+              <span>Target Bulanan</span>
+            </Link>
+            <Link
+              href={buildKelolaHref('materi')}
+              className={`min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border font-bold text-xs shadow-xs transition-all active:scale-95 ${accentTokens.primaryBtn}`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 opacity-70" />
-              <span className="text-slate-500 font-normal"></span>
-              <span className="flex items-center gap-1.5 font-bold">
-                {scopeFilter === 'DAERAH' && <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />}
-                {scopeFilter === 'DESA' && <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />}
-                {scopeFilter === 'KELOMPOK' && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
-                <span>
-                  {scopeFilter === 'ALL'
-                    ? 'Semua'
-                    : scopeFilter === 'DAERAH'
-                      ? 'Daerah'
-                      : scopeFilter === 'DESA'
-                        ? 'Desa'
-                        : 'Kelompok'}
-                </span>
-              </span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${isFilterDropdownOpen ? 'rotate-180 text-teal-600' : ''
-                  }`}
-              />
-            </button>
-
-            {/* Menu Dropdown 1 Tombol Switch */}
-            {isFilterDropdownOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-44 bg-white rounded-xl border border-slate-200 shadow-lg py-1 z-30 text-xs animate-in fade-in zoom-in-95 duration-100">
-                <div className="px-3 py-1 text-xs font-bold text-slate-500 uppercase tracking-wider border-b border-slate-100 mb-0.5">
-                  Filter Tingkatan
-                </div>
-                {[
-                  { key: 'ALL' as const, label: 'Semua Tingkatan' },
-                  { key: 'DAERAH' as const, label: 'Tingkat Daerah', dotColor: 'bg-blue-500' },
-                  { key: 'DESA' as const, label: 'Tingkat Desa', dotColor: 'bg-purple-500' },
-                  { key: 'KELOMPOK' as const, label: 'Tingkat Kelompok', dotColor: 'bg-emerald-500' },
-                ].map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => {
-                      setScopeFilter(opt.key);
-                      setIsFilterDropdownOpen(false);
-                    }}
-                    className={`w-full text-left px-3 py-2 flex items-center justify-between transition-colors cursor-pointer ${scopeFilter === opt.key
-                      ? opt.key === 'DAERAH'
-                        ? 'font-bold text-blue-700 bg-blue-50/70'
-                        : opt.key === 'DESA'
-                          ? 'font-bold text-purple-700 bg-purple-50/70'
-                          : opt.key === 'KELOMPOK'
-                            ? 'font-bold text-emerald-700 bg-emerald-50/70'
-                            : 'font-bold text-slate-900 bg-slate-100/70'
-                      : 'text-slate-600 hover:bg-slate-50'
-                      }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      {opt.dotColor ? (
-                        <span className={`w-2 h-2 rounded-full ${opt.dotColor}`} />
-                      ) : (
-                        <span className="w-2 h-2 rounded-full bg-slate-300" />
-                      )}
-                      <span>{opt.label}</span>
-                    </span>
-                    {scopeFilter === opt.key && (
-                      <span className="text-xs font-bold text-teal-600">✓</span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <span>Tambah Materi</span>
+            </Link>
           </div>
-        </div>
+        )}
       </div>
 
-      {/* Daftar Materi (Cards) */}
-      <div className="space-y-3.5">
+      {/* Ringkasan Periode & Jumlah Materi */}
+      <div className="flex items-center justify-between gap-2 px-1 text-xs text-slate-500">
+        <span className="font-semibold text-slate-600 flex items-center gap-1.5 truncate">
+          <BookOpen className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <span className="truncate">
+            {periodSummaryLabel}
+            {selectedGen ? ` • ${selectedGen.name}` : ''}
+            {activeHomeroomClass ? ` (${activeHomeroomClass.name})` : ''}
+          </span>
+        </span>
+        <span className="tabular-nums font-semibold shrink-0">
+          {isSearching || isLoadingTab ? (
+            <span className={`inline-flex items-center gap-1 ${accentTokens.iconText}`}>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            </span>
+          ) : (
+            `${materials.length} / ${totalCount}`
+          )}
+        </span>
+      </div>
+
+      {/* 4. Daftar Materi Cards */}
+      <div className="space-y-3">
         {isLoadingTab ? (
-          <div className="p-12 text-center bg-white rounded-2xl border border-slate-200/80 shadow-2xs space-y-3">
-            <Loader2 className="w-6 h-6 animate-spin text-teal-600 mx-auto" />
-            <p className="text-xs text-slate-500 font-medium">Memuat materi kurikulum...</p>
+          <div className="p-10 text-center bg-white rounded-2xl border border-slate-200/80 shadow-2xs space-y-2.5">
+            <Loader2 className={`w-6 h-6 animate-spin mx-auto ${accentTokens.iconText}`} />
+            <p className="text-xs text-slate-500 font-medium">
+              Memuat materi kurikulum...
+            </p>
           </div>
         ) : (
           materials.map((mat) => {
@@ -1513,14 +1432,19 @@ export default function KurikulumInfiniteList({
                 userOrganizationId={userOrganizationId}
                 userOrganizationName={userOrganizationName}
                 parentOrganizationName={parentOrganizationName}
+                scopedOrgIds={scopedOrgIds}
+                accentTokens={accentTokens}
                 isExpanded={isMatExpanded}
                 onToggleExpand={() => accordion.toggle(mat.id)}
                 cardRef={accordion.getCardRef(mat.id)}
-                headerSentinelRef={isMatExpanded ? accordion.headerSentinelRef : undefined}
-                footerSentinelRef={isMatExpanded ? accordion.footerSentinelRef : undefined}
+                headerSentinelRef={
+                  isMatExpanded ? accordion.headerSentinelRef : undefined
+                }
+                footerSentinelRef={
+                  isMatExpanded ? accordion.footerSentinelRef : undefined
+                }
                 onEditMaterial={(m) => {
-                  setMaterialToEdit(m);
-                  setIsCreateModalOpen(true);
+                  router.push(buildKelolaHref('materi', { materialId: m.id }));
                 }}
                 onDeleteMaterial={(id, title) => {
                   setDeleteConfirm({
@@ -1538,23 +1462,21 @@ export default function KurikulumInfiniteList({
                     title: `Hapus Seluruh Versi Wilayah "${title}"?`,
                   });
                 }}
-                onAddChecklistItem={(materialId, isLocal, isOwner) => {
-                  setItemModalState({
-                    isOpen: true,
-                    materialId,
-                    itemToEdit: null,
-                    isLocalTarget: isLocal,
-                    isOwnerOfMaterial: isOwner,
-                  });
+                onAddChecklistItem={(materialId, isLocal) => {
+                  router.push(
+                    buildKelolaHref('capaian', {
+                      materialId,
+                      local: isLocal ? '1' : undefined,
+                    })
+                  );
                 }}
-                onEditChecklistItem={(materialId, item, isOwner) => {
-                  setItemModalState({
-                    isOpen: true,
-                    materialId,
-                    itemToEdit: item,
-                    isLocalTarget: false,
-                    isOwnerOfMaterial: isOwner,
-                  });
+                onEditChecklistItem={(materialId, item) => {
+                  router.push(
+                    buildKelolaHref('capaian', {
+                      materialId,
+                      itemId: item.id,
+                    })
+                  );
                 }}
                 onDeleteChecklistItem={(itemId, title) => {
                   setDeleteConfirm({
@@ -1565,57 +1487,146 @@ export default function KurikulumInfiniteList({
                     title: `Hapus Target Capaian "${title}"?`,
                   });
                 }}
+                onInspectMaterialStudents={
+                  showStudentInspector
+                    ? (materialId, materialTitle) =>
+                        setInspectorTarget({
+                          type: 'MATERIAL',
+                          materialId,
+                          materialTitle,
+                        })
+                    : undefined
+                }
+                onInspectChecklistStudents={
+                  showStudentInspector
+                    ? (materialId, checklistItemId, materialTitle, itemTitle) =>
+                        setInspectorTarget({
+                          type: 'CHECKLIST_ITEM',
+                          materialId,
+                          checklistItemId,
+                          materialTitle,
+                          itemTitle,
+                        })
+                    : undefined
+                }
                 onRefresh={refreshList}
               />
             );
           })
         )}
 
-        {/* Empty State jika tidak ada data */}
+        {/* Empty State (Opsi A untuk Bulan Kosong + Search/Filter kosong) */}
         {!isLoadingTab && materials.length === 0 && !isLoadingMore && (
-          <div className="p-8 sm:p-10 text-center bg-white rounded-2xl border border-dashed border-slate-200 shadow-2xs space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto border border-teal-200/60 shadow-2xs">
-              <BookOpen className="w-6 h-6" />
+          <div className="p-7 sm:p-10 text-center bg-white rounded-2xl border border-dashed border-slate-200 shadow-2xs space-y-3.5">
+            <div
+              className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto border shadow-2xs ${accentTokens.softBadge}`}
+            >
+              {monthMode === 'MONTH' && !debouncedSearch && scopeFilter === 'ALL' ? (
+                <CalendarDays className="w-6 h-6" />
+              ) : (
+                <BookOpen className="w-6 h-6" />
+              )}
             </div>
+
             <div className="space-y-1">
-              <h4 className="text-sm font-bold text-slate-800">
+              <h4 className="text-sm font-bold text-slate-900">
                 {debouncedSearch
                   ? `Tidak ada materi yang cocok dengan "${debouncedSearch}"`
-                  : scopeFilter !== 'ALL'
-                    ? `Tidak ada materi untuk Tingkat ${scopeFilter === 'DAERAH' ? 'Daerah' : scopeFilter === 'DESA' ? 'Desa' : 'Kelompok'}`
-                    : 'Belum Ada Materi untuk Jenjang Ini'}
+                  : scopeFilter !== 'ALL' || selectedFilterOrgId
+                    ? 'Belum ada materi pada filter yang dipilih'
+                    : monthMode === 'MONTH'
+                      ? `Belum Ada Target Materi untuk ${formatFullMonthYearLabel(
+                          filterMonth,
+                          filterYear
+                        )}`
+                      : 'Belum Ada Materi untuk Jenjang Ini'}
               </h4>
-              <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                {debouncedSearch || scopeFilter !== 'ALL'
-                  ? 'Coba gunakan kata kunci lain atau ubah filter tingkatan materi.'
-                  : canManage
-                    ? 'Mulai susun silabus kurikulum dengan mengklik tombol "Tambah Materi Baru".'
-                    : 'Silabus kurikulum resmi untuk jenjang ini sedang disiapkan oleh Pembina Kurikulum Daerah.'}
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                {debouncedSearch || scopeFilter !== 'ALL' || selectedFilterOrgId
+                  ? 'Coba ubah kata kunci pencarian, periode bulan, atau reset filter di tombol Filter.'
+                  : monthMode === 'MONTH'
+                    ? `Jenjang ${selectedGen?.name || activeGenCode} belum memiliki jadwal target di bulan ini. Anda dapat melihat seluruh silabus atau mengatur target bulanan.`
+                    : canManage
+                      ? 'Mulai susun silabus kurikulum dengan menekan tombol Tambah Materi di bawah.'
+                      : 'Silabus kurikulum resmi untuk jenjang ini sedang disiapkan oleh pengurus kurikulum.'}
               </p>
             </div>
 
-            {canManage && !debouncedSearch && scopeFilter === 'ALL' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMaterialToEdit(null);
-                  setIsCreateModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-xs transition-all active:scale-95 cursor-pointer mt-1"
-              >
-                <Plus className="w-4 h-4 stroke-[2.5]" />
-                <span>Tambah Materi Pertama</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {(debouncedSearch || scopeFilter !== 'ALL' || selectedFilterOrgId) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setDebouncedSearch('');
+                    handleApplyFilters({
+                      monthMode,
+                      month: filterMonth,
+                      year: filterYear,
+                      scope: 'ALL',
+                      filterOrgId: null,
+                    });
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-all cursor-pointer"
+                >
+                  <span>Reset Filter</span>
+                </button>
+              )}
+
+              {monthMode === 'MONTH' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleApplyFilters({
+                      monthMode: 'ALL',
+                      month: filterMonth,
+                      year: filterYear,
+                      scope: scopeFilter,
+                      filterOrgId: selectedFilterOrgId,
+                    })
+                  }
+                  className={`min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border font-bold text-xs shadow-2xs transition-all active:scale-95 cursor-pointer ${accentTokens.outlinePill}`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Lihat Semua Materi</span>
+                </button>
+              )}
+
+              {canManage &&
+                monthMode === 'MONTH' &&
+                !debouncedSearch &&
+                scopeFilter === 'ALL' && (
+                  <Link
+                    href={buildKelolaHref('target')}
+                    className={`min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border font-bold text-xs shadow-xs transition-all active:scale-95 ${accentTokens.primaryBtn}`}
+                  >
+                    <CalendarCheck className="w-4 h-4" />
+                    <span>Atur Target Bulan Ini</span>
+                  </Link>
+                )}
+
+              {canManage &&
+                monthMode === 'ALL' &&
+                !debouncedSearch &&
+                scopeFilter === 'ALL' && (
+                  <Link
+                    href={buildKelolaHref('materi')}
+                    className={`min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border font-bold text-xs shadow-xs transition-all active:scale-95 ${accentTokens.primaryBtn}`}
+                  >
+                    <Plus className="w-4 h-4 stroke-[2.5]" />
+                    <span>Tambah Materi Pertama</span>
+                  </Link>
+                )}
+            </div>
           </div>
         )}
       </div>
 
-      {/* Sentinel Element untuk Infinite Scroll */}
+      {/* Sentinel Infinite Scroll */}
       <div ref={sentinelRef} className="py-2 flex flex-col items-center justify-center">
         {isLoadingMore && (
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-slate-200 text-slate-600 text-xs font-semibold shadow-2xs animate-fade-in">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-600" />
+            <Loader2 className={`w-3.5 h-3.5 animate-spin ${accentTokens.iconText}`} />
             <span>Memuat materi berikutnya...</span>
           </div>
         )}
@@ -1627,38 +1638,30 @@ export default function KurikulumInfiniteList({
         )}
       </div>
 
-      {/* Modal Tambah / Edit Materi */}
-      <MaterialFormModal
-        isOpen={isCreateModalOpen}
-        onClose={() => {
-          setIsCreateModalOpen(false);
-          setMaterialToEdit(null);
-        }}
-        materialToEdit={materialToEdit}
-        defaultGenCode={currentGenCode}
-        generations={generations}
-        userTierLevel={userTierLevel}
-        onSuccess={refreshList}
+      {/* Filter Bottom-Sheet Native <dialog> */}
+      <KurikulumFilterSheet
+        isOpen={isFilterSheetOpen}
+        onClose={() => setIsFilterSheetOpen(false)}
+        accent={accentTokens.filterAccent}
+        monthMode={monthMode}
+        month={filterMonth}
+        year={filterYear}
+        currentWibYear={currentWibYear}
+        currentWibMonth={currentWibMonth}
+        scope={scopeFilter}
+        filterOrgId={selectedFilterOrgId}
+        subOrganizations={subOrganizations}
+        onApply={handleApplyFilters}
       />
 
-      {/* Modal Tambah / Edit Sub-Capaian */}
-      <ChecklistItemModal
-        isOpen={itemModalState.isOpen}
-        onClose={() =>
-          setItemModalState({
-            isOpen: false,
-            materialId: '',
-            itemToEdit: null,
-            isLocalTarget: false,
-            isOwnerOfMaterial: true,
-          })
-        }
-        materialId={itemModalState.materialId}
-        itemToEdit={itemModalState.itemToEdit}
-        userTierLevel={userTierLevel}
-        isLocalTarget={itemModalState.isLocalTarget}
-        isOwnerOfMaterial={itemModalState.isOwnerOfMaterial}
-        onSuccess={refreshList}
+      {/* Modal Inspeksi Progres Santri (Khusus Wali Kelas & Pengajar) */}
+      <StudentProgressInspectorModal
+        isOpen={Boolean(inspectorTarget)}
+        onClose={() => setInspectorTarget(null)}
+        target={inspectorTarget}
+        genCode={activeGenCode}
+        classId={selectedClassId}
+        accentTokens={accentTokens}
       />
 
       {/* Modal Konfirmasi Hapus */}
@@ -1677,114 +1680,102 @@ export default function KurikulumInfiniteList({
         onClose={() => setDeleteConfirm(null)}
       />
 
-      {/* Modal Target Kurikulum Bulanan */}
-      <MonthlyTargetModal
-        isOpen={isMonthlyTargetModalOpen}
-        onClose={() => setIsMonthlyTargetModalOpen(false)}
-        generations={generations}
-        defaultGenCode={activeGenCode}
-        userTierLevel={userTierLevel}
-        userOrganizationId={userOrganizationId}
-        onUpdated={refreshList}
-      />
-
-      {/* Modal Bawah (Bottom Sheet) - Ganti Data Anak Khusus Orang Tua */}
-      {mounted && isChildModalOpen && createPortal(
-        <div
-          className="fixed inset-0 z-[60] flex flex-col items-center justify-end sm:justify-center bg-slate-900/50 backdrop-blur-xs animate-fade-in"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsChildModalOpen(false);
-          }}
-        >
-          <div className="bg-white w-full sm:max-w-md sm:rounded-3xl rounded-t-3xl shadow-2xl border border-slate-200/80 flex flex-col max-h-[85vh] sm:max-h-[80vh] animate-in slide-in-from-bottom-4 sm:zoom-in-95">
-            {/* Drag Handle (Mobile) */}
-            <div className="flex-shrink-0 pt-3 pb-1 flex justify-center sm:hidden">
-              <div className="w-10 h-1 bg-slate-300 rounded-full" />
-            </div>
-
-            {/* Header Bottom Sheet */}
-            <div className="flex-shrink-0 px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900">Ganti Data Anak</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Pilih ananda untuk meninjau materi dan capaian belajar
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsChildModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-base leading-none cursor-pointer transition-colors"
-                aria-label="Tutup modal"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Daftar Ananda */}
-            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
-              {availableStudents.map((child) => {
-                const isSelected = child.id === selectedStudentId;
-                return (
-                  <button
-                    key={child.id}
-                    type="button"
-                    onClick={() => {
-                      handleSwitchStudent(child.id, child.generationCode);
-                      setIsChildModalOpen(false);
-                    }}
-                    className={`w-full p-3.5 rounded-2xl border text-left flex items-center justify-between gap-3 transition-all active:scale-[0.98] cursor-pointer ${isSelected
-                      ? 'border-teal-600 bg-teal-50/70 shadow-xs ring-1 ring-teal-500/20'
-                      : 'border-slate-200 bg-white hover:border-teal-300 hover:bg-teal-50/30 hover:shadow-xs'
-                      }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-11 h-11 rounded-2xl flex items-center justify-center font-extrabold text-sm shrink-0 border ${isSelected
-                          ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
-                          : 'bg-teal-50 text-teal-700 border-teal-100'
-                          }`}
-                      >
-                        {child.fullName.slice(0, 2).toUpperCase()}
-                      </div>
-                      <div className="min-w-0 truncate">
-                        <p className="text-sm font-bold text-slate-900 truncate">
-                          {child.fullName}
-                        </p>
-                        {child.generationName && (
-                          <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200/60 mt-1">
-                            {child.generationName}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div
-                      className={`flex-shrink-0 w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all ${isSelected
-                        ? 'bg-teal-600 border-teal-600'
-                        : 'border-slate-300 bg-white'
-                        }`}
-                    >
-                      {isSelected && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Footer Bottom Sheet */}
-            <div className="flex-shrink-0 border-t border-slate-100 px-4 py-3 safe-area-inset-bottom">
-              <button
-                type="button"
-                onClick={() => setIsChildModalOpen(false)}
-                className="w-full py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold transition-colors cursor-pointer"
-              >
-                Tutup
-              </button>
-            </div>
+      {/* Native <dialog> Bottom Sheet - Ganti Data Anak Khusus Orang Tua */}
+      <dialog
+        ref={childDialogRef}
+        {...({ closedby: 'any' } as Record<string, string>)}
+        aria-labelledby={childSheetTitleId}
+        className="sheet-dialog sheet-dialog-slide outline-none"
+      >
+        <div className="bg-white rounded-t-3xl sm:rounded-3xl border-t border-x sm:border border-slate-200/90 shadow-2xl overflow-hidden flex flex-col max-h-[85dvh] text-slate-900">
+          <div className="flex justify-center pt-2.5 pb-1 sm:hidden" aria-hidden="true">
+            <div className="w-10 h-1 rounded-full bg-slate-300" />
           </div>
-        </div>,
-        document.body
-      )}
+
+          <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+            <div>
+              <h1
+                id={childSheetTitleId}
+                className="text-sm sm:text-base font-extrabold text-slate-900"
+              >
+                Ganti Data Anak
+              </h1>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Pilih ananda untuk meninjau materi dan capaian belajar
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => childDialogRef.current?.close()}
+              className="min-w-[40px] min-h-[40px] rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer transition-colors"
+              aria-label="Tutup dialog"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+            {availableStudents.map((child) => {
+              const isSelected = child.id === selectedStudentId;
+              return (
+                <button
+                  key={child.id}
+                  type="button"
+                  onClick={() => {
+                    handleSwitchStudent(child.id, child.generationCode);
+                    childDialogRef.current?.close();
+                  }}
+                  className={`w-full min-h-[60px] p-3.5 rounded-2xl border text-left flex items-center justify-between gap-3 transition-all active:scale-[0.98] cursor-pointer ${
+                    isSelected
+                      ? accentTokens.filterAccent.selectedChip
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-11 h-11 rounded-2xl flex items-center justify-center font-extrabold text-sm shrink-0 border ${
+                        isSelected ? accentTokens.primaryBtn : accentTokens.softBadge
+                      }`}
+                    >
+                      {child.fullName.slice(0, 2).toUpperCase()}
+                    </div>
+                    <div className="min-w-0 truncate">
+                      <p className="text-sm font-bold text-slate-900 truncate">
+                        {child.fullName}
+                      </p>
+                      {child.generationName && (
+                        <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200/60 mt-1">
+                          {child.generationName}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    className={`flex-shrink-0 w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all ${
+                      isSelected
+                        ? `${accentTokens.filterAccent.checkBadge} border-transparent`
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  >
+                    {isSelected && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="shrink-0 border-t border-slate-100 px-4 py-3 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] bg-white">
+            <button
+              type="button"
+              onClick={() => childDialogRef.current?.close()}
+              className="w-full min-h-[42px] py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold transition-colors cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        </div>
+      </dialog>
 
       <StickyAccordionPortal
         containerVariant="standard"
@@ -1794,7 +1785,8 @@ export default function KurikulumInfiniteList({
         title={expandedMaterial?.title ?? ''}
         subtitle={
           expandedMaterial
-            ? expandedMaterial.progressSummary && expandedMaterial.progressSummary.totalItems > 0
+            ? expandedMaterial.progressSummary &&
+              expandedMaterial.progressSummary.totalItems > 0
               ? expandedMaterial.progressSummary.isGroupView
                 ? `${expandedMaterial.progressSummary.completedStudents || 0}/${expandedMaterial.progressSummary.totalStudents || 0} Santri Tuntas`
                 : `${expandedMaterial.progressSummary.completedItems}/${expandedMaterial.progressSummary.totalItems} Capaian`
