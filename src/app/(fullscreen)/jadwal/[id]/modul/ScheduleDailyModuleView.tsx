@@ -63,6 +63,10 @@ interface ScheduleDailyModuleViewProps {
   initialStudentEvaluations: ModuleStudentSessionEval[];
   priorityItems: ModulePriorityItemCard[];
   lessonPlanUrl?: string;
+  backHref?: string;
+  backAriaLabel?: string;
+  backEmptyLabel?: string;
+  jurnalHref?: string;
 }
 
 type CapsuleFilterMode = 'ALL' | 'UNACHIEVED' | 'PRESENT_ONLY';
@@ -81,7 +85,15 @@ export default function ScheduleDailyModuleView({
   initialStudentEvaluations,
   priorityItems,
   lessonPlanUrl,
+  backHref,
+  backAriaLabel,
+  backEmptyLabel,
+  jurnalHref,
 }: ScheduleDailyModuleViewProps) {
+  const resolvedBackHref = backHref || `/jadwal/${scheduleId}`;
+  const resolvedBackAriaLabel = backAriaLabel || 'Kembali ke Rincian Jadwal';
+  const resolvedBackEmptyLabel = backEmptyLabel || 'Kembali ke Detail Jadwal';
+  const resolvedJurnalHref = jurnalHref || `/presensi?scheduleId=${scheduleId}&tab=EVALUATION`;
   const router = useRouter();
   const toast = useToast();
   const [isRefreshing, startRefreshTransition] = useTransition();
@@ -484,10 +496,10 @@ export default function ScheduleDailyModuleView({
         <div className="max-w-6xl mx-auto px-2.5 sm:px-4 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
             <Link
-              href={`/jadwal/${scheduleId}`}
+              href={resolvedBackHref}
               className="w-9 h-9 rounded-full bg-slate-100/95 hover:bg-slate-200/90 text-slate-700 inline-flex items-center justify-center transition-colors shrink-0 active:scale-95"
-              title="Kembali ke Rincian Jadwal"
-              aria-label="Kembali ke Rincian Jadwal"
+              title={resolvedBackAriaLabel}
+              aria-label={resolvedBackAriaLabel}
             >
               <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
             </Link>
@@ -518,7 +530,7 @@ export default function ScheduleDailyModuleView({
             </button>
 
             <Link
-              href={`/presensi?scheduleId=${scheduleId}`}
+              href={resolvedJurnalHref}
               className="h-9 px-3 sm:px-3.5 rounded-full bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs active:scale-95"
               title="Buka lembar presensi & jurnal penilaian lengkap"
             >
@@ -1063,11 +1075,11 @@ export default function ScheduleDailyModuleView({
                 </Link>
               )}
               <Link
-                href={`/jadwal/${scheduleId}`}
+                href={resolvedBackHref}
                 className="h-9 inline-flex items-center gap-1.5 px-4 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors"
               >
                 <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                <span>Kembali ke Detail Jadwal</span>
+                <span>{resolvedBackEmptyLabel}</span>
               </Link>
             </div>
           </div>

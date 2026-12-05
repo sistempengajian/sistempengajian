@@ -35,6 +35,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { acquireBodyClass, releaseBodyClass } from '@/lib/body-class-registry';
 import { usePersistedSessionFilters } from '@/hooks/usePersistedSessionFilters';
 import { isOneOf } from '@/lib/filter-storage';
+import { buildModulHrefFromPresensi } from '@/lib/modul-navigation-helpers';
 import DynamicQrDisplay, { InitialQrPayload } from './DynamicQrDisplay';
 import ManualAttendanceSheet, { StudentAttendanceItem } from './ManualAttendanceSheet';
 import type {
@@ -423,6 +424,16 @@ export default function ClassroomCockpit({
   const hadirCount = presentStudents.length;
   const totalCount = attendanceList.length;
 
+  const modulHref = useMemo(
+    () =>
+      buildModulHrefFromPresensi({
+        scheduleId,
+        activeTab,
+        viewerRoleTheme,
+      }),
+    [scheduleId, activeTab, viewerRoleTheme]
+  );
+
   return (
     <div className="space-y-4 sm:space-y-5 animate-fade-in">
       {/* Bar Navigasi Breadcrumb ke Monitor Wilayah untuk Admin Master / PJ */}
@@ -457,7 +468,7 @@ export default function ClassroomCockpit({
             {standbyMode && !isScheduleCompleted ? (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
                 <Clock className="w-3 h-3 text-amber-600" />
-                <span>Standby (Belum Dibuka)</span>
+                <span>Sesi Belum Dibuka</span>
               </span>
             ) : sessionActive ? (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -473,7 +484,7 @@ export default function ClassroomCockpit({
 
             <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100/90 text-slate-600 border border-slate-200/60">
               {tierLabel}
-              {organizationName ? ` • ${organizationName}` : ''}
+              {organizationName ? ` ${organizationName}` : ''}
             </span>
           </div>
 
@@ -513,13 +524,14 @@ export default function ClassroomCockpit({
           </div>
         </div>
 
-        {/* Baris 3: Ringkasan Kehadiran & Toggle Detail Sesi */}
+        {/* Baris 3: Ringkasan Kehadiran, Akses Modul Ajar & Toggle Detail Sesi */}
         <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap min-w-0">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200/80 text-xs font-bold text-slate-700">
-              <Users className={`w-3.5 h-3.5 shrink-0 ${accent.icon}`} />
+              <Users className={`w-3.5 h-3.5 shrink-0 ${accent.icon}`} aria-hidden="true" />
               <span>
-                {hadirCount}/{totalCount} Santri Hadir
+                {hadirCount}/{totalCount}{' '}
+                <span className="hidden sm:inline">Santri </span>Hadir
               </span>
             </span>
 
@@ -527,26 +539,44 @@ export default function ClassroomCockpit({
               <button
                 type="button"
                 onClick={() => handleTabChange('MANUAL_SHEET')}
-                className="min-h-[30px] px-2.5 py-1 rounded-xl text-xs font-extrabold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition-colors cursor-pointer"
+                className="min-h-[38px] px-2.5 py-1 rounded-xl text-xs font-extrabold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition-colors cursor-pointer"
               >
                 {pendingLeaveCount} Izin Tertunda
               </button>
             )}
           </div>
 
-          <button
-            type="button"
-            aria-expanded={isSessionDetailOpen}
-            onClick={() => setIsSessionDetailOpen((prev) => !prev)}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200/90 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors cursor-pointer shrink-0"
-          >
-            <span>Detail Sesi</span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 text-slate-500 transition-transform duration-150 ${
-                isSessionDetailOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            <Link
+              href={modulHref}
+              title={
+                plannedChecklistItemIds.length > 0
+                  ? `Buka Modul Ajar (${plannedChecklistItemIds.length} capaian prioritas)`
+                  : 'Buka Modul Ajar capaian prioritas sesi ini'
+              }
+              className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-bold transition-all active:scale-95 shrink-0 ${accent.switchBtn}`}
+            >
+              <BookOpen className={`w-3.5 h-3.5 shrink-0 ${accent.icon}`} aria-hidden="true" />
+              <span>Modul Ajar</span>
+            </Link>
+
+            <button
+              type="button"
+              aria-expanded={isSessionDetailOpen}
+              onClick={() => setIsSessionDetailOpen((prev) => !prev)}
+              className="min-h-[38px] inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200/90 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors cursor-pointer shrink-0"
+            >
+              <span>
+                Detail<span className="hidden sm:inline"> Sesi</span>
+              </span>
+              <ChevronDown
+                aria-hidden="true"
+                className={`w-3.5 h-3.5 text-slate-500 transition-transform duration-150 ${
+                  isSessionDetailOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+          </div>
         </div>
 
         {/* Laci Detail Sesi Sekunder (Collapsible) */}

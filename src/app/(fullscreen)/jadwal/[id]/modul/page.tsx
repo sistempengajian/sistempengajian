@@ -15,6 +15,7 @@ import {
   resolveStudentSessionAttendanceStatus,
 } from '@/app/(protected)/jadwal/lib/jadwal-detail-helpers';
 import ScheduleDailyModuleView from './ScheduleDailyModuleView';
+import { resolveModulNavigationTargets } from '@/lib/modul-navigation-helpers';
 import {
   getTierRestrictionLabel,
   type ModuleCohortStudentSummary,
@@ -74,10 +75,15 @@ function formatModuleDateTime(start: Date, end: Date): string {
 
 export default async function ScheduleDailyModulePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams?: Promise<{ from?: string; tab?: string; role?: string }>;
 }) {
-  const { id: scheduleId } = await params;
+  const [{ id: scheduleId }, resolvedSearch] = await Promise.all([
+    params,
+    searchParams || Promise.resolve({} as { from?: string; tab?: string; role?: string }),
+  ]);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(scheduleId)) {
     notFound();
   }
@@ -464,6 +470,13 @@ export default async function ScheduleDailyModulePage({
       ? `${schedule.title} Gabungan`
       : schedule.title;
 
+  const navTargets = resolveModulNavigationTargets({
+    scheduleId: schedule.id,
+    from: resolvedSearch?.from,
+    tab: resolvedSearch?.tab,
+    role: resolvedSearch?.role,
+  });
+
   return (
     <ScheduleDailyModuleView
       scheduleId={schedule.id}
@@ -481,6 +494,10 @@ export default async function ScheduleDailyModulePage({
       initialStudentEvaluations={initialStudentEvaluations}
       priorityItems={priorityItems}
       lessonPlanUrl={lessonPlanUrl}
+      backHref={navTargets.backHref}
+      backAriaLabel={navTargets.backAriaLabel}
+      backEmptyLabel={navTargets.backEmptyLabel}
+      jurnalHref={navTargets.jurnalHref}
     />
   );
 }
