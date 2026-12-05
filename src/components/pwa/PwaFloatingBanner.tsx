@@ -20,7 +20,9 @@ export default function PwaFloatingBanner() {
     closeModal,
   } = usePwaInstall();
 
-  const isTutorialRoute = Boolean(pathname?.startsWith('/tutorial'));
+  const isTutorialRoute = Boolean(
+    pathname?.startsWith('/tutorial') || pathname?.startsWith('/kurikulum/kelola')
+  );
   const isBannerVisible = !isTutorialRoute && !isStandalone && !isDismissed;
 
   // Publikasikan tinggi banner ke CSS custom property agar FAB mobile di halaman lain naik otomatis tanpa bertumpuk

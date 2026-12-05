@@ -246,9 +246,11 @@ body {
 body.modal-open aside[aria-label="Pemasangan Aplikasi SiPanji"],
 body.modal-open nav.safe-area-bottom,
 body.modal-open [data-sticky-accordion-portal="true"],
+body.modal-open [data-kelola-action-bar="true"],
 body[data-modal-open="true"] aside[aria-label="Pemasangan Aplikasi SiPanji"],
 body[data-modal-open="true"] nav.safe-area-bottom,
 body[data-modal-open="true"] [data-sticky-accordion-portal="true"],
+body[data-modal-open="true"] [data-kelola-action-bar="true"],
 body.jurnal-mode aside[aria-label="Pemasangan Aplikasi SiPanji"],
 body.jurnal-mode nav.safe-area-bottom {
   display: none !important;

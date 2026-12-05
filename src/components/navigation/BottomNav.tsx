@@ -27,6 +27,11 @@ export default function BottomNav({ roleCodes = [] }: BottomNavProps) {
   const pathname = usePathname() || '';
   const activeRoleCtx = useActiveRole();
 
+  // Sub-halaman Kelola Kurikulum menyediakan sticky bottom action bar tersendiri
+  if (pathname.startsWith('/kurikulum/kelola')) {
+    return null;
+  }
+
   const scopedRoleCodes =
     activeRoleCtx && activeRoleCtx.availableRoles.length > 0
       ? getScopedRoleCodesForTab(activeRoleCtx.activeRole, roleCodes)
