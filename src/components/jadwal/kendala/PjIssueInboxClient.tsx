@@ -2,82 +2,149 @@
 
 import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  Inbox,
-  Search,
-  X,
-} from 'lucide-react';
-import type { ScheduleIssueReportStatus } from '@prisma/client';
+import { AlertTriangle, CheckCircle2, Inbox } from 'lucide-react';
 import IssueResolutionPanel, {
   type IssueReportRecordForPj,
 } from './IssueResolutionPanel';
-import { getBaseDisplayName } from '@/lib/student-name';
 import JadwalSubpageHeader, {
   JADWAL_SUBPAGE_EMPTY_CLASS,
   JADWAL_SUBPAGE_TOOLBAR_CLASS,
 } from '@/components/jadwal/shared/JadwalSubpageHeader';
+import {
+  ORG_SCOPE_LABELS,
+  type OrgScopeType,
+  type ScopedOrgOption,
+  filterOrganizationsByScope,
+  resolveEffectiveRegionSelection,
+  resolveTerritoryFilterAccent,
+} from '@/lib/territoryFilterHelpers';
+import {
+  DesktopScopePills,
+  DesktopUnitPillsRow,
+  MobileActiveFilterChips,
+  type MobileActiveFilterChipItem,
+  MobileFilterTriggerButton,
+  SearchToolbarField,
+} from '@/components/ui/FilterBottomSheetDialog';
+import KendalaFilterSheet from './KendalaFilterSheet';
+import {
+  type KendalaFilterTab,
+  buildKendalaStatusOptions,
+  deriveFallbackOrgsFromReports,
+  filterKendalaReports,
+} from './kendalaFilters';
 
 interface PjIssueInboxClientProps {
   reports: IssueReportRecordForPj[];
+  organizations?: ScopedOrgOption[];
+  roleCodes?: string[];
 }
-
-type FilterTab = 'ACTIVE' | 'RESOLVED' | 'REJECTED' | 'ALL';
 
 export default function PjIssueInboxClient({
   reports,
+  organizations = [],
+  roleCodes = [],
 }: PjIssueInboxClientProps) {
   const router = useRouter();
-  const [filterTab, setFilterTab] = useState<FilterTab>('ACTIVE');
+  const accent = useMemo(() => resolveTerritoryFilterAccent(roleCodes), [roleCodes]);
+
+  const effectiveOrganizations = useMemo(
+    () => (organizations.length > 0 ? organizations : deriveFallbackOrgsFromReports(reports)),
+    [organizations, reports]
+  );
+
+  const [filterTab, setFilterTab] = useState<KendalaFilterTab>('ACTIVE');
+  const [selectedScopeType, setSelectedScopeType] = useState<OrgScopeType>('ALL');
+  const [selectedOrgId, setSelectedOrgId] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [isFilterSheetOpen, setIsFilterSheetOpen] = useState(false);
 
-  const counts = useMemo(() => {
-    let active = 0;
-    let resolved = 0;
-    let rejected = 0;
-    for (const r of reports) {
-      if (r.status === 'PENDING' || r.status === 'ACKNOWLEDGED') active++;
-      else if (r.status === 'RESOLVED') resolved++;
-      else if (r.status === 'REJECTED') rejected++;
-    }
-    return { active, resolved, rejected, all: reports.length };
-  }, [reports]);
+  const totalPendingCount = useMemo(
+    () =>
+      reports.filter((r) => r.status === 'PENDING' || r.status === 'ACKNOWLEDGED').length,
+    [reports]
+  );
 
-  const filteredReports = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return reports.filter((r) => {
-      const matchesStatus =
-        filterTab === 'ALL'
-          ? true
-          : filterTab === 'ACTIVE'
-            ? r.status === 'PENDING' || r.status === 'ACKNOWLEDGED'
-            : r.status === (filterTab as ScheduleIssueReportStatus);
+  const {
+    availableScopes,
+    hasMultiScope,
+    effectiveScopeType,
+    scopedUnits,
+    effectiveOrgId,
+    selectedOrg,
+  } = useMemo(
+    () =>
+      resolveEffectiveRegionSelection(
+        effectiveOrganizations,
+        selectedScopeType,
+        selectedOrgId
+      ),
+    [effectiveOrganizations, selectedScopeType, selectedOrgId]
+  );
 
-      if (!matchesStatus) return false;
-      if (!q) return true;
+  const statusOptions = useMemo(
+    () => buildKendalaStatusOptions(reports, effectiveScopeType, effectiveOrgId),
+    [reports, effectiveScopeType, effectiveOrgId]
+  );
 
-      const reporterName = getBaseDisplayName(r.reporter).toLowerCase();
-      return (
-        r.schedule.title.toLowerCase().includes(q) ||
-        r.description.toLowerCase().includes(q) ||
-        r.schedule.venuePlaceName.toLowerCase().includes(q) ||
-        reporterName.includes(q)
-      );
+  const filteredReports = useMemo(
+    () =>
+      filterKendalaReports(
+        reports,
+        effectiveScopeType,
+        effectiveOrgId,
+        filterTab,
+        searchQuery
+      ),
+    [reports, effectiveScopeType, effectiveOrgId, filterTab, searchQuery]
+  );
+
+  const hasRegionFilter = effectiveScopeType !== 'ALL' || effectiveOrgId !== 'ALL';
+  const activeFilterCount = (hasRegionFilter ? 1 : 0) + (filterTab !== 'ACTIVE' ? 1 : 0);
+
+  const activeStatusShortLabel =
+    statusOptions.find((opt) => opt.id === filterTab)?.shortLabel || '';
+
+  const mobileActiveChips: MobileActiveFilterChipItem[] = [];
+  if (filterTab !== 'ACTIVE') {
+    mobileActiveChips.push({
+      key: 'status',
+      label: activeStatusShortLabel,
+      ariaLabel: `Kembalikan status ke Menunggu Tindakan (hapus ${activeStatusShortLabel})`,
+      onRemove: () => setFilterTab('ACTIVE'),
     });
-  }, [reports, filterTab, searchQuery]);
+  }
+  if (effectiveScopeType !== 'ALL') {
+    mobileActiveChips.push({
+      key: 'scope',
+      label: `Lingkup: ${ORG_SCOPE_LABELS[effectiveScopeType]}`,
+      ariaLabel: `Hapus filter lingkup ${ORG_SCOPE_LABELS[effectiveScopeType]}`,
+      onRemove: () => {
+        setSelectedScopeType('ALL');
+        setSelectedOrgId('ALL');
+      },
+    });
+  }
+  if (effectiveOrgId !== 'ALL' && selectedOrg) {
+    mobileActiveChips.push({
+      key: 'org',
+      label: selectedOrg.name,
+      ariaLabel: `Hapus filter wilayah ${selectedOrg.name}`,
+      onRemove: () => setSelectedOrgId('ALL'),
+    });
+  }
 
-  const tabs: Array<{
-    id: FilterTab;
-    label: string;
-    count: number;
-  }> = [
-    { id: 'ACTIVE', label: 'Menunggu Tindakan', count: counts.active },
-    { id: 'RESOLVED', label: 'Selesai', count: counts.resolved },
-    { id: 'REJECTED', label: 'Ditolak', count: counts.rejected },
-    { id: 'ALL', label: 'Semua', count: counts.all },
-  ];
+  const handleSelectDesktopScope = (nextScope: OrgScopeType) => {
+    setSelectedScopeType(nextScope);
+    if (nextScope === 'ALL') {
+      setSelectedOrgId('ALL');
+      return;
+    }
+    const matching = filterOrganizationsByScope(effectiveOrganizations, nextScope);
+    if (!matching.some((o) => o.id === selectedOrgId)) {
+      setSelectedOrgId('ALL');
+    }
+  };
 
   return (
     <div className="space-y-3.5 sm:space-y-4">
@@ -88,71 +155,67 @@ export default function PjIssueInboxClient({
         title="Inbox Laporan Kendala Sesi"
         description="Tinjau laporan kendala dari Pengajar, Wali Kelas, Santri, maupun Orang Tua serta eksekusi penyesuaian jadwal 1-klik."
         titleBadge={
-          counts.active > 0 ? (
+          totalPendingCount > 0 ? (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200/80 text-xs font-bold text-amber-900 shadow-2xs">
               <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
-              <span className="tabular-nums">{counts.active} Menunggu PJ</span>
+              <span className="tabular-nums">{totalPendingCount} Menunggu PJ</span>
             </span>
           ) : undefined
         }
       />
 
-      {/* Filter Tabs + Pencarian Terpadu */}
-      <div
-        className={`${JADWAL_SUBPAGE_TOOLBAR_CLASS} flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between`}
-      >
-        <div className="relative w-full sm:w-64 sm:order-2">
-          <Search
-            className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-            aria-hidden="true"
-          />
-          <input
-            type="text"
+      {/* Filter Toolbar Ringkas (Mobile: Search + 1 Tombol Sheet; Desktop: Search + 2-Step Pill Wilayah + Pill Status) */}
+      <div className={`${JADWAL_SUBPAGE_TOOLBAR_CLASS} space-y-2`}>
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <SearchToolbarField
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={setSearchQuery}
             placeholder="Cari sesi, pelapor, kendala..."
-            className="w-full min-h-[38px] pl-9 pr-8 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            clearAriaLabel="Hapus pencarian laporan"
+            ringFocusClass={accent.ringFocus}
           />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Hapus pencarian laporan"
-              className="min-w-[32px] min-h-[32px] flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+
+          <MobileFilterTriggerButton
+            isOpen={isFilterSheetOpen}
+            activeCount={activeFilterCount}
+            ariaLabel="Buka filter wilayah dan status laporan kendala"
+            title="Filter Wilayah & Kendala"
+            onOpen={() => setIsFilterSheetOpen(true)}
+            accent={accent}
+          />
+
+          {effectiveOrganizations.length > 1 && (
+            <DesktopScopePills
+              availableScopes={availableScopes}
+              hasMultiScope={hasMultiScope}
+              effectiveScopeType={effectiveScopeType}
+              onSelectScope={handleSelectDesktopScope}
+              ariaLabel="Filter lingkup wilayah laporan kendala"
+              accent={accent}
+            />
           )}
         </div>
 
-        <div className="pt-2 border-t border-slate-100 sm:pt-0 sm:border-t-0 sm:order-1 min-w-0">
-          {/* Mobile: Select ringkas 40px tanpa terpotong di 360px */}
-          <div className="relative sm:hidden">
-            <select
-              value={filterTab}
-              onChange={(e) => setFilterTab(e.target.value as FilterTab)}
-              aria-label="Filter status laporan kendala"
-              className="w-full min-h-[40px] appearance-none rounded-xl bg-slate-50 border border-slate-200/80 pl-3 pr-8 py-1.5 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
-            >
-              {tabs.map((tab) => (
-                <option key={tab.id} value={tab.id}>
-                  {tab.label} ({tab.count})
-                </option>
-              ))}
-            </select>
-            <ChevronDown
-              aria-hidden="true"
-              className="w-4 h-4 text-slate-500 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
-            />
-          </div>
+        <DesktopUnitPillsRow
+          organizationsCount={effectiveOrganizations.length}
+          hasMultiScope={hasMultiScope}
+          effectiveScopeType={effectiveScopeType}
+          scopedUnits={scopedUnits}
+          effectiveOrgId={effectiveOrgId}
+          onSelectOrg={setSelectedOrgId}
+          accent={accent}
+        />
 
-          {/* Desktop/Tablet: Pill status (>=38px touch target) */}
+        <MobileActiveFilterChips chips={mobileActiveChips} accent={accent} />
+
+        {/* Desktop/Tablet: Pill Status Laporan >= 38px */}
+        <div className="hidden sm:block pt-2 border-t border-slate-100">
           <div
             role="group"
             aria-label="Filter status laporan kendala"
-            className="hidden sm:inline-flex items-center p-0.5 rounded-full bg-slate-100/90 border border-slate-200/70"
+            className="hidden sm:inline-flex flex-wrap items-center gap-1 p-0.5 rounded-2xl bg-slate-100/90 border border-slate-200/70"
           >
-            {tabs.map((tab) => {
+            {statusOptions.map((tab) => {
               const active = filterTab === tab.id;
               return (
                 <button
@@ -160,24 +223,13 @@ export default function PjIssueInboxClient({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setFilterTab(tab.id)}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-[38px] px-3 py-1 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                     active
-                      ? 'bg-slate-900 text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? accent.activeTab
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
                   }`}
                 >
                   <span>{tab.label}</span>
-                  {(tab.id === 'ACTIVE' || tab.count > 0) && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none tabular-nums ${
-                        active
-                          ? 'bg-white/20 text-white'
-                          : 'bg-white text-slate-600 border border-slate-200/70'
-                      }`}
-                    >
-                      {tab.count}
-                    </span>
-                  )}
                 </button>
               );
             })}
@@ -197,22 +249,42 @@ export default function PjIssueInboxClient({
 
         {filteredReports.length === 0 && (
           <div className={JADWAL_SUBPAGE_EMPTY_CLASS}>
-            {filterTab === 'ACTIVE' ? (
+            {filterTab === 'ACTIVE' && !hasRegionFilter && !searchQuery.trim() ? (
               <CheckCircle2 className="w-9 h-9 text-emerald-500" />
             ) : (
               <Inbox className="w-9 h-9 text-slate-400" />
             )}
             <p className="text-sm font-bold text-slate-800">
-              {filterTab === 'ACTIVE'
+              {filterTab === 'ACTIVE' && !hasRegionFilter && !searchQuery.trim()
                 ? 'Semua laporan kendala sudah ditangani'
-                : 'Belum ada laporan kendala pada kategori ini'}
+                : 'Belum ada laporan kendala yang cocok dengan filter'}
             </p>
             <p className="text-xs text-slate-500 max-w-sm">
-              Laporan baru dari pengajar, wali kelas, santri, atau orang tua akan muncul otomatis di sini.
+              {filterTab === 'ACTIVE' && !hasRegionFilter && !searchQuery.trim()
+                ? 'Laporan baru dari pengajar, wali kelas, santri, atau orang tua akan muncul otomatis di sini.'
+                : 'Coba ubah kata kunci pencarian, lingkup/unit wilayah, atau status laporan di atas.'}
             </p>
           </div>
         )}
       </div>
+
+      {/* Modal Bottom Sheet Filter Wilayah & Status Kendala */}
+      <KendalaFilterSheet
+        isOpen={isFilterSheetOpen}
+        onClose={() => setIsFilterSheetOpen(false)}
+        organizations={effectiveOrganizations}
+        reports={reports}
+        searchQuery={searchQuery}
+        selectedScopeType={effectiveScopeType}
+        selectedOrgId={effectiveOrgId}
+        filterTab={filterTab}
+        onApply={(nextScopeType, nextOrgId, nextFilterTab) => {
+          setSelectedScopeType(nextScopeType);
+          setSelectedOrgId(nextOrgId);
+          setFilterTab(nextFilterTab);
+        }}
+        accent={accent}
+      />
     </div>
   );
 }

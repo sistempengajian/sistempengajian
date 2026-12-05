@@ -682,58 +682,67 @@ export async function getPjIssueReportsForCurrentUser() {
     dbUser.organizationId || null
   );
 
-  const reports = await prisma.scheduleIssueReport.findMany({
-    where: {
-      schedule:
-        scopedOrgIds !== null ? { organizationId: { in: scopedOrgIds } } : {},
-    },
-    include: {
-      reporter: {
-        select: {
-          id: true,
-          fullName: true,
-          nickname: true,
-        },
+  const [reports, organizations] = await Promise.all([
+    prisma.scheduleIssueReport.findMany({
+      where: {
+        schedule:
+          scopedOrgIds !== null ? { organizationId: { in: scopedOrgIds } } : {},
       },
-      handledByPj: {
-        select: {
-          id: true,
-          fullName: true,
-          nickname: true,
-        },
-      },
-      schedule: {
-        select: {
-          id: true,
-          title: true,
-          status: true,
-          startTime: true,
-          endTime: true,
-          venuePlaceName: true,
-          organizationId: true,
-          organization: { select: { id: true, name: true, type: true } },
-          class: { select: { id: true, name: true } },
-          targetClasses: {
-            include: { class: { select: { id: true, name: true } } },
+      include: {
+        reporter: {
+          select: {
+            id: true,
+            fullName: true,
+            nickname: true,
           },
-          teachers: {
-            include: {
-              teacher: {
-                select: { id: true, fullName: true, nickname: true },
-              },
+        },
+        handledByPj: {
+          select: {
+            id: true,
+            fullName: true,
+            nickname: true,
+          },
+        },
+        schedule: {
+          select: {
+            id: true,
+            title: true,
+            status: true,
+            startTime: true,
+            endTime: true,
+            venuePlaceName: true,
+            organizationId: true,
+            organization: { select: { id: true, name: true, type: true } },
+            class: { select: { id: true, name: true } },
+            targetClasses: {
+              include: { class: { select: { id: true, name: true } } },
             },
-            orderBy: [{ isPrimary: 'desc' }, { isSubstitute: 'asc' }],
+            teachers: {
+              include: {
+                teacher: {
+                  select: { id: true, fullName: true, nickname: true },
+                },
+              },
+              orderBy: [{ isPrimary: 'desc' }, { isSubstitute: 'asc' }],
+            },
           },
         },
       },
-    },
-    orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
-    take: 150,
-  });
+      orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+      take: 150,
+    }),
+    prisma.organization.findMany({
+      where: scopedOrgIds !== null ? { id: { in: scopedOrgIds } } : {},
+      select: { id: true, name: true, type: true, parentId: true },
+      orderBy: [{ type: 'asc' }, { name: 'asc' }],
+    }),
+  ]);
 
   return {
     authorized: true as const,
     reports,
+    organizations,
+    roleCodes,
     pjUserId: dbUser.id,
     pjName: getBaseDisplayName(dbUser),
   };

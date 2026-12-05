@@ -48,7 +48,11 @@ export default async function PjScheduleIssuesPage() {
       variant="medium"
       className="space-y-3.5 sm:space-y-4 animate-fade-in"
     >
-      <PjIssueInboxClient reports={result.reports as any} />
+      <PjIssueInboxClient
+        reports={result.reports as any}
+        organizations={result.organizations}
+        roleCodes={result.roleCodes}
+      />
     </PageContainer>
   );
 }
