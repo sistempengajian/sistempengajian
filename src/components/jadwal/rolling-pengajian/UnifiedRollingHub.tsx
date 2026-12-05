@@ -17,15 +17,13 @@ import {
   Layers,
   MapPin,
   Plus,
-  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
   Users,
   Zap,
 } from 'lucide-react';
-import type { RollingTargetScope } from '@prisma/client';
-import { getBaseDisplayName, matchesNameQuery } from '@/lib/student-name';
+import { getBaseDisplayName } from '@/lib/student-name';
 import {
   deleteRollingPengajian,
   duplicateRollingPengajian,
@@ -49,14 +47,33 @@ import { useStickyAccordion } from '@/hooks/useStickyAccordion';
 import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 import {
   resolveRollingUiAccent,
-  ROLLING_FIELD_INPUT_CLASS,
-  ROLLING_FIELD_SELECT_CLASS,
   getTierLabelId,
   getTierBadgeStyle,
   getIntervalLabel,
-  computeAllowedOrgSet,
   type RollingScopedOrganization,
 } from '../rolling-shared/rollingTheme';
+import {
+  ORG_SCOPE_LABELS,
+  type OrgScopeType,
+  filterOrganizationsByScope,
+  resolveEffectiveRegionSelection,
+  resolveTerritoryFilterAccent,
+} from '@/lib/territoryFilterHelpers';
+import {
+  DesktopScopePills,
+  DesktopUnitPillsRow,
+  MobileActiveFilterChips,
+  type MobileActiveFilterChipItem,
+  MobileFilterTriggerButton,
+  SearchToolbarField,
+} from '@/components/ui/FilterBottomSheetDialog';
+import RollingProgramFilterSheet from './RollingProgramFilterSheet';
+import {
+  ROLLING_TARGET_LABELS,
+  type RollingProgramTargetFilter,
+  buildRollingTargetScopeOptions,
+  filterRollingPrograms,
+} from './rollingProgramFilters';
 import JadwalSubpageHeader, {
   JADWAL_SUBPAGE_CARD_CLASS,
   JADWAL_SUBPAGE_EMPTY_CLASS,
@@ -114,13 +131,16 @@ export default function UnifiedRollingHub({
   const toast = useToast();
   const { open: openConfirm, ConfirmModalComponent } = useConfirm();
   const accent = useMemo(() => resolveRollingUiAccent(roleCodes), [roleCodes]);
+  const filterAccent = useMemo(() => resolveTerritoryFilterAccent(roleCodes), [roleCodes]);
 
   const [activeTab, setActiveTab] = useState<UnifiedRollingTab>(defaultTab);
   const [programs, setPrograms] = useState<any[]>(initialPrograms);
   const [batches, setBatches] = useState<RollingBatchItem[]>(initialBatches);
   const [searchQuery, setSearchQuery] = useState('');
+  const [orgScopeFilter, setOrgScopeFilter] = useState<OrgScopeType>('ALL');
   const [orgFilterId, setOrgFilterId] = useState('ALL');
-  const [scopeFilter, setScopeFilter] = useState<'ALL' | RollingTargetScope>('ALL');
+  const [scopeFilter, setScopeFilter] = useState<RollingProgramTargetFilter>('ALL');
+  const [isFilterSheetOpen, setIsFilterSheetOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
 
   // Modals State
@@ -155,38 +175,85 @@ export default function UnifiedRollingHub({
     scopedOrganizations[0] ||
     null;
 
-  const allowedOrgFilterSet = useMemo(
-    () =>
-      orgFilterId === 'ALL'
-        ? null
-        : computeAllowedOrgSet(orgFilterId, scopedOrganizations),
-    [orgFilterId, scopedOrganizations]
+  const {
+    availableScopes: availableOrgScopes,
+    hasMultiScope: hasMultiOrgScope,
+    effectiveScopeType: effectiveOrgScopeType,
+    scopedUnits: scopedOrgUnits,
+    effectiveOrgId: effectiveOrgFilterId,
+    selectedOrg: selectedFilterOrg,
+  } = useMemo(
+    () => resolveEffectiveRegionSelection(scopedOrganizations, orgScopeFilter, orgFilterId),
+    [scopedOrganizations, orgScopeFilter, orgFilterId]
   );
 
-  const filteredPrograms = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return programs.filter((item) => {
-      if (allowedOrgFilterSet && !allowedOrgFilterSet.has(item.organizationId)) {
-        return false;
-      }
-      if (scopeFilter !== 'ALL' && item.targetScope !== scopeFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        item.name?.toLowerCase().includes(q) ||
-        item.venuePlaceName?.toLowerCase().includes(q) ||
-        item.teacherRolling?.name?.toLowerCase().includes(q) ||
-        item.materialRolling?.name?.toLowerCase().includes(q) ||
-        item.teacherRolling?.queues?.some((qu: any) =>
-          qu.items?.some((it: any) => it.teacher && matchesNameQuery(it.teacher, q))
-        ) ||
-        item.targetClasses?.some((tc: any) =>
-          tc.class?.name?.toLowerCase().includes(q)
-        )
-      );
+  const targetScopeOptions = useMemo(
+    () =>
+      buildRollingTargetScopeOptions(
+        programs,
+        effectiveOrgScopeType,
+        effectiveOrgFilterId
+      ),
+    [programs, effectiveOrgScopeType, effectiveOrgFilterId]
+  );
+
+  const filteredPrograms = useMemo(
+    () =>
+      filterRollingPrograms(
+        programs,
+        effectiveOrgScopeType,
+        effectiveOrgFilterId,
+        scopeFilter,
+        searchQuery
+      ),
+    [programs, effectiveOrgScopeType, effectiveOrgFilterId, scopeFilter, searchQuery]
+  );
+
+  const hasProgramRegionFilter =
+    effectiveOrgScopeType !== 'ALL' || effectiveOrgFilterId !== 'ALL';
+  const programActiveFilterCount =
+    (hasProgramRegionFilter ? 1 : 0) + (scopeFilter !== 'ALL' ? 1 : 0);
+
+  const programMobileChips: MobileActiveFilterChipItem[] = [];
+  if (scopeFilter !== 'ALL') {
+    programMobileChips.push({
+      key: 'target',
+      label: ROLLING_TARGET_LABELS[scopeFilter],
+      ariaLabel: `Hapus filter sasaran ${ROLLING_TARGET_LABELS[scopeFilter]}`,
+      onRemove: () => setScopeFilter('ALL'),
     });
-  }, [programs, allowedOrgFilterSet, scopeFilter, searchQuery]);
+  }
+  if (effectiveOrgScopeType !== 'ALL') {
+    programMobileChips.push({
+      key: 'scope',
+      label: `Lingkup: ${ORG_SCOPE_LABELS[effectiveOrgScopeType]}`,
+      ariaLabel: `Hapus filter lingkup ${ORG_SCOPE_LABELS[effectiveOrgScopeType]}`,
+      onRemove: () => {
+        setOrgScopeFilter('ALL');
+        setOrgFilterId('ALL');
+      },
+    });
+  }
+  if (effectiveOrgFilterId !== 'ALL' && selectedFilterOrg) {
+    programMobileChips.push({
+      key: 'org',
+      label: selectedFilterOrg.name,
+      ariaLabel: `Hapus filter wilayah ${selectedFilterOrg.name}`,
+      onRemove: () => setOrgFilterId('ALL'),
+    });
+  }
+
+  const handleSelectDesktopOrgScope = (nextScope: OrgScopeType) => {
+    setOrgScopeFilter(nextScope);
+    if (nextScope === 'ALL') {
+      setOrgFilterId('ALL');
+      return;
+    }
+    const matching = filterOrganizationsByScope(scopedOrganizations, nextScope);
+    if (!matching.some((o) => o.id === orgFilterId)) {
+      setOrgFilterId('ALL');
+    }
+  };
 
   const accordion = useStickyAccordion({
     defaultExpandedId: null,
@@ -458,55 +525,91 @@ export default function UnifiedRollingHub({
 
       {/* Filter Toolbar (Programs & History) */}
       {activeTab !== 'templates' && (
-        <div
-          className={`${JADWAL_SUBPAGE_TOOLBAR_CLASS} flex flex-col sm:flex-row sm:items-center gap-2`}
-        >
-          <div className="relative flex-1">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
+        <div className={`${JADWAL_SUBPAGE_TOOLBAR_CLASS} space-y-2`}>
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <SearchToolbarField
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={setSearchQuery}
               placeholder={
                 activeTab === 'programs'
                   ? 'Cari program, masjid, ustadz, atau kelas...'
                   : 'Cari riwayat batch atau nama program...'
               }
-              className={`${ROLLING_FIELD_INPUT_CLASS} pl-10 ${accent.inputFocus}`}
+              clearAriaLabel={
+                activeTab === 'programs'
+                  ? 'Hapus pencarian program rolling'
+                  : 'Hapus pencarian riwayat batch'
+              }
+              ringFocusClass={filterAccent.ringFocus}
             />
+
+            {activeTab === 'programs' && (
+              <>
+                <MobileFilterTriggerButton
+                  isOpen={isFilterSheetOpen}
+                  activeCount={programActiveFilterCount}
+                  ariaLabel="Buka filter wilayah dan sasaran program"
+                  title="Filter Wilayah & Sasaran"
+                  onOpen={() => setIsFilterSheetOpen(true)}
+                  accent={filterAccent}
+                />
+
+                {showOrgSelector && (
+                  <DesktopScopePills
+                    availableScopes={availableOrgScopes}
+                    hasMultiScope={hasMultiOrgScope}
+                    effectiveScopeType={effectiveOrgScopeType}
+                    onSelectScope={handleSelectDesktopOrgScope}
+                    ariaLabel="Filter lingkup wilayah program"
+                    accent={filterAccent}
+                  />
+                )}
+              </>
+            )}
           </div>
 
           {activeTab === 'programs' && (
-            <div className="grid grid-cols-1 sm:flex items-center gap-2 pt-2 border-t border-slate-100 sm:pt-0 sm:border-t-0">
-              {showOrgSelector && (
-                <select
-                  value={orgFilterId}
-                  onChange={(e) => setOrgFilterId(e.target.value)}
-                  className={`${ROLLING_FIELD_SELECT_CLASS} sm:w-52 ${accent.inputFocus}`}
-                >
-                  <option value="ALL">Semua Unit Wilayah</option>
-                  {scopedOrganizations.map((org) => (
-                    <option key={org.id} value={org.id}>
-                      {getTierLabelId(org.type)} — {org.name}
-                    </option>
-                  ))}
-                </select>
-              )}
+            <>
+              <DesktopUnitPillsRow
+                organizationsCount={scopedOrganizations.length}
+                hasMultiScope={hasMultiOrgScope}
+                effectiveScopeType={effectiveOrgScopeType}
+                scopedUnits={scopedOrgUnits}
+                effectiveOrgId={effectiveOrgFilterId}
+                onSelectOrg={setOrgFilterId}
+                accent={filterAccent}
+              />
 
-              <select
-                value={scopeFilter}
-                onChange={(e) => setScopeFilter(e.target.value as any)}
-                className={`${ROLLING_FIELD_SELECT_CLASS} sm:w-44 ${accent.inputFocus}`}
-              >
-                <option value="ALL">Semua Sasaran</option>
-                <option value="WILAYAH_UMUM">Umum Se-Wilayah</option>
-                <option value="KELAS">Per Kelas</option>
-                <option value="GENERASI">Per Jenjang</option>
-              </select>
-            </div>
+              <MobileActiveFilterChips chips={programMobileChips} accent={filterAccent} />
+
+              {/* Desktop/Tablet: Pill Sasaran Program >= 38px */}
+              <div className="hidden sm:block pt-2 border-t border-slate-100">
+                <div
+                  role="group"
+                  aria-label="Filter sasaran program"
+                  className="hidden sm:inline-flex flex-wrap items-center gap-1 p-0.5 rounded-2xl bg-slate-100/90 border border-slate-200/70"
+                >
+                  {targetScopeOptions.map((opt) => {
+                    const isAct = scopeFilter === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={isAct}
+                        onClick={() => setScopeFilter(opt.value)}
+                        className={`min-h-[38px] px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                          isAct
+                            ? filterAccent.activeTab
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
           )}
         </div>
       )}
@@ -521,23 +624,36 @@ export default function UnifiedRollingHub({
               <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${accent.softBadge}`}>
                 <Sparkles className="w-6 h-6" />
               </div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                Belum Ada Program Rolling Pengajian
-              </h3>
-              <p className="text-xs text-slate-500 max-w-md">
-                Buat 1 program untuk mengatur jadwal rutin dan giliran Ustadz otomatis secara berurutan atau acak adil.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setProgramToEdit(null);
-                  setIsProgramModalOpen(true);
-                }}
-                className={`mt-1 min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer ${accent.primaryButton}`}
-              >
-                <Plus className="w-4 h-4" />
-                <span>Buat Program Pertama</span>
-              </button>
+              {programs.length > 0 && (hasProgramRegionFilter || scopeFilter !== 'ALL' || searchQuery.trim()) ? (
+                <>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    Tidak ada program rolling yang cocok dengan filter
+                  </h3>
+                  <p className="text-xs text-slate-500 max-w-md">
+                    Coba ubah kata kunci pencarian, lingkup/unit wilayah, atau sasaran program di atas.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    Belum Ada Program Rolling Pengajian
+                  </h3>
+                  <p className="text-xs text-slate-500 max-w-md">
+                    Buat 1 program untuk mengatur jadwal rutin dan giliran Ustadz otomatis secara berurutan atau acak adil.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProgramToEdit(null);
+                      setIsProgramModalOpen(true);
+                    }}
+                    className={`mt-1 min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer ${accent.primaryButton}`}
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Buat Program Pertama</span>
+                  </button>
+                </>
+              )}
             </div>
           ) : (
             filteredPrograms.map((item) => {
@@ -739,12 +855,25 @@ export default function UnifiedRollingHub({
               <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${accent.softBadge}`}>
                 <Calendar className="w-6 h-6" />
               </div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                Belum Ada Riwayat Batch Generate
-              </h3>
-              <p className="text-xs text-slate-500 max-w-sm">
-                Setelah Anda menekan <strong>Generate Periode</strong> pada suatu Program Pengajian, riwayat batch jadwal akan tampil di sini.
-              </p>
+              {batches.length > 0 && searchQuery.trim() ? (
+                <>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    Tidak ada riwayat batch yang cocok dengan pencarian
+                  </h3>
+                  <p className="text-xs text-slate-500 max-w-sm">
+                    Coba ubah atau hapus kata kunci pencarian di atas untuk melihat seluruh riwayat batch.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    Belum Ada Riwayat Batch Generate
+                  </h3>
+                  <p className="text-xs text-slate-500 max-w-sm">
+                    Setelah Anda menekan <strong>Generate Periode</strong> pada suatu Program Pengajian, riwayat batch jadwal akan tampil di sini.
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             filteredBatches.map((batch) => (
@@ -1076,6 +1205,23 @@ export default function UnifiedRollingHub({
           }}
         />
       )}
+
+      <RollingProgramFilterSheet
+        isOpen={isFilterSheetOpen}
+        onClose={() => setIsFilterSheetOpen(false)}
+        scopedOrganizations={scopedOrganizations}
+        programs={programs}
+        searchQuery={searchQuery}
+        selectedOrgScopeType={effectiveOrgScopeType}
+        selectedOrgId={effectiveOrgFilterId}
+        selectedTargetScope={scopeFilter}
+        onApply={(nextOrgScope, nextOrgId, nextTargetScope) => {
+          setOrgScopeFilter(nextOrgScope);
+          setOrgFilterId(nextOrgId);
+          setScopeFilter(nextTargetScope);
+        }}
+        accent={filterAccent}
+      />
 
       {ConfirmModalComponent()}
 
