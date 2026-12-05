@@ -1864,6 +1864,7 @@ export default function ScheduleFormModal({
                 <textarea
                   id="schedule-notes"
                   rows={2}
+                  maxLength={1000}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Mis. Bawa kitab hadits & alat tulis..."

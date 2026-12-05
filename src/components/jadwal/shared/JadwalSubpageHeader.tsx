@@ -74,7 +74,7 @@ export default function JadwalSubpageHeader({
       </nav>
 
       {/* Header Halaman + Deskripsi Boxless (Identik /jadwal, Aman dari Tepi Layar & Switcher) */}
-      <header className="pt-0.5 pb-0.5 pl-1.5 sm:pl-2 pr-14 sm:pr-16 xl:pr-4 space-y-1">
+      <header className="pt-0.5 pb-0.5 pl-1.5 sm:pl-2 pr-8 sm:pr-16 xl:pr-4 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight leading-snug">
             {title}

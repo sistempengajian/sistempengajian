@@ -16,7 +16,6 @@ import {
   Clock,
   MessageSquare,
   Layers,
-  Maximize2,
 } from 'lucide-react';
 import { StickyAccordionPortal } from '@/components/ui/StickyAccordionPortal';
 import { useStickyAccordion } from '@/hooks/useStickyAccordion';
@@ -428,7 +427,7 @@ export default function ScheduleMaterialsSection({
                 className={`min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all active:scale-95 shrink-0 ${accent.outlinePill}`}
                 title="Buka tampilan layar penuh modul ajar prioritas sesi ini"
               >
-                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
                 <span>Modul Ajar</span>
               </Link>
             )}

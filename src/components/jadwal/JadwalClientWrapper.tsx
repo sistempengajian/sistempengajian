@@ -159,12 +159,13 @@ export default function JadwalClientWrapper({
               {currentRoleData.headerSubtitle}
             </p>
           )}
-        </div>
-        {isSwitchingUnloadedRole && (
+          {isSwitchingUnloadedRole && (
           <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-xs font-semibold animate-pulse shrink-0">
             Menyelaraskan peran...
           </span>
         )}
+        </div>
+        
       </header>
 
       {/* Interactive Calendar & Agenda View Component */}
